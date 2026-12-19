@@ -21,8 +21,10 @@
 import type { Database } from '../../db/database.ts';
 import {
   AppRequestError,
+  PRECONDITION_FAILED,
   type AppInventory,
   type AppItem,
+  type AppSpoolFields,
   type CallOptions,
 } from '../../adapters/app/client.ts';
 import {
@@ -58,6 +60,16 @@ export class SpoolConflictError extends AppError {
 
   override toBody(m: ApiMessages): ErrorResponse & { spool: Spool | null } {
     return { ...super.toBody(m), spool: this.spool };
+  }
+}
+
+/** Internal: a link lost the race against one that wrote the same values, so there is nothing left to do. */
+class LinkDone extends AppError {
+  readonly spool: Spool;
+
+  constructor(spool: Spool) {
+    super('conflict', 409, (m) => m.spools.conflict);
+    this.spool = spool;
   }
 }
 
@@ -449,6 +461,27 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
     return takenError(reason, hit ? spoolOf(hit.row) : null);
   }
 
+  /**
+   * After the app's 409 `precondition_failed`: another write changed the tag or the Bambu spool ID of the spool
+   * between this link's read and its write. The copy takes the app's state; if the spool now has what the link
+   * wanted (its tag and spool ID) it is done, otherwise the link is refused as `already_linked`: nothing was
+   * written, and the person scans or confirms again against what the spool has now.
+   */
+  async function lostRace(id: number, input: SpoolLink, read: AppItem): Promise<AppError> {
+    await refresh().catch(() => undefined);
+    const row = store.byId(id);
+    const spool = row ? spoolOf(row) : null;
+    const wanted = (['nfc_uid', 'bambu_tray_uuid'] as const).filter((key) => input[key] !== undefined);
+    if (spool && wanted.every((key) => spool[key] === input[key])) return new LinkDone(spool);
+    log.info('A link lost against another write to the same spool', { id });
+    const stale = copyRowOf(read, isoNow(now()));
+    return new SpoolConflictError(
+      'already_linked',
+      (m) => m.spools.alreadyLinked(read.name),
+      spool ?? (stale ? spoolOf(stale) : null),
+    );
+  }
+
   async function call<T>(
     work: () => Promise<T>,
     onConflict: (error: AppRequestError) => Promise<AppError>,
@@ -640,11 +673,29 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
         });
         return unavailable((m) => m.spools.appOutdated);
       };
-      const updated = await call(
-        () => appInventory.setSpoolFields(id, changes, callOptions(language)),
-        (error) => conflictFromApp(input, id, error),
-        missingOrOutdated,
-      );
+      // The write holds only while the spool still has the tag and spool ID this read found (`null` = none): two
+      // links for one spool at once both pass the check above, and the app lets only the first write. An app that
+      // does not know the precondition (older than its release) ignores it and writes unconditionally, as before.
+      const ifCurrent: NonNullable<AppSpoolFields['if_current']> = {};
+      if (changes.nfc_uid !== undefined) ifCurrent.nfc_uid = current.nfc_uid;
+      if (changes.bambu_tray_uuid !== undefined) ifCurrent.bambu_tray_uuid = current.bambu_tray_uuid;
+      const guarded: AppSpoolFields =
+        Object.keys(ifCurrent).length > 0 ? { ...changes, if_current: ifCurrent } : changes;
+      let updated: AppItem;
+      try {
+        updated = await call(
+          () => appInventory.setSpoolFields(id, guarded, callOptions(language)),
+          (error) =>
+            error.appError?.code === PRECONDITION_FAILED
+              ? lostRace(id, input, item)
+              : conflictFromApp(input, id, error),
+          missingOrOutdated,
+        );
+      } catch (error) {
+        // A link that was faster wrote what this one wanted: done, nothing to refuse.
+        if (error instanceof LinkDone) return error.spool;
+        throw error;
+      }
       const spool = remember(updated);
       log.info('Spool linked in the app', {
         id,

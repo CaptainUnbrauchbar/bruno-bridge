@@ -21,6 +21,7 @@ import { capturingLogger } from '../helpers.ts';
 const UID = '04A1B2C3D4E5F6'; // the PETG Black of the fake app
 const PETG = 2;
 const NEW_UID = '04C0FFEE123456';
+const OTHER_UID = '04BADC0DE98765';
 const TRAY = '0123456789ABCDEF0123456789ABCDEF'; // the PLA Basic White
 const NEW_TRAY = 'FEDCBA9876543210FEDCBA9876543210';
 
@@ -680,10 +681,17 @@ describe('link', () => {
       SpoolLinkSchema.parse({ bambu_tray_uuid: TRAY.replace('0', 'A'), tray_info_idx: 'GFG99' }),
     );
 
+    // Each key that changes carries what the bridge read of it as the precondition (`null` = the spool had none).
     expect(sent).toEqual([
-      { id: 3, fields: { nfc_uid: NEW_UID } },
-      { id: 3, fields: { bambu_tray_uuid: NEW_TRAY, tray_info_idx: 'GFA05' } },
-      { id: 2, fields: { bambu_tray_uuid: TRAY.replace('0', 'A') } },
+      { id: 3, fields: { nfc_uid: NEW_UID, if_current: { nfc_uid: null } } },
+      {
+        id: 3,
+        fields: { bambu_tray_uuid: NEW_TRAY, tray_info_idx: 'GFA05', if_current: { bambu_tray_uuid: null } },
+      },
+      {
+        id: 2,
+        fields: { bambu_tray_uuid: TRAY.replace('0', 'A'), if_current: { bambu_tray_uuid: null } },
+      },
     ]);
   });
 
@@ -747,6 +755,134 @@ describe('link', () => {
     expect(lines.map((line) => line.msg)).toContain(
       'The app has no key-only route for spool fields; a link needs app version 1.8.1 or newer',
     );
+  });
+
+  describe('two links for one spool at the same moment', () => {
+    /** An app whose reads wait until `readers` of them are under way, so that all read before any writes. */
+    function readTogether(
+      fake: ReturnType<typeof setup>['fake'],
+      readers: number,
+      around?: Partial<AppInventory>,
+    ) {
+      let reading = 0;
+      let release: () => void = () => undefined;
+      const everyoneRead = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return wrapped(fake.inventory, {
+        getItem: async (id, options) => {
+          const read = await fake.inventory.getItem(id, options);
+          reading += 1;
+          if (reading >= readers) release();
+          await everyoneRead;
+          return read;
+        },
+        ...around,
+      });
+    }
+
+    it('lets the first write, refuses the other as already linked and leaves no partial state', async () => {
+      const { fake } = setup();
+      const { spools } = setup({ app: readTogether(fake, 2) });
+      await spools.refresh();
+
+      const results = await Promise.allSettled([
+        spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID, tray_info_idx: 'GFA05' })),
+        spools.link(3, SpoolLinkSchema.parse({ nfc_uid: OTHER_UID, tray_info_idx: 'GFB99' })),
+      ]);
+
+      const [won] = results.filter((r) => r.status === 'fulfilled');
+      const [lost] = results.filter((r) => r.status === 'rejected');
+      expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      const winner = (won as PromiseFulfilledResult<{ nfc_uid: string | null }>).value;
+      const error = (lost as PromiseRejectedResult).reason as SpoolConflictError;
+      expect(error).toBeInstanceOf(SpoolConflictError);
+      expect(error.reason).toBe('already_linked');
+      expect(error.status).toBe(409);
+      expect(error.toBody(API_MESSAGES.en)).toMatchObject({
+        error: { details: [{ path: 'spools.already_linked' }] },
+        spool: { id: 3, nfc_uid: winner.nfc_uid },
+      });
+      // The app holds the winner's values only, the loser's filament ID included, and so does the copy.
+      const stored = fake.controls.items().find((item) => item.id === 3)?.attributes;
+      const winnerIdx = winner.nfc_uid === NEW_UID ? 'GFA05' : 'GFB99';
+      expect(stored).toMatchObject({ nfc_uid: winner.nfc_uid, tray_info_idx: winnerIdx });
+      expect(spools.find(3)).toMatchObject({ nfc_uid: winner.nfc_uid, tray_info_idx: winnerIdx });
+      expect([NEW_UID, OTHER_UID]).toContain(winner.nfc_uid);
+    });
+
+    it('refuses the replacement of a tag that another link replaced first', async () => {
+      const { fake } = setup();
+      const { spools } = setup({ app: readTogether(fake, 2) });
+      await spools.refresh();
+
+      const results = await Promise.allSettled([
+        spools.link(2, SpoolLinkSchema.parse({ nfc_uid: NEW_UID, replace: true })),
+        spools.link(2, SpoolLinkSchema.parse({ nfc_uid: OTHER_UID, replace: true })),
+      ]);
+
+      expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      const error = (results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason;
+      expect((error as SpoolConflictError).reason).toBe('already_linked');
+      const stored = fake.controls.items().find((item) => item.id === 2)?.attributes.nfc_uid;
+      expect([NEW_UID, OTHER_UID]).toContain(stored);
+      expect(spools.find(2)?.nfc_uid).toBe(stored);
+    });
+
+    it('answers both with the spool when they want the same tag', async () => {
+      const { fake } = setup();
+      const { spools } = setup({ app: readTogether(fake, 2) });
+      await spools.refresh();
+
+      const both = await Promise.all([
+        spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID })),
+        spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID })),
+      ]);
+
+      expect(both.map((spool) => spool.nfc_uid)).toEqual([NEW_UID, NEW_UID]);
+      expect(fake.controls.items().find((item) => item.id === 3)?.attributes.nfc_uid).toBe(NEW_UID);
+    });
+
+    it('works against an app without the precondition: it ignores it and the later write wins, as before', async () => {
+      const { fake } = setup();
+      const withoutPrecondition = readTogether(fake, 2, {
+        setSpoolFields: async (id, fields, options) => {
+          const { if_current: ignored, ...rest } = fields;
+          expect(ignored).toBeDefined();
+          return fake.inventory.setSpoolFields(id, rest, options);
+        },
+      });
+      const { spools } = setup({ app: withoutPrecondition });
+      await spools.refresh();
+
+      const results = await Promise.all([
+        spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID })),
+        spools.link(3, SpoolLinkSchema.parse({ nfc_uid: OTHER_UID })),
+      ]);
+
+      expect(results).toHaveLength(2);
+      expect(fake.controls.items().find((item) => item.id === 3)?.attributes.nfc_uid).toBe(OTHER_UID);
+    });
+
+    it('a link that finds the spool changed by someone else before its write is refused the same way', async () => {
+      const { fake } = setup();
+      const { spools } = setup({
+        app: wrapped(fake.inventory, {
+          getItem: async (id, options) => {
+            const read = await fake.inventory.getItem(id, options);
+            // A person links another tag in the app (or at the panel) right after the bridge read the spool.
+            await fake.inventory.setSpoolFields(id, { nfc_uid: OTHER_UID });
+            return read;
+          },
+        }),
+      });
+
+      const error = await rejection(spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID })));
+
+      expect((error as SpoolConflictError).reason).toBe('already_linked');
+      expect((error as SpoolConflictError).spool).toMatchObject({ id: 3, nfc_uid: OTHER_UID });
+      expect(fake.controls.items().find((item) => item.id === 3)?.attributes.nfc_uid).toBe(OTHER_UID);
+    });
   });
 
   it('answers 404 when the spool is removed in the app between the read and the link', async () => {

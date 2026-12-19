@@ -59,12 +59,25 @@ export type AppItemCreate = {
  * change, in one statement of the app, and no other attribute; `null` removes a key. An `nfc_uid` or
  * `bambu_tray_uuid` another item has is a 409 naming it (`details` path `attributes.<key>`), a part a 400, an
  * unknown item a 404 – as is the route itself on an older app.
+ *
+ * `if_current` is an optional precondition (app v1.18.0 and later): the values the bridge read of these fields, `null`
+ * = the item has none. The app writes only if every field named still has its value; otherwise it answers 409 with
+ * the code `precondition_failed` and the stored values in `error.current`, and writes nothing. An app that does
+ * not know it ignores the field, so the write is then unconditional as before.
  */
 export type AppSpoolFields = {
   nfc_uid?: string | null;
   bambu_tray_uuid?: string | null;
   tray_info_idx?: string | null;
+  if_current?: {
+    nfc_uid?: string | null;
+    bambu_tray_uuid?: string | null;
+    tray_info_idx?: string | null;
+  };
 };
+
+/** The code of the app's 409 for a precondition that no longer holds (`AppSpoolFields.if_current`). */
+export const PRECONDITION_FAILED = 'precondition_failed';
 
 /** The app's error body. */
 const AppErrorBodySchema = z.object({

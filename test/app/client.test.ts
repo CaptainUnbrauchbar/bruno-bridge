@@ -1,7 +1,12 @@
 // The app client against a fake of the app's HTTP API: requests, retries, time limits and the mapping of errors.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AppRequestError, createAppClient, type AppClientOptions } from '../../src/adapters/app/client.ts';
+import {
+  AppRequestError,
+  createAppClient,
+  PRECONDITION_FAILED,
+  type AppClientOptions,
+} from '../../src/adapters/app/client.ts';
 import { openDatabase } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
@@ -136,6 +141,30 @@ describe('requests', () => {
     const removed = await app.setSpoolFields(created.id, { nfc_uid: null });
     expect(removed.attributes).toEqual({ material: 'ASA', farbe_name: 'Red', tray_info_idx: 'GFB98' });
     expect(server.requests.at(-1)?.body).toEqual({ nfc_uid: null });
+  });
+
+  it('sends the precondition with the write and reports the 409 precondition_failed of a stale one', async () => {
+    const app = client();
+    const written = await app.setSpoolFields(3, {
+      nfc_uid: '04AABBCCDDEE11',
+      if_current: { nfc_uid: null },
+    });
+    expect(written.attributes.nfc_uid).toBe('04AABBCCDDEE11');
+    expect(server.requests.at(-1)?.body).toEqual({
+      nfc_uid: '04AABBCCDDEE11',
+      if_current: { nfc_uid: null },
+    });
+
+    const error = await failureOf(
+      app.setSpoolFields(3, { nfc_uid: '04AABBCCDDEE22', if_current: { nfc_uid: null } }),
+    );
+
+    expect(error).toMatchObject({
+      failure: 'conflict',
+      status: 409,
+      appError: { code: PRECONDITION_FAILED },
+    });
+    expect(server.controls.items().find((item) => item.id === 3)?.attributes.nfc_uid).toBe('04AABBCCDDEE11');
   });
 
   it('never sends a PATCH of a whole item', async () => {
