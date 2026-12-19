@@ -59,7 +59,8 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         'AMS). Only a tag a person placed does: one that lay on the reader when the reader came up (a start of ' +
         'the bridge, the reader plugged in again) opens nothing by itself (`no_window`, `already_on_reader`), nor ' +
         'does one the reader lost for a moment, that was lifted for less than 10 s or that lay under the ' +
-        'scanned tag (`back_on_reader`). While a window waits, such a tag that is not the window’s own – and a ' +
+        'scanned tag (`back_on_reader`) – unless the reader was empty for 1.5 s or more before it: a person held ' +
+        'it there again, which counts as a scan while no window is open or its own one waits. While a window waits, such a tag that is not the window’s own – and a ' +
         'card that could not be read, unless it shows within 2 s after the window’s own tag left the reader – ends ' +
         'it (`cancelled`, `cancel_reason` `other_tag`, `cancel_message`): the ' +
         'bridge never writes values for a spool it is not sure of, so the spool is scanned again. The window ' +
