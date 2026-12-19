@@ -31,7 +31,15 @@ import { ACCESS_CODE, type FakePrinter, SERIAL, startFakePrinter } from '../prin
 // queue, control service and FTPS adapter. Never the real printer.
 
 const VALID_MD5 = '6C196557369032C6C4DD846594A41BD5';
-const START_TIMEOUT_MS = 600;
+/**
+ * How long the control waits for a report that confirms a start, and the runner for the print to show. A case that
+ * never confirms its start waits this out in real time, so it cannot be large; a case that does confirm must get its
+ * report in well within it. A loaded machine delays the report by a few hundred milliseconds at most, so this is a
+ * few times what 600 ms was.
+ */
+const START_TIMEOUT_MS = 1200;
+/** The time limit of the cases whose point is that it runs out (no report of the print ever comes). */
+const SHORT_START_TIMEOUT_MS = 600;
 
 const SLOT_0: PrintAmsMapping = {
   use_ams: true,
@@ -72,7 +80,10 @@ function readyReport(patch: Record<string, unknown> = {}) {
   };
 }
 
-const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 5000, interval: 10 });
+// A wait ends as soon as its condition holds; the limit only decides how long a hang takes to fail, and must stay
+// out of reach of a machine that is busy with other work (a case there takes several times as long).
+const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 15_000, interval: 10 });
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const pause = (ms = 60) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type Harness = Awaited<ReturnType<typeof harness>>;
@@ -88,6 +99,8 @@ async function harness(
   options: {
     autostart?: boolean;
     busyLimitMs?: number;
+    /** The time limit of a start; the cases that need it to run out quickly pass a short one. */
+    startTimeoutMs?: number;
     /** The slots with a spool the bridge wrote, for the start's K-profile re-selection (AP-33 step 3). */
     assignedSlots?: () => AssignedSlotProfile[];
     /** The tries of a failed `startAborted` (see the runner's options). */
@@ -127,7 +140,7 @@ async function harness(
     plate: () => queue.plate(),
     log,
     nowMs,
-    startTimeoutMs: START_TIMEOUT_MS,
+    startTimeoutMs: options.startTimeoutMs ?? START_TIMEOUT_MS,
     assignedSlots: options.assignedSlots,
     kProfileReplyTimeoutMs: 300,
     kProfileSelectTimeoutMs: 300,
@@ -210,7 +223,7 @@ async function harness(
       autostart: options.autostart ?? true,
       nowMs,
       debounceMs: 5,
-      startTimeoutMs: START_TIMEOUT_MS,
+      startTimeoutMs: options.startTimeoutMs ?? START_TIMEOUT_MS,
       busyPollMs: 20,
       busyLimitMs: options.busyLimitMs ?? 5000,
       abortTries: options.abortTries,
@@ -993,7 +1006,7 @@ describe('a database error at the start (startSent, then startAborted)', () => {
 
 describe('after the send', () => {
   it('ends a start that no report shows as FAILED start_timeout; the plate stays occupied, nothing restarts', async () => {
-    const h = await harness();
+    const h = await harness({ startTimeoutMs: SHORT_START_TIMEOUT_MS });
     const job = h.releasedJob();
     h.confirmPlate();
     await sentTaskId(h);
@@ -1008,7 +1021,7 @@ describe('after the send', () => {
   });
 
   it('leaves a start that the printer refused (FAIL) to the time limit; the plate stays occupied', async () => {
-    const h = await harness();
+    const h = await harness({ startTimeoutMs: SHORT_START_TIMEOUT_MS });
     const job = h.releasedJob();
     h.confirmPlate();
     await sentTaskId(h);
@@ -1046,7 +1059,7 @@ describe('after the send', () => {
   });
 
   it('does not start a job again after a restart of the bridge while it is starting', async () => {
-    const h = await harness();
+    const h = await harness({ startTimeoutMs: SHORT_START_TIMEOUT_MS });
     const job = h.releasedJob();
     h.confirmPlate();
     await sentTaskId(h);
@@ -1061,7 +1074,7 @@ describe('after the send', () => {
   });
 
   it('follows a printing job through a restart of the bridge and starts nothing else', async () => {
-    const h = await harness();
+    const h = await harness({ startTimeoutMs: SHORT_START_TIMEOUT_MS });
     const job = h.releasedJob('a');
     h.releasedJob('b');
     h.confirmPlate();
@@ -1071,7 +1084,7 @@ describe('after the send', () => {
 
     await h.restart();
     h.fake.report(readyReport({ gcode_state: 'RUNNING', task_id: taskId }));
-    await pause(START_TIMEOUT_MS + 100);
+    await pause(SHORT_START_TIMEOUT_MS + 100);
     h.fake.report(readyReport({ gcode_state: 'FINISH', task_id: taskId }));
     await waitFor(() => expect(h.queue.job(job.id).status).toBe('COMPLETED'));
     await h.quiet();

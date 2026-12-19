@@ -2657,7 +2657,11 @@ when they need it. Read the section of the area you change; keep it current in t
     over time (trapezoids between reports at most 30 s apart) as a cross-check (`energy_power_wh`). The record gets
     the counter's value (`energy_method` `counter`) when the counter was read and is fresh at the end, else the
     power's (`power`) when its reports cover at least 80 % of the print, else none; with `PLUG_EUR_PER_KWH` the price
-    (`price_per_kwh`). What is measured while a print runs is kept in `print_energy`, written once a minute with the
+    (`price_per_kwh`). The counter must agree with the power's sum when that sum can judge it (reports covering at
+    least 80 % and at least 5 Wh summed): a counter's rise below half or above twice the sum is not taken, the
+    power's is (`power`), and the record's end logs a warning with both numbers – seen live, the MQTT bridge reported
+    `today_kwh` 0 all day while a print of 8.5 h drew 787 Wh. Without such a sum the counter is taken as it is;
+    `GET /api/plug` shows `today_kwh` as the plug reports it. What is measured while a print runs is kept in `print_energy`, written once a minute with the
     counter, so that a restart loses nothing of the counter. A job's end event is written before its record ends: it
     asks the meter for the energy as the record will end with it, so the event's `energy` (`wh`, `cost_eur`,
     `eur_per_kwh`, contract 1) and the record agree; without a plug it is `null`. `GET /api/history` shows
