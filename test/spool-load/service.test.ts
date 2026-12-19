@@ -41,7 +41,7 @@ import {
   LOAD_RETAP_EMPTY_MS,
   LOAD_WINDOW_MS,
 } from '../../src/services/spool-load/rules.ts';
-import { createSpoolService } from '../../src/services/spools/service.ts';
+import { createSpoolService, SPOOL_FRESH_WAIT_MS } from '../../src/services/spools/service.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import type { NfcEvent, NfcTag, NfcWrite } from '../../src/shared/nfc.ts';
 import type { SlotEvent } from '../../src/shared/slots.ts';
@@ -1918,15 +1918,50 @@ describe('a busy printer control', () => {
     expect(heldUntil - boundAt).toBeGreaterThan(99_000);
   });
 
-  it('keeps the whole hold 20 s below the time the runner waits with a job that is ready to start', () => {
+  it('holds it 105 s at the very most with a slow app: the set-up and the write each read the spools fresh', async () => {
+    // The app answers every read after 2.4 s, just inside the fresh read's 2.5 s: the set-up's read and the slot
+    // assignment's read (more than 2 s after the first began, so not shared) both wait for it.
+    const { nfc, feed, load, win, printer, control, fake } = await setup();
+    const list = fake.inventory.listFilaments.bind(fake.inventory);
+    fake.inventory.listFilaments = async (options) => {
+      await new Promise((resolve) => setTimeout(resolve, 2_400));
+      return list(options);
+    };
+    printer.write = () => new Promise((resolve) => setTimeout(() => resolve(written), 25_000));
+    const runnerSees = controlHeldByLoadWindow(control, load);
+    nfc.place(tag(PETG_TAG));
+    await vi.advanceTimersByTimeAsync(2_400);
+    feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    const boundAt = Date.now();
+    await vi.advanceTimersByTimeAsync(74_999);
+    expect(win().status).toBe('reading');
+    feed.report(withSlots(slot(0, 3)));
+    expect(win().status).toBe('writing');
+
+    let heldUntil = 0;
+    for (let tick = 0; tick < 600 && runnerSees.busy(); tick++) {
+      await vi.advanceTimersByTimeAsync(100);
+      heldUntil = Date.now();
+    }
+
+    expect(win().status).toBe('assigned');
+    expect(heldUntil - boundAt).toBeGreaterThan(104_000);
+    expect(heldUntil - boundAt).toBeLessThanOrEqual(LOAD_HOLD_LIMIT_MS + 2 * SPOOL_FRESH_WAIT_MS + 25_000);
+  });
+
+  it('keeps the whole hold 15 s below the time the runner waits with a job that is ready to start', () => {
     const setUp =
       DEFAULT_SLOT_WRITE_TIMEOUT_MS +
       DEFAULT_K_PROFILE_REPLY_TIMEOUT_MS +
       DEFAULT_K_PROFILE_SELECT_TIMEOUT_MS;
+    // The set-up and the slot assignment each read the spools fresh from the app first.
+    const freshReads = 2 * SPOOL_FRESH_WAIT_MS;
 
     expect(LOAD_HOLD_LIMIT_MS).toBe(75_000);
     expect(setUp).toBe(25_000);
-    expect(LOAD_HOLD_LIMIT_MS + setUp).toBeLessThanOrEqual(RUNNER_BUSY_LIMIT_MS - 20_000);
+    expect(freshReads).toBe(5_000);
+    expect(LOAD_HOLD_LIMIT_MS + freshReads + setUp).toBeLessThanOrEqual(RUNNER_BUSY_LIMIT_MS - 15_000);
     // The AMS measuring a Bambu spool fits into the hold after the longest read seen (21 s).
     expect(21_000 + LOAD_LEVEL_TIMEOUT_MS).toBeLessThan(LOAD_HOLD_LIMIT_MS);
   });

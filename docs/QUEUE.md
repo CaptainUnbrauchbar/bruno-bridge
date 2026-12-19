@@ -416,7 +416,7 @@ the rules of the queue and of the control in order; it has none of its own about
   busy control the job goes back on hold with `start_refused`. A load window after an NFC scan that has its slot –
   the AMS reads the slot a spool was pushed into and, with an original Bambu spool, turns it to measure what is
   left, or the bridge sets the slot up – counts as a busy control for the runner as well
-  (`controlHeldByLoadWindow`, wired in `src/index.ts`), for 100 s at most, so that a job waiting for it does not
+  (`controlHeldByLoadWindow`, wired in `src/index.ts`), for 105 s at most, so that a job waiting for it does not
   run into the 2 minutes; the rules of the start are untouched.
 - **Fresh reports after a reconnect are no failure either:** the control refuses a start until the status reports
   of the current connection have carried what it reads – the slots, the feed, `gcode_state`, `ams_status`, the
