@@ -409,6 +409,8 @@ export const de = {
     trayUuidTakenElsewhere: 'Diese Bambu-Spule gehört schon zu einer anderen Spule in der App.',
     alreadyLinked: (name: string) =>
       `Die Spule „${name}“ hat schon einen anderen Tag oder eine andere Bambu-Spulen-ID. Bestätige, um sie zu ersetzen.`,
+    bambuNoTag: (name: string) =>
+      `„${name}“ ist eine Original-Bambu-Spule: Sie hat eigene RFID-Tags und bekommt keinen NFC-Tag. Es wurde nichts geändert.`,
     conflict: 'Die App hat die Änderung wegen eines Widerspruchs zu ihren Daten abgelehnt.',
     rejected: (reason: string) => `Die App hat die Werte abgelehnt: ${reason}`,
     appOutdated:
