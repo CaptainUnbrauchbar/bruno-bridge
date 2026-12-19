@@ -51,7 +51,9 @@ const appErrors = {
 const CONFLICT_DESCRIPTION =
   'Refused, with the reason in `details[0].path`: `spools.nfc_uid_taken` or `spools.tray_uuid_taken` (another ' +
   'spool has the tag UID or Bambu spool ID; `spool` is that spool if the copy knows it), `spools.already_linked` ' +
-  '(the spool has another one; `spool` is the spool itself; send `replace: true`), `spools.conflict` (another ' +
+  '(the spool has another one; `spool` is the spool itself; send `replace: true`), `spools.bambu_spool` (an ' +
+  'original Bambu spool – maker "Bambu Lab" or a Bambu spool ID – gets no NFC tag: only the 4-byte UID of its own ' +
+  'RFID tag is taken as `nfc_uid`; `spool` is the spool itself when linking), `spools.conflict` (another ' +
   'conflict in the app)';
 
 export function spoolRoutes({ spools, outbox = null, defaultLanguage }: SpoolRouteDeps) {

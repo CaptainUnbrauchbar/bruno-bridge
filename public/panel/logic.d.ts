@@ -500,6 +500,7 @@ export function filterCandidates(
   material: string | null,
 ): SpoolCandidate[];
 export function unknownTagUid(event: Record<string, unknown> | null | undefined): string | null;
+export function isBambuSpool(spool: PanelSpool | null | undefined): boolean;
 export function tagLinkCandidates(spools: readonly PanelSpool[] | null | undefined): SpoolCandidate[];
 export function spoolWithTag(
   spools: readonly PanelSpool[] | null | undefined,

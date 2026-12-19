@@ -20,6 +20,31 @@ export const SPOOL_NFC_UID_PATTERN = /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})
  * reports zeros for a spool without a Bambu tag, which is no ID.
  */
 export const TRAY_UUID_PATTERN = /^(?!0{32}$)[0-9A-F]{32}$/;
+/**
+ * An original Bambu spool by its maker: "Bambu Lab", "Bambu", "BambuLab" in any case (the app's maker field is free
+ * text with "Bambu Lab" as its suggestion; letters and digits compared, as the app compares brands). Together with a
+ * Bambu spool ID (`bambu_tray_uuid`) this is what marks a spool as Bambu's in the app's inventory: most Bambu spools
+ * have no spool ID until the AMS has read them once.
+ */
+export function isBambuMaker(maker: string | null | undefined): boolean {
+  return (
+    typeof maker === 'string' &&
+    maker
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .startsWith('bambu')
+  );
+}
+
+/**
+ * A tag UID that is no Bambu spool's own RFID tag: those are MIFARE Classic 1K with a 4-byte UID (the load window
+ * learns them, `learn`), while the NFC tags the bridge writes (NTAG21x) have 7 bytes. An original Bambu spool never
+ * gets such a tag: it has its own RFID system.
+ */
+export function isStickerUid(uid: string): boolean {
+  return uid.length !== 8;
+}
+
 /** A filament ID such as Bambu's `GFA00` or OrcaSlicer's `OFL01` (`tray_info_idx`): 2 to 16 letters and digits. */
 export const TRAY_INFO_IDX_PATTERN = /^[A-Za-z0-9]{2,16}$/;
 

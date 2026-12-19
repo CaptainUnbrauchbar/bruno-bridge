@@ -386,6 +386,8 @@ export const en = {
     trayUuidTakenElsewhere: 'This Bambu spool already belongs to another spool in the app.',
     alreadyLinked: (name: string) =>
       `The spool “${name}” already has another tag or Bambu spool ID. Confirm to replace it.`,
+    bambuNoTag: (name: string) =>
+      `“${name}” is an original Bambu spool: it has its own RFID tags and gets no NFC tag. Nothing was changed.`,
     conflict: 'The app refused the change because of a conflict with its data.',
     rejected: (reason: string) => `The app refused the values: ${reason}`,
     appOutdated:

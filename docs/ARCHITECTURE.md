@@ -807,8 +807,9 @@ when they need it. Read the section of the area you change; keep it current in t
   person held to the reader that no spool has to a spool of the app without one. The load window's `no_window` event with
   `unknown_tag` (live `spool_load` message, `unknownTagUid`) opens a centred sheet: `[unknown tag]` with the chip,
   the UID and what the tag holds (`tagFacts`, from the live `nfc` messages or `GET /api/nfc`), the picker's chips
-  and rows over the spools without a tag UID, without a Bambu spool ID and with more than 0 g left, newest first
-  (`tagLinkCandidates`). It lists the copy at once and again after `POST /api/app-access/refresh`, so a spool just
+  and rows over the spools without a tag UID, no original Bambu spool (maker "Bambu Lab" in any spelling, or a
+  Bambu spool ID: it has its own RFID tags) and with more than 0 g left, newest first (`tagLinkCandidates`,
+  `isBambuSpool`). It lists the copy at once and again after `POST /api/app-access/refresh`, so a spool just
   created in the app shows; empty: "No spool without a tag", the hint to create it in the app inventory and hold
   the tag to the reader again, and "Reload the list". **Link** sends `POST /api/spools/{id}/link` with `nfc_uid`
   (never `replace`: the panel never removes or replaces a link; a refusal is shown with **← List**), then always
@@ -1602,7 +1603,9 @@ when they need it. Read the section of the area you change; keep it current in t
     failing 503 (`unavailable`), a link to an app older than v1.8.1 503 (`spools.appOutdated`), a time-out 504; the app's validation 400 with its fields as `app.<field>` in
     `details`; 409 as `SpoolConflict`: the usual error plus `spool`, with the reason in `details[0].path` –
     `spools.nfc_uid_taken`, `spools.tray_uuid_taken` (`spool` the one that has it, `null` if unknown),
-    `spools.already_linked` (`spool` the spool itself), `spools.conflict`. Texts in `en` and `de` (`spools` in the
+    `spools.already_linked` (`spool` the spool itself), `spools.bambu_spool` (an original Bambu spool – maker
+    "Bambu Lab" in any spelling (`isBambuMaker`) or a Bambu spool ID – gets no NFC tag; only a 4-byte UID, its own
+    RFID tag's, is taken as `nfc_uid`, as the load window learns it), `spools.conflict`. Texts in `en` and `de` (`spools` in the
     catalogs).
   - **Later:** the slot assignment (AP-33) reads spools of the copy with `find`/`findByTrayUuid` of the service
     (see "AMS slots and spool assignment"); the outbox

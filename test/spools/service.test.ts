@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { AppRequestError, type AppInventory, type CallOptions } from '../../src/adapters/app/client.ts';
-import { createFakeApp } from '../../src/adapters/app/fake.ts';
+import { createFakeApp, FAKE_APP_SPOOLS } from '../../src/adapters/app/fake.ts';
 import { openDatabase } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { AppError } from '../../src/lib/errors.ts';
@@ -15,7 +15,7 @@ import {
   type SpoolServiceOptions,
 } from '../../src/services/spools/service.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
-import { SpoolCreateSchema, SpoolLinkSchema } from '../../src/shared/spools.ts';
+import { isBambuMaker, SpoolCreateSchema, SpoolLinkSchema } from '../../src/shared/spools.ts';
 import { capturingLogger } from '../helpers.ts';
 
 const UID = '04A1B2C3D4E5F6'; // the PETG Black of the fake app
@@ -514,6 +514,23 @@ describe('create', () => {
     });
   });
 
+  it('creates no Bambu spool with an NFC tag', async () => {
+    const { spools, fake } = setup();
+    await spools.refresh();
+    const before = fake.controls.items().length;
+
+    for (const maker of ['Bambu Lab', 'Bambu', 'BambuLab']) {
+      const error = await rejection(
+        spools.create(
+          SpoolCreateSchema.parse({ material: 'PLA', maker, color_name: 'Red', nfc_uid: NEW_UID }),
+        ),
+      );
+      expect((error as SpoolConflictError).reason).toBe('bambu_spool');
+      expect(error.toBody(API_MESSAGES.en).error.message).toContain('“PLA Red” is an original Bambu spool');
+    }
+    expect(fake.controls.items()).toHaveLength(before);
+  });
+
   it('refuses a tag another spool of the copy has, naming that spool', async () => {
     const { spools, fake } = setup();
     await spools.refresh();
@@ -583,6 +600,17 @@ describe('create', () => {
   });
 });
 
+describe('an original Bambu spool by its maker', () => {
+  it('is any spelling of Bambu Lab, and nothing else', () => {
+    for (const maker of ['Bambu Lab', 'bambu lab', 'BAMBU LAB', 'Bambu', 'BambuLab', ' Bambu-Lab ']) {
+      expect(isBambuMaker(maker), maker).toBe(true);
+    }
+    for (const maker of ['eSUN', 'Polymaker', 'Sunlu', '', null, undefined]) {
+      expect(isBambuMaker(maker), String(maker)).toBe(false);
+    }
+  });
+});
+
 describe('link', () => {
   it('adds the tag to the spool and keeps all its other attributes', async () => {
     const { spools, fake } = setup();
@@ -619,6 +647,55 @@ describe('link', () => {
     const replaced = await spools.link(2, SpoolLinkSchema.parse({ nfc_uid: NEW_UID, replace: true }));
     expect(replaced.nfc_uid).toBe(NEW_UID);
     expect(() => spools.byNfcUid(UID)).toThrow(AppError);
+  });
+
+  it('gives an original Bambu spool no NFC tag – by its maker or its Bambu spool ID – and sends nothing', async () => {
+    let patches = 0;
+    const { fake } = setup();
+    const { spools } = setup({
+      app: wrapped(fake.inventory, {
+        setSpoolFields: async (...args) => {
+          patches += 1;
+          return fake.inventory.setSpoolFields(...args);
+        },
+      }),
+    });
+    // The grey spool as most Bambu spools are in the app: the maker only, no spool ID until the AMS read it.
+    fake.controls.edit(3, { attributes: { ...FAKE_APP_SPOOLS[2]?.attributes, hersteller: 'bambu lab' } });
+    await spools.refresh();
+
+    for (const id of [1, 3]) {
+      const error = await rejection(spools.link(id, SpoolLinkSchema.parse({ nfc_uid: NEW_UID })));
+      expect((error as SpoolConflictError).reason).toBe('bambu_spool');
+      expect(error.status).toBe(409);
+      expect((error as SpoolConflictError).spool?.id).toBe(id);
+    }
+    const error = await rejection(spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID })));
+    expect(error.toBody(API_MESSAGES.de)).toMatchObject({
+      error: {
+        message:
+          '„PLA Matte Grey“ ist eine Original-Bambu-Spule: Sie hat eigene RFID-Tags und bekommt keinen NFC-Tag. Es wurde nichts geändert.',
+        details: [{ path: 'spools.bambu_spool' }],
+      },
+    });
+    // Nor with a Bambu spool ID given in the same link.
+    expect(
+      (
+        (await rejection(
+          spools.link(
+            2,
+            SpoolLinkSchema.parse({ nfc_uid: NEW_UID, bambu_tray_uuid: 'F'.repeat(32), replace: true }),
+          ),
+        )) as SpoolConflictError
+      ).reason,
+    ).toBe('bambu_spool');
+    expect(patches).toBe(0);
+    expect(fake.controls.items().find((item) => item.id === 3)?.attributes.nfc_uid).toBeUndefined();
+
+    // The UID of the spool's own RFID tag (4 bytes, as the load window learns it) is taken.
+    const learned = await spools.link(1, SpoolLinkSchema.parse({ nfc_uid: 'A1B2C3D4' }));
+    expect(learned).toMatchObject({ id: 1, nfc_uid: 'A1B2C3D4' });
+    expect(patches).toBe(1);
   });
 
   it('refuses a tag another spool has', async () => {
