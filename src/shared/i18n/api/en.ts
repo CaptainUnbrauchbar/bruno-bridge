@@ -41,6 +41,8 @@ export const en = {
     spoolChanged:
       'Another spool now sits in a slot this job prints from than the pre-flight check showed. Check the job and release it again.',
     notChecked: 'This job has not been checked yet. Look at its pre-flight check first, then release it.',
+    runoutUnacknowledged:
+      'A spool will probably run out during this job. Confirm the release to start it anyway: the spool can be swapped during the print.',
     optionsChanged:
       'The print options of this job were changed since it was shown. Check the job and release it again.',
     editNeedsHold:
@@ -521,6 +523,8 @@ export const en = {
     gcodeLine: 'Must be one line of printable ASCII characters, without line breaks.',
     gcodeConfirm: 'Must be true: ask the person before a G-code line is sent.',
     fanSteps: 'Must be a multiple of 10: the printer sets its fans in steps of 10 %.',
+    preflightFingerprintRequired:
+      "Required: the job's preflight_fingerprint as it was shown. An app or panel that does not send it is out of date: reload it.",
   },
 };
 
