@@ -375,7 +375,7 @@ export const de = {
     busy: 'Gerade wird ein anderer Tag beschrieben. Warte, bis das fertig ist, oder brich es ab.',
     writeInProgress:
       'Der Tag wird gerade beschrieben; das lässt sich nicht abbrechen. Es dauert nur einen Moment.',
-    timedOut: 'Es wurde nicht rechtzeitig ein Tag auf den Leser gelegt.',
+    timedOut: 'Es wurde nicht rechtzeitig ein Tag an den Leser gehalten.',
     cancelled: 'Der Schreibauftrag wurde abgebrochen.',
     invalidRecord: 'Diese OpenSpool-Werte lassen sich nicht auf einen Tag schreiben.',
     failures: {

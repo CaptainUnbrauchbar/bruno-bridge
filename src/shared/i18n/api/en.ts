@@ -353,7 +353,7 @@ export const en = {
     noReader: 'No NFC reader is connected to the bridge.',
     busy: 'Another tag is being written. Wait until it is done, or cancel it.',
     writeInProgress: 'The tag is being written right now; that cannot be cancelled. It takes a moment.',
-    timedOut: 'No tag was placed on the reader in time.',
+    timedOut: 'No tag was held to the reader in time.',
     cancelled: 'The write request was cancelled.',
     invalidRecord: 'These OpenSpool values cannot be written onto a tag.',
     /** Why writing a tag failed, by the reason the API names (`nfc.<reason>`). */
