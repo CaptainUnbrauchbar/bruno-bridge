@@ -11,11 +11,12 @@
 // asked only while an entry waits: for the first entry after the start, and again after a delivery met 401, 403 or
 // 404. An app from before the contract answers 404 on every path: without the gate it would have every entry parked on
 // its first try. A closed gate parks nothing; the entries wait, and `hello` is asked again – every hour for an app
-// without the channel, another contract or an answer that cannot be read; after 15 min (or once the app is reached
-// again) for a refused token; with the growing delay below (or once the app is reached again) when the app could not
-// be reached. With nothing waiting nothing is asked: once the last waiting entry is delivered or expired, the asking
-// stops, and the next entry asks at once if the time for the next ask has passed, otherwise at that time. A request of
-// the spool copy that succeeds never opens the gate: it proves that the app is there, not that it has the channel.
+// without the channel, another contract or an answer that cannot be read; after 15 min (or once the spool copy, refused
+// too, has its token taken again) for a refused token; with the growing delay below (or once the app is reached again
+// after `hello` got no answer) when the app could not be reached. With nothing waiting nothing is asked: once the last
+// waiting entry is delivered or expired, the asking stops, and the next entry asks at once if the time for the next
+// ask has passed, otherwise at that time. A request of the spool copy that succeeds never opens the gate: it proves
+// that the app is there, not that it has the channel.
 //
 // The worker delivers one entry at a time, in the order they were made (so the entries of one print stay in their
 // order), through the bridge's client of the app:
@@ -28,7 +29,9 @@
 //   - 401 or 403 closes the gate (the token is wrong);
 //   - an entry whose time to live runs out before it went out is marked expired and never sent – a parked one too,
 //     so `parked` counts the entries that can still be sent again;
-//   - when the app is reached again, the waiting entries go at once (through an open gate);
+//   - when the app is reached again after the outbox's last request got no answer (no connection, a time-out), the
+//     waiting entries go at once (through an open gate); while the app answers – a 5xx, a 408 or 429, a refused
+//     token – the delays hold, however often the spool copy reaches it;
 //   - at the stop of the bridge the delivery under way is cut off and its entry stays waiting: after the restart it
 //     goes again with the same key.
 
@@ -139,10 +142,13 @@ export interface Outbox {
    */
   askGate(): void;
   /**
-   * Another request of the bridge reached the app: waiting entries go now (through an open gate), and a gate closed
-   * because the app could not be reached or refused the token asks `hello` again. It never opens the gate itself.
+   * Another request of the bridge reached the app (the spool copy's, `signalReachable`). Only when the outbox's own
+   * last request got no answer: waiting entries go now (through an open gate) and a gate closed because the app could
+   * not be reached asks `hello` again – a wait for an app that answered (a 5xx, a 408 or 429) holds. With
+   * `tokenTakenAgain` (the copy's token was refused and is taken now), a gate closed for a refused token asks `hello`
+   * again. It never opens the gate itself.
    */
-  appReachable(): void;
+  appReachable(signal?: ReachSignal): void;
   /**
    * A sender could not write its entry (the job events: a change kept without its event). Counted for `status()`;
    * the sender logs it.
@@ -220,12 +226,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** More than this between the app's clock (`hello.now`) and the bridge's is worth a warning (contract, section 3). */
 const CLOCK_SKEW_MS = 5 * 60_000;
-/** A closed gate for these reasons asks `hello` again when another request reaches the app; the rest wait the hour. */
-const RECHECK_WHEN_REACHED: ReadonlySet<OutboxGateReason> = new Set([
-  'unreachable',
-  'unauthorized',
-  'forbidden',
-]);
+/** A failure in which the app was not reached: no connection, a time-out (or a fault that is no answer of it). */
+const notReached = (error: unknown): boolean =>
+  !(error instanceof AppRequestError) || error.failure === 'network' || error.failure === 'timeout';
 
 type Outcome =
   | { kind: 'delivered' }
@@ -342,6 +345,13 @@ export function createOutbox(options: OutboxOptions): Outbox {
    * reached again – an entry that waited out a long outage is not held back for minutes after it.
    */
   let streak = 0;
+  /**
+   * Whether the outbox's last request to the app – a delivery or `hello` – got no answer (no connection, a time-out).
+   * Only then does another request that reaches the app end a wait (`appReachable`): while the app answers – a 5xx,
+   * a 408 or 429, a refused token – the delays hold, however often the spool copy reaches it (it reads the spools
+   * fresh with nearly every action of the panel).
+   */
+  let unreached = false;
   let prunedAt = -Infinity;
   /** Entries a sender could not write since the start (`lost`). */
   let lost: OutboxStatus['lost'] = { count: 0, lastAt: null, lastKind: null };
@@ -468,6 +478,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
     const at = now().getTime();
     gate.checkedAt = at;
     if (hello) {
+      unreached = false;
       if (hello.contracts.includes(APP_CHANNEL_CONTRACT)) return openGate(hello, at);
       gate.appVersion = hello.app_version ?? null;
       gate.contracts = hello.contracts;
@@ -476,6 +487,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
     const failure = error instanceof AppRequestError ? error : null;
     const status = failure?.status ?? null;
     if (failure?.failure === 'aborted') return;
+    unreached = notReached(error);
     if (failure?.failure === 'unauthorized' || failure?.failure === 'forbidden')
       return closeGate(failure.failure, status, at, at + pauseRetryMs);
     if (failure?.failure === 'not_found') return closeGate('no_endpoints', status, at, at + helloRecheckMs);
@@ -551,6 +563,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
     }
     // Cut off by the stop: it stays waiting and goes again with the same key after the restart.
     if (stopped || outcome.kind === 'aborted') return;
+    unreached = outcome.kind === 'retry' && (outcome.code === 'network' || outcome.code === 'timeout');
 
     const at = now();
     const fields = { entry: entry.id, kind: entry.kind };
@@ -665,12 +678,21 @@ export function createOutbox(options: OutboxOptions): Outbox {
       await running;
     },
 
-    appReachable() {
+    appReachable({ tokenTakenAgain = false } = {}) {
       if (!started || stopped || !delivery) return;
-      streak = 0;
-      // The app is there and takes the token for its spools; whether it has the channel, only `hello` says.
-      if (gate.state === 'closed' && gate.reason !== null && RECHECK_WHEN_REACHED.has(gate.reason))
+      // The spool copy had the token refused as well and has it taken now: it was fixed, so `hello` decides at once
+      // whether the channel takes it too. A token taken for the spools all along says nothing of the channel's.
+      const refused =
+        gate.state === 'closed' && (gate.reason === 'unauthorized' || gate.reason === 'forbidden');
+      if (tokenTakenAgain && refused) {
         gate.nextCheckAt = now().getTime();
+        wake();
+      }
+      // Only a wait for an app the outbox could not reach ends here; one for an app that answered holds.
+      if (!unreached) return;
+      streak = 0;
+      // The app is there; whether it has the channel, only `hello` says.
+      if (gate.state === 'closed' && gate.reason === 'unreachable') gate.nextCheckAt = now().getTime();
       try {
         store.dueNow(isoNow(now()));
       } catch (error) {
@@ -779,17 +801,42 @@ export function createOutbox(options: OutboxOptions): Outbox {
   };
 }
 
+/** What a request of the spool copy that succeeded tells the outbox (`appReachable`). */
+export type ReachSignal = {
+  /** The copy's request before this one had the token refused (401, 403), and this one has it taken: it was fixed. */
+  tokenTakenAgain?: boolean;
+};
+
 /**
  * Wraps the app's inventory so that every request of it that succeeds tells the outbox that the app is reachable:
- * the spool refresh every few minutes, a create, a link. So waiting entries go as soon as the access is back. The
- * signal never changes the request's answer: a create the app took must not look failed (a person would create the
- * spool twice), so a failure of the signal is logged and the app's answer passed on.
+ * the spool refresh every few minutes, a fresh read of the spools, a create, a link. So waiting entries go as soon as
+ * the access is back – the outbox acts on it only when its own last request got no answer, or with a token taken
+ * again. The signal never changes the request's answer: a create the app took must not look failed (a person would
+ * create the spool twice), so a failure of the signal is logged and the app's answer passed on.
  */
-export function signalReachable(inventory: AppInventory, reachable: () => void, log: Logger): AppInventory {
+export function signalReachable(
+  inventory: AppInventory,
+  reachable: (signal: ReachSignal) => void,
+  log: Logger,
+): AppInventory {
+  /** The copy's last failed request had the token refused, and no request has succeeded since. */
+  let refused = false;
   const after = async <T>(call: Promise<T>): Promise<T> => {
-    const result = await call;
+    let result: T;
     try {
-      reachable();
+      result = await call;
+    } catch (error) {
+      if (
+        error instanceof AppRequestError &&
+        (error.failure === 'unauthorized' || error.failure === 'forbidden')
+      )
+        refused = true;
+      throw error;
+    }
+    const tokenTakenAgain = refused;
+    refused = false;
+    try {
+      reachable({ tokenTakenAgain });
     } catch (error) {
       log.error('Telling the outbox that the app is reachable failed', { err: error });
     }

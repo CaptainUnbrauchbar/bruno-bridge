@@ -174,7 +174,9 @@ outbox.start();
 function openSpools(): SpoolService {
   const spools = createSpoolService({
     db,
-    app: appAccess.inventory ? signalReachable(appAccess.inventory, () => outbox.appReachable(), log) : null,
+    app: appAccess.inventory
+      ? signalReachable(appAccess.inventory, (signal) => outbox.appReachable(signal), log)
+      : null,
     source: appAccess.source,
     missingVariable: config.appMissing,
     syncIntervalMinutes: config.appSyncMinutes,
