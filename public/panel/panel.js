@@ -71,6 +71,7 @@ import {
   kProfileOutcome,
   layoutChanged,
   layoutKey,
+  loadWindowEnd,
   loadWindowOutcome,
   materialChips,
   moveOptions,
@@ -2337,9 +2338,10 @@ async function retryTagWrite() {
   const sheet = tagSheet;
   if (!sheet || sheet.step !== 'write_failed' || stopped) return;
   await writeTag(sheet);
-  // The tag is back on the reader: its load window now, if none opened after the link.
-  if (tagSheet === sheet && sheet.step === 'linked' && sheet.load?.opened !== true)
+  // The tag is back on the reader: its load window now, if none opened after the link or it has ended.
+  if (tagSheet === sheet && sheet.step === 'linked' && (sheet.load?.opened !== true || sheet.load.ended)) {
     await openTagLoadWindow(sheet);
+  }
 }
 
 /** The load window for the tag on the reader, now that a spool has it. */
@@ -2348,6 +2350,7 @@ async function openTagLoadWindow(sheet) {
     const result = await apiPost('/api/spool-load');
     if (tagSheet !== sheet) return;
     sheet.load = loadWindowOutcome(result);
+    sheet.cancelError = null;
   } catch (error) {
     if (tagSheet !== sheet) return;
     if (refusal(error)) return;
@@ -2485,9 +2488,11 @@ function renderTagWork(sheet) {
   const loadText = () =>
     sheet.load === null
       ? { text: t.tagKeepOnReader, tone: 'muted' }
-      : sheet.load.opened
-        ? { text: t.tagPushIn(sheet.load.seconds), tone: 'ok' }
-        : { text: t.tagNoWindow, tone: 'warn' };
+      : sheet.load.ended
+        ? tagLoadEndText(sheet.load.ended)
+        : sheet.load.opened
+          ? { text: t.tagPushIn(sheet.load.seconds), tone: 'ok' }
+          : { text: t.tagNoWindow, tone: 'warn' };
   let main = null;
   let second = null;
   let note = null;
@@ -2510,9 +2515,14 @@ function renderTagWork(sheet) {
     loadLine.className = `modal-alert ${second.tone}`;
     loadLine.textContent = second.text;
   }
+  if (sheet.cancelError) note = sheet.cancelError;
   hint.hidden = !note;
   hint.textContent = note ?? '';
 
+  const cancel = $('btn-tag-work-cancel');
+  cancel.hidden = !tagLoadCancellable(sheet);
+  cancel.textContent = t.tagCancelLoad;
+  cancel.disabled = stopped || sheet.cancelling === true;
   const back = $('btn-tag-work-back');
   const mainBtn = $('btn-tag-work-main');
   back.hidden = sheet.step !== 'write_failed' && sheet.step !== 'link_failed';
@@ -2520,6 +2530,46 @@ function renderTagWork(sheet) {
   mainBtn.textContent =
     sheet.step === 'write_failed' ? t.tagWriteRetry : sheet.step === 'link_failed' ? t.close : t.done;
   mainBtn.disabled = working;
+}
+
+/** The line for a load window that has ended: assigned to a slot, expired, cancelled or failed. */
+function tagLoadEndText(end) {
+  if (end.status === 'assigned') {
+    const slot = end.slot ? slotCode(end.slot.ams_id, end.slot.tray_id, t) : t.unknownValue;
+    return { text: t.tagLoadAssigned(slot), tone: 'ok' };
+  }
+  if (end.status === 'expired') return { text: t.tagLoadExpired, tone: 'warn' };
+  if (end.status === 'cancelled') return { text: t.tagLoadCancelled, tone: 'muted' };
+  return { text: end.failure?.[lang] || t.tagLoadFailed, tone: 'bad' };
+}
+
+/** The load window the sheet opened still runs: it may be cancelled from the sheet. */
+function tagLoadCancellable(sheet) {
+  return (
+    (sheet.step === 'linked' || sheet.step === 'write_failed') &&
+    sheet.load?.opened === true &&
+    !sheet.load.ended
+  );
+}
+
+/** Cancels the load window the sheet opened (`DELETE /api/spool-load`) and closes the sheet. */
+async function cancelTagLoad() {
+  const sheet = tagSheet;
+  if (!sheet || !tagLoadCancellable(sheet) || sheet.cancelling || stopped) return;
+  sheet.cancelling = true;
+  sheet.cancelError = null;
+  renderTagSheet();
+  try {
+    await apiDelete('/api/spool-load');
+    if (tagSheet !== sheet) return;
+    tagSheet = null;
+  } catch (error) {
+    if (tagSheet !== sheet) return;
+    if (refusal(error)) return;
+    sheet.cancelling = false;
+    sheet.cancelError = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
+  }
+  renderTagSheet();
 }
 
 function tagWorkMain() {
@@ -3171,13 +3221,22 @@ function applySlots(slots, event, freshness, spools) {
 }
 
 /** An event of the load window: a tag no spool has opens the link sheet; a window that opens closes its list. */
-function applySpoolLoad(event) {
+function applySpoolLoad(event, state) {
   const uid = unknownTagUid(event);
   if (uid !== null) {
     onUnknownTag(uid);
     return;
   }
   if (event?.kind === 'opened' && tagSheet?.step === 'list') closeTagSheet();
+  // The window the link sheet opened has ended: the sheet says how, and no longer offers to cancel it.
+  const load = tagSheet?.load;
+  if (load?.opened && !load.ended) {
+    const end = loadWindowEnd(state, load.windowId);
+    if (end) {
+      load.ended = end;
+      renderTagSheet();
+    }
+  }
 }
 
 /** Replaces one slot of the list with the bridge's answer (the live message follows). */
@@ -3892,6 +3951,7 @@ $('modal-picker').addEventListener('click', (event) => {
 });
 $('btn-tag-cancel').addEventListener('click', () => closeTagSheet());
 $('btn-tag-link').addEventListener('click', () => void linkTag());
+$('btn-tag-work-cancel').addEventListener('click', () => void cancelTagLoad());
 $('btn-tag-work-back').addEventListener('click', () => tagWorkBack());
 $('btn-tag-work-main').addEventListener('click', () => tagWorkMain());
 
@@ -4117,7 +4177,7 @@ async function connectFeed() {
       return;
     }
     if (message.type === 'spool_load') {
-      applySpoolLoad(message.event);
+      applySpoolLoad(message.event, message.state);
       return;
     }
     if (message.type !== 'snapshot') return;

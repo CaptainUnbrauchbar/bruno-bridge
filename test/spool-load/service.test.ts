@@ -38,6 +38,7 @@ import {
   LOAD_CHANGE_WAIT_MAX_MS,
   LOAD_HOLD_LIMIT_MS,
   LOAD_LEVEL_TIMEOUT_MS,
+  LOAD_WINDOW_MS,
 } from '../../src/services/spool-load/rules.ts';
 import { createSpoolService } from '../../src/services/spools/service.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
@@ -231,6 +232,8 @@ type SetupOptions = {
   reader?: SpoolLoadNfcSource;
   /** The clock the window counts its waits on, in place of the fake timers' `Date`. */
   monotonicMs?: () => number;
+  /** The window waits as long as the bridge's default (`LOAD_WINDOW_MS`) instead of the tests' 60 s. */
+  defaultWindow?: boolean;
   log?: typeof silentLogger;
 };
 
@@ -302,6 +305,8 @@ async function setup(options: SetupOptions = {}) {
     },
     control,
     log: options.log ?? silentLogger,
+    // The tests count on a window of 60 s; the default (`LOAD_WINDOW_MS`, 120 s) has a test of its own.
+    ...(options.defaultWindow ? {} : { windowMs: 60_000 }),
     // The fake timers move `Date`: it serves as the clock that never jumps, unless a test brings its own.
     monotonicMs: options.monotonicMs ?? (() => Date.now()),
   });
@@ -372,6 +377,25 @@ async function rejection(run: () => unknown): Promise<AppError> {
 }
 
 describe('a known tag on the reader', () => {
+  it('waits 120 s by default (owner, 2026-12-19)', async () => {
+    expect(LOAD_WINDOW_MS).toBe(120_000);
+    const { nfc, load, win, kinds } = await setup({ defaultWindow: true });
+    expect(load.state()).toEqual({ enabled: true, window_seconds: 120, window: null });
+    expect(offSpoolLoadState().window_seconds).toBe(120);
+
+    nfc.place(tag(PETG_TAG));
+    expect(win()).toMatchObject({
+      status: 'waiting',
+      expires_at: '2026-12-18T12:02:00Z',
+      expires_in_seconds: 120,
+    });
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(win().status).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(win().status).toBe('expired');
+    expect(kinds()).toEqual(['opened', 'expired']);
+  });
+
   it('opens a window for its spool that waits 60 s', async () => {
     const { nfc, load, events, win } = await setup();
     expect(load.state()).toEqual({ enabled: true, window_seconds: 60, window: null });
@@ -3279,7 +3303,7 @@ describe('a bridge without the load window', () => {
   it('says so in its state', () => {
     expect(SpoolLoadStateSchema.parse(offSpoolLoadState())).toEqual({
       enabled: false,
-      window_seconds: 60,
+      window_seconds: 120,
       window: null,
     });
   });

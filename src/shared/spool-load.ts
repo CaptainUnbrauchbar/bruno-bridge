@@ -1,4 +1,4 @@
-// The load window (AP-33, step 2): after a scan at the NFC reader the bridge waits 60 s for the spool to be pushed
+// The load window (AP-33, step 2): after a scan at the NFC reader the bridge waits 120 s for the spool to be pushed
 // into an AMS slot (or for a slot chosen by hand), waits until the AMS has read the slot, writes it and selects its K
 // profile – or, for an original Bambu spool, assigns it by its spool ID and learns the scanned tag. Pure zod, no
 // Hono; the single source for the types and the OpenAPI document. The touch panel builds its dialog on this.
@@ -249,7 +249,11 @@ export const SpoolLoadStateSchema = z
       description:
         '`false`: no window ever opens – NFC is off, the bridge has no slot assignment, or it replays a recording',
     }),
-    window_seconds: z.number().int().positive().meta({ description: 'How long a window waits', example: 60 }),
+    window_seconds: z
+      .number()
+      .int()
+      .positive()
+      .meta({ description: 'How long a window waits', example: 120 }),
     window: SpoolLoadWindowSchema.nullable().meta({
       description: 'The open window, or the last one since the bridge started; `null` before the first',
     }),

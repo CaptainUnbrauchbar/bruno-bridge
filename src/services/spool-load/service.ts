@@ -1,7 +1,7 @@
 // The load window (AP-33, step 2): a scanned spool goes into the slot it is pushed into. No Hono.
 //
 // One window at a time, in memory. A tag placed on the NFC reader opens it (./rules.ts says for which tags); it
-// waits `windowMs` (60 s) for the AMS to report filament pushed into a slot that this window saw empty, or for a slot
+// waits `windowMs` (120 s) for the AMS to report filament pushed into a slot that this window saw empty, or for a slot
 // chosen by hand (the external holder only that way). With a slot set it waits until the AMS has read the slot –
 // and, with an original Bambu spool, measured what is left on it – then sets it up through the slot assignment: a
 // third-party spool's slot is written (`ams_filament_setting`, K profile, both read back) and assigned with the
@@ -56,7 +56,7 @@
 //     is refused at once – the slot the printer feeds from would never become ready, and the window would hold the
 //     queue runner until the read's time is up for nothing.
 //   - While the AMS changes filament (`filamentChanging` of the slot source, `ams_status` high byte 1) the window's
-//     own time stands still – the 60 s of waiting, the hold limit, the fill-level measurement – and nothing is
+//     own time stands still – the 120 s of waiting, the hold limit, the fill-level measurement – and nothing is
 //     set up or written: not until the AMS has been at rest for `LOAD_CHANGE_REST_MS`. The changes of one window
 //     may take `LOAD_CHANGE_WAIT_MAX_MS` together: then it ends (`expired` while waiting, else `filament_change`).
 //   - The set-up waits for a busy printer control (a re-read of another slot, a plate scan) for what is left of the
@@ -364,7 +364,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     w.holdUntilMs === null ? holdLimitMs : Math.max(0, w.holdUntilMs - clock(w));
 
   /**
-   * The window has a slot and waits for the AMS: the 60 s no longer count, the read has what is left of the hold
+   * The window has a slot and waits for the AMS: the 120 s no longer count, the read has what is left of the hold
    * limit – also when the AMS reads the slot again after it had begun to measure the spool, or after a wait for
    * the control.
    */
@@ -401,7 +401,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
 
   /**
    * The AMS changes filament (a load, an unload or a purge for a print or from the screen): it moves, and a slot
-   * written meanwhile is refused. The window's own time stands still – the 60 s of waiting, the hold limit, the
+   * written meanwhile is refused. The window's own time stands still – the 120 s of waiting, the hold limit, the
    * fill-level measurement – and nothing is written until the AMS has been at rest for `changeRestMs`; the changes
    * together may take `changeWaitMaxMs`, then the window ends.
    */
