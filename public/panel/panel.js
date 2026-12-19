@@ -4629,7 +4629,14 @@ function reloadContext() {
     // would show an error page.
     bridgeHealthy: latestSnapshot !== null && !feed.bridgeDown,
     sheetOpen: [...document.querySelectorAll('.modal-backdrop')].some((m) => !m.hidden),
-    busy: Object.values(busy).some((value) => value !== false && value !== null) || holdPointerId !== null,
+    // Work a reload would cut off: a request under way, a hold, the link sheet (a write may wait for the tag), an
+    // open load window's banner, a power off under way.
+    busy:
+      Object.values(busy).some((value) => value !== false && value !== null) ||
+      holdPointerId !== null ||
+      tagSheet !== null ||
+      loadBanner.live ||
+      powerOffWork !== null,
     pointerDown: tapGuard.downCount() > 0,
     inputFocused: document.activeElement?.matches?.('input, textarea, select, [contenteditable]') ?? false,
     idleMs: performance.now() - lastTouchMs,
