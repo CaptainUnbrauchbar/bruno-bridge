@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatUid,
+  isBambuSpool,
   materialChips,
   openSpoolRecord,
   parseLiveMessage,
@@ -82,6 +83,20 @@ describe('the link sheet of the touch panel', () => {
       { material: 'PETG', count: 1 },
     ]);
     expect(tagLinkCandidates(null)).toEqual([]);
+  });
+
+  it('never offers an original Bambu spool: by its maker in any spelling, or its Bambu spool ID', () => {
+    const list = [
+      spool(1, { name: 'Bambu Lab PLA', maker: 'Bambu Lab' }),
+      spool(2, { name: 'bambu', maker: 'bambu' }),
+      spool(3, { name: 'BambuLab', maker: 'BAMBULAB' }),
+      spool(4, { name: 'Spool ID only', maker: null, bambu_tray_uuid: 'A1B2C3D4E5F60718293A4B5C6D7E8F90' }),
+      spool(5, { name: 'Sunlu', maker: 'Sunlu' }),
+      spool(6, { name: 'No maker', maker: null }),
+    ];
+    expect(tagLinkCandidates(list).map((c) => c.spool.name)).toEqual(['No maker', 'Sunlu']);
+    expect(list.map((s) => isBambuSpool(s))).toEqual([true, true, true, true, false, false]);
+    expect(isBambuSpool(null)).toBe(false);
   });
 
   it('finds a spool that has the tag already (linked in the app meanwhile)', () => {

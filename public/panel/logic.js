@@ -2842,10 +2842,28 @@ function updatedMs(spool) {
 }
 
 /**
+ * An original Bambu spool: a Bambu spool ID, or the maker "Bambu Lab" in any spelling ("Bambu", "BambuLab"; letters
+ * and digits compared, as the bridge's `isBambuMaker` does). Most Bambu spools in the app have no spool ID until the
+ * AMS has read them once, so the maker counts too. Such a spool has its own RFID system and never gets an NFC tag.
+ */
+export function isBambuSpool(spool) {
+  if (!spool) return false;
+  const uuid = spool.bambu_tray_uuid;
+  if (uuid !== null && uuid !== undefined && String(uuid).trim() !== '') return true;
+  return (
+    typeof spool.maker === 'string' &&
+    spool.maker
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .startsWith('bambu')
+  );
+}
+
+/**
  * The spools a tag no spool has may be linked to, as candidates of the picker (`{ spool, material, … }`, so the
- * material chips and rows serve both): no tag UID yet, no Bambu spool ID (an original Bambu spool is known by that
- * and carries tags of its own) and filament left (a used-up spool stays in the inventory as a record). Newest first
- * by `updated_at`, so a spool just created in the app is on top; then by name.
+ * material chips and rows serve both): no tag UID yet, no original Bambu spool (`isBambuSpool`: it carries RFID tags
+ * of its own, and the bridge refuses an NFC tag for it) and filament left (a used-up spool stays in the inventory as
+ * a record). Newest first by `updated_at`, so a spool just created in the app is on top; then by name.
  */
 export function tagLinkCandidates(spools) {
   if (!Array.isArray(spools)) return [];
@@ -2856,7 +2874,7 @@ export function tagLinkCandidates(spools) {
         spool &&
         Number.isInteger(spool.id) &&
         blank(spool.nfc_uid) &&
-        blank(spool.bambu_tray_uuid) &&
+        !isBambuSpool(spool) &&
         typeof spool.quantity_g === 'number' &&
         spool.quantity_g > 0,
     )
