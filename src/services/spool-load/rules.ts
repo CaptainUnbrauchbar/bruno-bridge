@@ -44,8 +44,11 @@ import type { SpoolLoadMode, SpoolLoadNoWindowReason, SpoolLoadSlot } from '../.
 import type { Spool } from '../../shared/spools.ts';
 import { EXTERNAL_AMS_ID, TRAY_READ_STATES, TRAY_READY, type SlotDetail } from '../printer/model.ts';
 
-/** How long a window waits for an insertion (scope module 3). */
-export const LOAD_WINDOW_MS = 60_000;
+/**
+ * How long a window waits for an insertion. 120 s (owner, 2026-12-19, after testing at the printer; scope module 3
+ * had 60 s): the person may carry the spool to the AMS, open the lid and push it in, and the panel offers to cancel.
+ */
+export const LOAD_WINDOW_MS = 120_000;
 /**
  * How long a window may hold its slot – and with it the queue runner – before the slot's set-up is sent: the AMS
  * reading the slot (about 21 s for a third-party spool, 37 s with the fill level of a Bambu spool; HARDWARE.md) and
@@ -74,7 +77,7 @@ export const LOAD_LEVEL_TIMEOUT_MS = 45_000;
 export const LOAD_CHANGE_REST_MS = 3_000;
 /**
  * How long a window waits for filament changes in all: while the AMS changes filament the window's own limits stand
- * still (the 60 s of waiting, the 75 s hold, the fill level) and nothing is written. The longest change recorded took
+ * still (the 120 s of waiting, the 75 s hold, the fill level) and nothing is written. The longest change recorded took
  * 4.5 min (loading the external spool from the screen, which waits for the person: `print-external`, `ams_status`
  * 261 from 00:07:08 to 768 at 00:11:35; a load into an AMS slot took 2.5 min in `filament-change`, 23:28:55–23:31:28,
  * and 2 min at the start of a print), so 10 min leave room for two after one another. A change that goes on longer, or

@@ -528,7 +528,17 @@ export function tagWritePlan(
 ): { write: true; replace: boolean } | { write: false; refusal: string };
 export function loadWindowOutcome(
   result: Record<string, unknown> | null | undefined,
-): { opened: true; seconds: number | null } | { opened: false; reason: string | null };
+):
+  | { opened: true; seconds: number | null; windowId: number | null }
+  | { opened: false; reason: string | null };
+export function loadWindowEnd(
+  state: Record<string, unknown> | null | undefined,
+  windowId: number | null | undefined,
+): {
+  status: 'assigned' | 'unknown_spool' | 'expired' | 'cancelled' | 'failed';
+  slot: { ams_id: number; tray_id: number } | null;
+  failure: { en: string; de: string } | null;
+} | null;
 export function slotSpoolView(
   slot: PanelSlot | null | undefined,
   tray: Record<string, unknown> | null | undefined,

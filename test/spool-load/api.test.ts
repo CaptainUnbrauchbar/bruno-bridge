@@ -142,7 +142,7 @@ async function setup(options: { printing?: boolean } = {}) {
 describe('a scanned spool into the slot it is pushed into, with mock hardware', () => {
   it('opens a window at the scan, detects the insertion, writes the slot and selects the K profile', async () => {
     const { load, until, scanPetg, insert, slotList } = await setup();
-    expect(await load()).toEqual({ enabled: true, window_seconds: 60, window: null });
+    expect(await load()).toEqual({ enabled: true, window_seconds: 120, window: null });
 
     expect((await scanPetg()).status).toBe(200);
     const waiting = (await load()).window;
@@ -153,7 +153,7 @@ describe('a scanned spool into the slot it is pushed into, with mock hardware', 
       spool: { id: PETG, name: 'PETG Black' },
       slot: null,
     });
-    expect(waiting?.expires_in_seconds).toBeGreaterThan(55);
+    expect(waiting?.expires_in_seconds).toBeGreaterThan(115);
 
     const pushed = await insert(3);
     expect(pushed.status).toBe(200);
@@ -349,7 +349,7 @@ describe('a bridge without the load window', () => {
 
     expect(await (await app.request('/api/spool-load', { headers: as('panel') })).json()).toEqual({
       enabled: false,
-      window_seconds: 60,
+      window_seconds: 120,
       window: null,
     });
     const cancelled = await app.request('/api/spool-load', { method: 'DELETE', headers: as() });
@@ -418,7 +418,7 @@ describe('the spool_load messages on the live WebSocket', () => {
     expect(loads(panel)[0]).toEqual({
       type: 'spool_load',
       event: null,
-      state: { enabled: true, window_seconds: 60, window: null },
+      state: { enabled: true, window_seconds: 120, window: null },
     });
 
     await scanPetg();
@@ -434,7 +434,7 @@ describe('the spool_load messages on the live WebSocket', () => {
     ]);
     expect(loads(panel)[1]).toMatchObject({
       event: { kind: 'opened', window_id: 1, uid: PETG_TAG, reason: null },
-      state: { window: { spool: { id: PETG }, expires_in_seconds: 60 } },
+      state: { window: { spool: { id: PETG }, expires_in_seconds: 120 } },
     });
     expect(loads(panel).at(-1)?.state.window).toMatchObject({
       slot: { ams_id: 0, tray_id: 3 },

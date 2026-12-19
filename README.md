@@ -82,7 +82,7 @@ reader stands in; `POST /api/nfc/mock/tag` (admin) puts a tag on it, for example
 `{"openspool":{"type":"PLA","color_hex":"FFAA00","brand":"Generic","min_temp":190,"max_temp":220}}` or
 `{"chip":"mifare_classic_1k"}`. Details in `docs/ARCHITECTURE.md`, "NFC reader".
 
-A scanned spool goes into the slot it is pushed into: the scan of a tag a spool has opens a window of 60 s
+A scanned spool goes into the slot it is pushed into: the scan of a tag a spool has opens a window of 120 s
 (`GET /api/spool-load`, `spool_load` events on the live WebSocket); once the AMS reports the insertion and has read
 the slot, the bridge writes the slot and selects its K profile, or assigns an original Bambu spool by its spool ID.
 Only a tag a person places is a scan: one that lies on the reader when the bridge starts or the reader is plugged in

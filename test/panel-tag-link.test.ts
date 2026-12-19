@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatUid,
+  loadWindowEnd,
   loadWindowOutcome,
   materialChips,
   openSpoolRecord,
@@ -176,15 +177,52 @@ describe('the link sheet of the touch panel', () => {
         reason: null,
         state: { window_seconds: 60, window: { expires_in_seconds: 59 } },
       }),
-    ).toEqual({ opened: true, seconds: 59 });
-    expect(loadWindowOutcome({ opened: true, state: { window_seconds: 60, window: null } })).toEqual({
+    ).toEqual({ opened: true, seconds: 59, windowId: null });
+    expect(loadWindowOutcome({ opened: true, state: { window_seconds: 120, window: null } })).toEqual({
       opened: true,
-      seconds: 60,
+      seconds: 120,
+      windowId: null,
     });
+    expect(
+      loadWindowOutcome({
+        opened: true,
+        state: { window_seconds: 120, window: { id: 7, expires_in_seconds: 120 } },
+      }),
+    ).toEqual({ opened: true, seconds: 120, windowId: 7 });
     expect(loadWindowOutcome({ opened: false, reason: 'busy', state: {} })).toEqual({
       opened: false,
       reason: 'busy',
     });
     expect(loadWindowOutcome(null)).toEqual({ opened: false, reason: null });
+  });
+
+  it('notices when the window it opened has ended, and how', () => {
+    const state = (window: Record<string, unknown> | null) => ({
+      enabled: true,
+      window_seconds: 120,
+      window,
+    });
+    expect(loadWindowEnd(state({ id: 7, status: 'waiting', slot: null, failure: null }), 7)).toBeNull();
+    expect(loadWindowEnd(state({ id: 7, status: 'reading', slot: { ams_id: 0, tray_id: 1 } }), 7)).toBeNull();
+    expect(loadWindowEnd(state({ id: 8, status: 'expired', slot: null, failure: null }), 7)).toBeNull();
+    expect(loadWindowEnd(state({ id: 7, status: 'expired', slot: null, failure: null }), null)).toBeNull();
+    expect(loadWindowEnd(state(null), 7)).toBeNull();
+    expect(
+      loadWindowEnd(state({ id: 7, status: 'assigned', slot: { ams_id: 0, tray_id: 1 }, failure: null }), 7),
+    ).toEqual({ status: 'assigned', slot: { ams_id: 0, tray_id: 1 }, failure: null });
+    expect(
+      loadWindowEnd(
+        state({
+          id: 7,
+          status: 'failed',
+          slot: null,
+          failure: { code: 'conflict', message: { en: 'E', de: 'D' } },
+        }),
+        7,
+      ),
+    ).toEqual({ status: 'failed', slot: null, failure: { en: 'E', de: 'D' } });
+    for (const status of ['unknown_spool', 'expired', 'cancelled']) {
+      expect(loadWindowEnd(state({ id: 7, status, slot: null, failure: null }), 7)?.status).toBe(status);
+    }
   });
 });

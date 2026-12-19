@@ -815,7 +815,7 @@ when they need it. Read the section of the area you change; keep it current in t
   spool's OpenSpool record onto the tag (`openSpoolRecord`: material, colour, maker as printable ASCII, the nozzle
   range or the family default of `src/services/slots/setting.ts`; `POST /api/nfc/write` with `expected_uid`, 15 s,
   read back, never locked) – also over data of an earlier spool – and then opens the load window
-  (`POST /api/spool-load`): `[linked]` with "Push the spool into a slot within 60 s". A failed write leaves the link
+  (`POST /api/spool-load`): `[linked]` with "Push the spool into a slot within 120 s" (the seconds the window answers) and **Cancel** next to **Done**, which ends the window (`DELETE /api/spool-load`) and closes the sheet; once the window ends (the live `spool_load` state of its ID) the sheet says how – assigned to a slot, time up, cancelled or the localised failure – and no longer offers to cancel. A failed write leaves the link
   standing (the bridge finds the spool by its UID alone): the sheet names the bridge's reason and offers **Write
   again** (and opens the load window after it when none opened); a tag the bridge cannot write (`writable: false`:
   locked, read-only, not formatted) is only linked, saying so. A spool that has the tag already after the refresh
@@ -1897,14 +1897,14 @@ when they need it. Read the section of the area you change; keep it current in t
     reader must never give its values to whatever is pushed in next after a restart, a loose USB plug, a flicker
     of the reader or the scan of another spool on top of it. `POST /api/spool-load` is the deliberate way to open
     the window of such a tag. What such a tag does to a window that waits: "Other tags while a window waits".
-  - **States:** `waiting` (60 s, `LOAD_WINDOW_MS`; fixed by the scope, no variable) → `reading` (a slot is set, the
-    AMS reads it; the 60 s no longer count, the window may hold its slot for 75 s before the set-up is sent,
+  - **States:** `waiting` (120 s, `LOAD_WINDOW_MS`, no variable; 60 s in the scope until the owner asked for 120 s
+    on 2026-12-19) → `reading` (a slot is set, the AMS reads it; the 120 s no longer count, the window may hold its slot for 75 s before the set-up is sent,
     `LOAD_HOLD_LIMIT_MS`, see "Hold limit") → `writing` (the bridge sets
     the slot up) → `assigned`, `unknown_spool` or `failed`; from `waiting` also `expired` (the spool counts as put
     aside) and `cancelled` (`cancel_reason` `user`, `replaced` by another scan, or `other_tag`: another tag showed
     on the reader without a scan, see "Other tags while a window waits"); from `reading` and `writing` back to
-    `waiting` with a fresh 60 s when the spool is pulled out again (`slot_lost`). Every wait and limit of the
-    window – the 60 s, the hold limit, the 3 s a slot must stay ready, the 45 s for a fill level – counts on a
+    `waiting` with a fresh 120 s when the spool is pulled out again (`slot_lost`). Every wait and limit of the
+    window – the 120 s, the hold limit, the 3 s a slot must stay ready, the 45 s for a fill level – counts on a
     monotonic clock (`monotonicMs`, `performance.now()`), so that a wall clock set by NTP neither cuts one short
     nor stretches it; `expires_at` is the wall clock's time for what is left.
   - **Which slot** (`watchInsertion`): only one order exists, scan first and insert afterwards. A slot counts as
@@ -1912,7 +1912,7 @@ when they need it. Read the section of the area you change; keep it current in t
     showed it empty (`present === false`) and a later one shows it present; never a slot that was full all along (a
     re-read shows read states too), never on an unknown presence, never the external holder. The first such slot
     is the slot; one filled later is not looked at. Several in the same report are `candidates`: the detection
-    stops, the 60 s start anew and a person chooses (a scanned Bambu spool needs no choice: the slot assignment
+    stops, the 120 s start anew and a person chooses (a scanned Bambu spool needs no choice: the slot assignment
     recognises it in its slot by its spool ID, and the window goes on with that slot). Nothing is detected from
     reports that are
     not fresh; a slot seen empty before an outage and filled after it counts. **Not detected:** a spool swapped
@@ -1968,7 +1968,7 @@ when they need it. Read the section of the area you change; keep it current in t
     pushed-in spool (`slot-insert`) run at 0/768 – a read is no change. Sometimes the value falls to 0 for a
     second between two changes (`print-ams` 22:43:28, before the unload's 259), so a change counts as over only
     when no report has shown one for **3 s** (`LOAD_CHANGE_REST_MS`).
-    **The rule:** while a change is under way **the window's own time stands still** – the 60 s of waiting (a
+    **The rule:** while a change is under way **the window's own time stands still** – the 120 s of waiting (a
     window scanned during a change starts them when it is over), the 75 s hold limit, the fill-level measurement's
     45 s, the settle time of a slot that showed no read – and each has what it had left when the change is over,
     so a change never makes a window fail by its length alone. A pulled-out spool or a slot chosen by hand is seen
@@ -2036,7 +2036,7 @@ when they need it. Read the section of the area you change; keep it current in t
     text of `spools.appOutdated`, the spool assigned.
   - **Other tags while a window waits – never values the bridge is not sure of** (owner, 2026-12-18): a waiting
     window is its tag's only as long as no other tag shows on the reader.
-    - **Its own tag:** scanned again it starts the 60 s anew (`extended`). Shown again without a scan – back on
+    - **Its own tag:** scanned again it starts the 120 s anew (`extended`). Shown again without a scan – back on
       the reader after a moment, found when the reader came up, or read by its UID and no further – it changes
       nothing, not even the time (`no_window` with the tag's reason).
     - **Another tag that is scanned** ends the window (`cancelled`, `replaced`) – whatever is pushed in next is no
@@ -2189,7 +2189,7 @@ when they need it. Read the section of the area you change; keep it current in t
     `cancelled` with `cancel_reason` `other_tag` and the text, the printer's screen must keep what the slot showed
     before (nothing written), `GET /api/slots` no assignment; then take everything off the reader for 10 s, scan A
     and push it into another empty slot: A's material and colour on the screen; (14) scan one spool and leave it on
-    the reader for the 60 s: the window must end `expired` – `cancelled` with `other_tag` would mean the real
+    the reader for the 120 s: the window must end `expired` – `cancelled` with `other_tag` would mean the real
     reader lost the tag and read it as another, or not at all later than 2 s after it lost it (within the 2 s the
     window stays, `LOAD_OWN_TAG_BACK_MS`), and how often that happens decides whether the window's own tag needs
     more patience. **Known and left as they are:** (15) a tag whose first read gives its UID and nothing more

@@ -403,6 +403,11 @@ export const TEXTS = {
       seconds ? `Push the spool into a slot within ${seconds} s.` : 'Push the spool into a slot.',
     tagNoWindow: 'No load window: place the tag again to load the spool.',
     tagBackToList: '← List',
+    tagCancelLoad: 'Cancel',
+    tagLoadAssigned: (slot) => `Assigned to ${slot}.`,
+    tagLoadExpired: 'Time is up: place the tag again to load the spool.',
+    tagLoadCancelled: 'Loading cancelled.',
+    tagLoadFailed: 'Loading failed.',
     backTo: (label) => `← ${label}`,
     progressAssign: 'writing',
     progressAssignHint: 'Write slot · printer confirms · K profile. Takes a few seconds.',
@@ -850,6 +855,11 @@ export const TEXTS = {
       seconds ? `Spule innerhalb von ${seconds} s in ein Fach schieben.` : 'Spule in ein Fach schieben.',
     tagNoWindow: 'Kein Ladefenster: Tag erneut auflegen, um die Spule zu laden.',
     tagBackToList: '← Liste',
+    tagCancelLoad: 'Abbrechen',
+    tagLoadAssigned: (slot) => `${slot} zugeordnet.`,
+    tagLoadExpired: 'Zeit abgelaufen: Tag erneut auflegen, um die Spule zu laden.',
+    tagLoadCancelled: 'Laden abgebrochen.',
+    tagLoadFailed: 'Laden fehlgeschlagen.',
     backTo: (label) => `← ${label}`,
     progressAssign: 'schreibt',
     progressAssignHint: 'Fach schreiben · Drucker bestätigt · K-Profil. Dauert ein paar Sekunden.',
@@ -2930,8 +2940,8 @@ export function tagWritePlan(tag) {
 }
 
 /**
- * How the load window answered `POST /api/spool-load` after the link: `{ opened, seconds }` with the seconds the
- * window waits (its own, else the configured length), or `{ opened: false, reason }`.
+ * How the load window answered `POST /api/spool-load` after the link: `{ opened, seconds, windowId }` with the
+ * seconds the window waits (its own, else the configured length) and its ID, or `{ opened: false, reason }`.
  */
 export function loadWindowOutcome(result) {
   if (result?.opened === true) {
@@ -2942,9 +2952,28 @@ export function loadWindowOutcome(result) {
         : typeof result.state?.window_seconds === 'number'
           ? result.state.window_seconds
           : null;
-    return { opened: true, seconds };
+    const id = result.state?.window?.id;
+    return { opened: true, seconds, windowId: Number.isInteger(id) ? id : null };
   }
   return { opened: false, reason: typeof result?.reason === 'string' ? result.reason : null };
+}
+
+/** The states of a load window that has ended. */
+const LOAD_WINDOW_ENDED = ['assigned', 'unknown_spool', 'expired', 'cancelled', 'failed'];
+
+/**
+ * How the load window the link sheet opened has ended, from a `spool_load` state: `{ status, slot, failure }`
+ * (`slot` `{ ams_id, tray_id }` or `null`, `failure` the localised `{ en, de }` text or `null`), or `null` while it
+ * is open or when the state is about another window.
+ */
+export function loadWindowEnd(state, windowId) {
+  const w = state?.window;
+  if (!w || windowId === null || windowId === undefined || w.id !== windowId) return null;
+  if (!LOAD_WINDOW_ENDED.includes(w.status)) return null;
+  const slot =
+    w.slot && typeof w.slot.ams_id === 'number' && typeof w.slot.tray_id === 'number' ? w.slot : null;
+  const failure = w.failure?.message && typeof w.failure.message === 'object' ? w.failure.message : null;
+  return { status: w.status, slot, failure };
 }
 
 /**
