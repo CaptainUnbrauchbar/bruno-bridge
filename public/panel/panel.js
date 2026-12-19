@@ -113,7 +113,9 @@ import {
   releaseInert,
   jobRetry,
   canRequeue,
-  stageWord,
+  phaseView,
+  dryingView,
+  printErrorView,
   firmwareWord,
   slotFreshness,
   amsHeadWord,
@@ -855,11 +857,19 @@ function renderAmsPanel(snapshot) {
   }
 
   const currentUnit = units.find((u) => u.id === selectedAmsUnitId) ?? units[0] ?? null;
+  // A drying unit: its card gets the border of a running card, "[trocknet]" stands beside the title, and the head
+  // says the run (filament, set temperature, time left) instead of the unit's temperature; the humidity stays.
+  const drying = dryingView(currentUnit, t);
+  $('card-ams').classList.toggle('is-drying', drying !== null);
+  setLed($('ams-drying'), drying ? t.drying : '', 's-print', true);
   const envParts = [];
   if (typeof currentUnit?.humidity_percent === 'number') {
     envParts.push(t.humidity(formatPercent(currentUnit.humidity_percent, lang)));
   }
-  if (typeof currentUnit?.temperature === 'number') {
+  if (drying) {
+    if (drying.setting) envParts.push(drying.setting);
+    if (drying.left) envParts.push(drying.left);
+  } else if (typeof currentUnit?.temperature === 'number') {
     envParts.push(`${Math.round(currentUnit.temperature)} °C`);
   }
   $('ams-env').textContent = envParts.join(' · ');
@@ -1102,13 +1112,15 @@ function renderActivePrintStrip(box, snapshot, queue) {
     thumb.hidden = true;
   }
 
+  // The printer's phase gives the word ("[fast fertig]"); the phase line above the bar names it with the stage.
+  const phase = phaseView(snapshot, t);
   const ledText = cancelling
     ? t.stopping
     : activeJob?.status === 'UPLOADING'
       ? t.jobStatus.UPLOADING
       : activeJob?.status === 'STARTING'
         ? t.jobStatus.STARTING
-        : (stageWord(snapshot, lang) ?? own(t.states, state) ?? t.states.printing);
+        : phase.word;
   const ledTone = cancelling ? 's-bad' : paused ? 's-warn' : 's-print';
   setLed($('active-led'), ledText, ledTone, !paused && !cancelling);
 
@@ -1118,8 +1130,9 @@ function renderActivePrintStrip(box, snapshot, queue) {
     typeof job?.progress_percent === 'number'
       ? Math.max(0, Math.min(100, Math.round(job.progress_percent)))
       : null;
-  if (pct !== null) facts.push(formatPercent(pct, lang));
-  if (typeof job?.remaining_minutes === 'number') {
+  // While it prepares or finishes the figures mean nothing (64 % during the air purification): no %, no time.
+  if (pct !== null && phase.figures) facts.push(formatPercent(pct, lang));
+  if (typeof job?.remaining_minutes === 'number' && phase.figures) {
     facts.push(t.left(formatDuration(job.remaining_minutes)));
     const eta = expectedEnd(snapshot.generated_at, job.remaining_minutes);
     const etaClock = eta ? clock(eta) : null;
@@ -1132,9 +1145,23 @@ function renderActivePrintStrip(box, snapshot, queue) {
   // A job of the queue: whether the plug goes off after it, changeable while it prints.
   renderPowerOffSwitch($('active-power-off'), activeJob, false);
 
+  // The phase line: "Fast fertig · Kammerluft reinigen" with "Schichten fertig" or the progress on the right; only
+  // while the printer itself prepares, prints or pauses (not while the bridge still sends the file).
+  const phaseLine = $('active-phase');
+  phaseLine.hidden = state !== 'preparing' && state !== 'printing' && state !== 'paused';
+  $('active-phase-text').textContent = [phase.name, phase.detail].filter(Boolean).join(' · ');
+  $('active-phase-figure').textContent =
+    phase.phase === 'finishing'
+      ? t.layersDone
+      : phase.figures && pct !== null
+        ? formatPercent(pct, lang)
+        : '';
+
+  // Preparing and finishing are activity, not progress: the bar stands full and still, hatched.
   const bar = $('active-bar');
-  bar.className = paused ? 'layer-bar is-paused' : 'layer-bar';
-  bar.firstElementChild.style.setProperty('--p', `${pct ?? 0}%`);
+  const activity = phase.phase === 'preparing' || phase.phase === 'finishing';
+  bar.className = `layer-bar${paused ? ' is-paused' : ''}${activity ? ' is-activity' : ''}`;
+  bar.firstElementChild.style.setProperty('--p', `${activity ? 100 : (pct ?? 0)}%`);
 
   const warning = describePrintWarning(snapshot, t);
   const warnEl = $('active-warn');
@@ -1521,13 +1548,22 @@ function buildHistoryRow(job) {
   if (dur) facts.push(dur);
   const grams = formatGrams(job.weight_grams, lang);
   if (grams) facts.push(grams);
+  // A failed job: the printer's code beside the state word, its text (else the reason) as the red line.
+  const printerError = printErrorView(job);
+  if (printerError) {
+    const codeEl = document.createElement('span');
+    codeEl.className = 'q-facts mono h-code';
+    codeEl.textContent = printerError.code;
+    meta.append(codeEl);
+  }
   const factsEl = document.createElement('span');
   factsEl.className = 'q-facts mono';
   factsEl.textContent = facts.join(' · ');
   meta.append(factsEl);
   main.append(title, meta);
 
-  const reason = job.status === 'FAILED' ? failureReasonText(job.failure_reason, t) : null;
+  const reason =
+    job.status === 'FAILED' ? (printerError?.message ?? failureReasonText(job.failure_reason, t)) : null;
   if (reason) {
     const reasonEl = document.createElement('span');
     reasonEl.className = 'q-line is-bad';
@@ -2139,6 +2175,29 @@ function jobButtonText(jobId, action, label) {
   return busy.job?.id === jobId && busy.job.action === action ? (own(t.jobBusy, action) ?? label) : label;
 }
 
+/** A failed job's printer error in its details, a red box: the code and its text, then the HMS entries. */
+function renderPrinterError(error) {
+  const box = $('mj-printer-error');
+  box.hidden = error === null;
+  if (!error) return;
+  const item = (code, message, main) => {
+    const li = document.createElement('li');
+    li.className = `perr-item${main ? ' is-main' : ''}`;
+    const codeEl = document.createElement('span');
+    codeEl.className = 'mono perr-code';
+    codeEl.textContent = code;
+    const text = document.createElement('span');
+    text.className = 'perr-text';
+    text.textContent = message ?? '';
+    li.append(codeEl, text);
+    return li;
+  };
+  box.replaceChildren(
+    item(error.code, error.message, true),
+    ...error.hms.map((entry) => item(`HMS ${entry.code}`, entry.message, false)),
+  );
+}
+
 function renderJobModal() {
   const modal = $('modal-job');
   const job = inspectedJob();
@@ -2250,6 +2309,7 @@ function renderJobModal() {
     if (reason) appendFact(endedGrid, t.jobReasonLabel, reason);
   }
   endedGrid.hidden = endedGrid.childElementCount === 0;
+  renderPrinterError(ended ? printErrorView(job) : null);
 
   const chips = jobFilamentChips(job, t, lang);
   const filWrap = $('mj-filaments-wrap');
