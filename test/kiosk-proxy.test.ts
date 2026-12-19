@@ -36,6 +36,60 @@ function get(port: number, path: string, headers: Record<string, string> = {}): 
   });
 }
 
+function post(
+  port: number,
+  path: string,
+  body: string,
+  headers: Record<string, string> = {},
+): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers }, (response) => {
+      let text = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk: string) => (text += chunk));
+      response.on('end', () =>
+        resolve({ status: response.statusCode ?? 0, headers: response.headers, body: text }),
+      );
+    });
+    request.on('error', reject);
+    request.end(body);
+  });
+}
+
+/** Opens the hold stream as the idle helper does; `text()` is what arrived so far, `close()` ends it. */
+function openHolds(port: number): Promise<{ status: number; text: () => string; close: () => void }> {
+  return new Promise((resolve, reject) => {
+    const request = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/kiosk/holds',
+        method: 'GET',
+        headers: { accept: 'text/event-stream' },
+      },
+      (response) => {
+        let text = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk: string) => (text += chunk));
+        response.on('error', () => {});
+        resolve({ status: response.statusCode ?? 0, text: () => text, close: () => request.destroy() });
+      },
+    );
+    request.on('error', (error) => {
+      if ((error as NodeJS.ErrnoException).code !== 'ECONNRESET') reject(error);
+    });
+    request.end();
+  });
+}
+
+async function until(check: () => boolean, ms = 2_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 const NAVIGATE = { 'sec-fetch-dest': 'document', 'sec-fetch-mode': 'navigate', accept: 'text/html' };
 
 describe('the kiosk proxy', () => {
@@ -110,6 +164,65 @@ describe('the kiosk proxy', () => {
         const answer = await get(proxyPort, path, headers);
         expect(answer.status, path).toBe(502);
         expect(answer.headers['content-type'], path).toBe('text/plain; charset=utf-8');
+      }
+    });
+  });
+
+  describe('holds of /panel for the idle helper (never the bridge)', () => {
+    const JSON_TYPE = { 'content-type': 'application/json' };
+
+    it('passes each hold of the page on to the hold stream at once, and answers 204', async () => {
+      const first = await openHolds(proxyPort);
+      const second = await openHolds(proxyPort);
+      try {
+        expect(first.status).toBe(200);
+        await until(() => first.text().includes(': holds of /panel'));
+        const answer = await post(proxyPort, '/kiosk/hold', '{"seconds":30}', {
+          ...JSON_TYPE,
+          origin: `http://127.0.0.1:${proxyPort}`,
+        });
+        expect(answer.status).toBe(204);
+        // Without an Origin header too (not a page of another origin).
+        expect((await post(proxyPort, '/kiosk/hold', '{"seconds":120}', JSON_TYPE)).status).toBe(204);
+        await until(() => first.text().includes('data: {"seconds":120}'));
+        await until(() => second.text().includes('data: {"seconds":120}'));
+        expect(first.text().match(/^data: .*$/gm)).toEqual(['data: {"seconds":30}', 'data: {"seconds":120}']);
+      } finally {
+        first.close();
+        second.close();
+      }
+    });
+
+    it('refuses a page of another origin, another content type and every other body, and passes none on', async () => {
+      const stream = await openHolds(proxyPort);
+      try {
+        await until(() => stream.text().includes(': holds of /panel'));
+        const foreign = await post(proxyPort, '/kiosk/hold', '{"seconds":30}', {
+          ...JSON_TYPE,
+          origin: 'http://example.test',
+        });
+        expect(foreign.status).toBe(403);
+        expect(
+          (await post(proxyPort, '/kiosk/hold', '{"seconds":30}', { 'content-type': 'text/plain' })).status,
+        ).toBe(415);
+        expect((await post(proxyPort, '/kiosk/hold', '{"seconds":30}')).status).toBe(415);
+        for (const body of [
+          '',
+          'null',
+          '{}',
+          '{"seconds":0}',
+          '{"seconds":121}',
+          '{"seconds":2.5}',
+          '{"seconds":"30"}',
+          `{"seconds":30,"pad":"${'x'.repeat(300)}"}`,
+          'not json',
+        ]) {
+          expect((await post(proxyPort, '/kiosk/hold', body, JSON_TYPE)).status, body).toBe(400);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(stream.text()).not.toContain('data:');
+      } finally {
+        stream.close();
       }
     });
   });

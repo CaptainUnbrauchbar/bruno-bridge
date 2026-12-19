@@ -221,6 +221,17 @@ export function plateHoldBlock(
 export function streamLossView(lastState: unknown): 'shield' | 'awake';
 export const SELF_WAKE_ABSORB_MS: number;
 export function wokeByItself(previous: unknown): boolean;
+export const NFC_RETAP_EMPTY_MS: number;
+export function personTap(event: unknown): boolean;
+export const DISPLAY_HOLD_SECONDS: number;
+export const DISPLAY_HOLD_RENEW_MS: number;
+export const DISPLAY_HOLD_MAX_MS: number;
+export function displayHeld(input: {
+  sheetOpen: boolean;
+  loadLive: boolean;
+  lastPersonMs: number;
+  nowMs: number;
+}): boolean;
 export function plateConfirmOutcome(
   lastJob: { status?: string } | null | undefined,
   button: 'clear' | 'failed',

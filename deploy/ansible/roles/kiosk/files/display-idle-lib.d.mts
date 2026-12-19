@@ -14,6 +14,8 @@ export interface IdleControllerOptions {
   offSettleMs?: number;
   /** One event wake per kind in this time (default 10 min). */
   eventWindowMs?: number;
+  /** Kinds that wake every time, as a touch does, without `eventWindowMs` (default `PERSON_EVENT_KINDS`). */
+  personKinds?: readonly string[];
   nowMs?: () => number;
 }
 
@@ -26,6 +28,8 @@ export interface IdleController {
   activity(): void;
   /** A wake event of `kind`; false when an event of that kind woke the display less than `eventWindowMs` ago. */
   wake(kind?: string): boolean;
+  /** /panel holds the display `active` for `ms` from now at least; true when it woke the display. */
+  hold(ms: number): boolean;
   setPrinterReachable(reachable: boolean): void;
   /** True while a hardware transition (or `reassertOff`'s task) is in flight. */
   readonly busy: boolean;
@@ -77,6 +81,10 @@ export type WakeEventKind = 'print_finished' | 'print_failed' | 'print_paused' |
 export const WAKE_EVENT_SWITCHES: Readonly<Record<WakeEventKind, string>>;
 export const WAKE_EVENT_KINDS: readonly WakeEventKind[];
 export const WAKE_ON_EVENTS_SWITCH: string;
+export const PERSON_EVENT_KINDS: readonly WakeEventKind[];
+export const NFC_RETAP_EMPTY_MS: number;
+export const HOLD_SECONDS_MAX: number;
+export function parseHoldEvent(line: string | null | undefined): number | null;
 export function parseSwitch(raw: string | null | undefined, fallback: boolean): boolean | null;
 export function parseWakeSwitches(env?: Record<string, string | undefined>): {
   enabled: WakeEventKind[];

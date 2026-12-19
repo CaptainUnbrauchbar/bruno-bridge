@@ -1963,6 +1963,49 @@ export function wokeByItself(previous) {
 }
 
 /**
+ * For how long the reader must have been empty before a tag it held within its 10 s (`back_on_reader`) for the tag
+ * to count as held to it by a person: the bridge's `LOAD_RETAP_EMPTY_MS` (the reader at the printer hangs at an
+ * angle, so every tag is tapped, taken away and tapped again).
+ */
+export const NFC_RETAP_EMPTY_MS = 1_500;
+
+/**
+ * Whether an event of the live `nfc` messages is a tag a person held to the reader – activity at the panel, like a
+ * touch: `tag_placed`, not on the reader when it came up (`already_on_reader`), and not one the reader only found
+ * again after a moment (`back_on_reader`, unless the reader was empty for NFC_RETAP_EMPTY_MS before it). The kiosk
+ * helper wakes the display by the same rule (display-idle-lib.mjs).
+ */
+export function personTap(event) {
+  if (!event || event.kind !== 'tag_placed' || event.already_on_reader !== false) return false;
+  if (event.back_on_reader === false) return true;
+  return (
+    event.back_on_reader === true &&
+    typeof event.empty_ms === 'number' &&
+    event.empty_ms >= NFC_RETAP_EMPTY_MS
+  );
+}
+
+/** The seconds of one hold of the kiosk display (`POST /kiosk/hold` on the kiosk proxy, at most 120). */
+export const DISPLAY_HOLD_SECONDS = 30;
+/** How often the page renews its hold while it holds the display: well inside DISPLAY_HOLD_SECONDS. */
+export const DISPLAY_HOLD_RENEW_MS = 10_000;
+/**
+ * A link sheet or load banner left alone holds the display no longer than this after the last touch or tag held to
+ * the reader: then the display dims as usual, also with the sheet still open (backlight, image retention).
+ */
+export const DISPLAY_HOLD_MAX_MS = 5 * 60_000;
+
+/**
+ * Whether the page holds the kiosk display awake (no dimming): while the NFC link sheet is open (`sheetOpen`) or the
+ * load banner shows a window that is open (`loadLive`: waiting, reading or writing – not one that has ended), for at
+ * most DISPLAY_HOLD_MAX_MS after the last touch or tag held to the reader (`lastPersonMs`, `nowMs` in ms).
+ */
+export function displayHeld({ sheetOpen, loadLive, lastPersonMs, nowMs }) {
+  if (!sheetOpen && !loadLive) return false;
+  return Number.isFinite(lastPersonMs) && nowMs - lastPersonMs < DISPLAY_HOLD_MAX_MS;
+}
+
+/**
  * Why a hold on a button of the plate gate may not start (`phase` `start`) or must stop (`keep`), or `null` when it
  * may: `stopped` (no panel token), `busy` (a confirmation is under way), `waking` (the display is in standby or
  * off, so the touch only wakes it: only at the start; a press on the dimmed display holds and wakes it as well),
