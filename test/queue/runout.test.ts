@@ -173,6 +173,23 @@ describe('forecastRunout', () => {
     ]);
   });
 
+  it('counts an active job that does not print yet whole: the progress shown is the previous print’s', () => {
+    const mine = job(2, 'QUEUED', 1, [[A1, 40]]);
+    // The printer still reports how the print before ended (FINISH at 100 %) while the next job is uploaded or
+    // started: none of its 100 g has come off the spool yet. 40 + 100 = 140 > 130 g.
+    for (const status of ['UPLOADING', 'STARTING'] as const) {
+      const open = [job(1, status, null, [[A1, 100]]), mine];
+      expect(forecastRunout({ job: mine, open, ams: ams(13), spools: [], progressPercent: 100 })).toEqual([
+        { target: A1, remaining_grams: 130, needed_grams: 40, ahead_grams: 100, estimated: true },
+      ]);
+    }
+    // Paused at 60 %: as while it prints, 40 % of it is still to come. 40 + 40 = 80 > 70 g.
+    const paused = [job(1, 'PAUSED', null, [[A1, 100]]), mine];
+    expect(forecastRunout({ job: mine, open: paused, ams: ams(7), spools: [], progressPercent: 60 })).toEqual(
+      [{ target: A1, remaining_grams: 70, needed_grams: 40, ahead_grams: 40, estimated: true }],
+    );
+  });
+
   it('skips jobs ahead without a result and filaments that are not mapped', () => {
     const mine = job(3, 'QUEUED', 3, [[A1, 40]]);
     const unchecked: RunoutJob = {
