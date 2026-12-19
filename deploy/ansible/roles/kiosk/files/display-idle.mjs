@@ -15,11 +15,15 @@
 //     though the printer is reachable (saves the backlight, avoids image retention of the static lockscreen); from
 //     there only a touch or a wake event wakes it, printer reachability changes keep it off.
 //   - Wake events (each switchable, all on by default): a print that turns `finished`, `failed` or `paused` (from the
-//     live WebSocket's snapshots), a tag placed on the NFC reader (its `nfc` messages, `tag_placed`) and a new job in
+//     live WebSocket's snapshots), a tag held to the NFC reader (its `nfc` messages, `tag_placed`) and a new job in
 //     the queue (`GET /api/queue` through the proxy every KIOSK_WAKE_QUEUE_POLL_SECONDS, only while the printer counts
 //     as reachable) wake the display to active exactly like a touch, from every state; then the idle timers run as
 //     usual. Transitions only (see `createWakeEventDetector`): a state that stays, the first snapshot after the
-//     start and a reconnect that brings back the same state wake nothing.
+//     start and a reconnect that brings back the same state wake nothing. One wake per kind in 10 minutes, but every
+//     tag held to the reader wakes the display and restarts its timers (`PERSON_EVENT_KINDS`).
+//   - Holds from /panel: while the page shows the NFC link sheet or an open load window it posts `POST /kiosk/hold`
+//     to the proxy every few seconds, and the proxy passes each on to this daemon over `GET /kiosk/holds` (Server-Sent
+//     Events): the display stays active – no dimming – for the hold's seconds, and wakes if it was not (`hold`).
 //   - Keeps the Wayland output scale at KIOSK_OUTPUT_SCALE: checks `wlr-randr` every 15 s and on every wake to active and
 //     re-applies the scale when an enabled output lost it (cage recreates the output at scale 1 after an HDMI
 //     hotplug); never touches an output that is disabled.
@@ -65,6 +69,8 @@ import {
   findTouchEventDevices,
   offRecheckDue,
   parseDdcBus,
+  parseHoldEvent,
+  PERSON_EVENT_KINDS,
   parseWakeSwitches,
 } from './display-idle-lib.mjs';
 
@@ -462,8 +468,11 @@ const printerFeed = {
 // (brightness first, then the output on with its scale, then the scale check).
 function wakeOnEvent(kind) {
   const state = controller.state;
-  // One wake per kind in 10 minutes: an event inside that time does nothing, and is not logged either.
-  if (controller.wake(kind)) console.log(`kiosk-idle: wake on ${kind} (display was ${state})`);
+  // One wake per kind in 10 minutes: an event inside that time does nothing, and is not logged either. A tag held to
+  // the reader wakes every time; logged only when the display was not active (each tap restarts the timers).
+  if (controller.wake(kind) && (state !== 'active' || !PERSON_EVENT_KINDS.includes(kind))) {
+    console.log(`kiosk-idle: wake on ${kind} (display was ${state})`);
+  }
 }
 
 function updatePrinterReachable(reachable) {
@@ -582,6 +591,75 @@ function stopPrinterFeed() {
       // Ignore close errors during shutdown.
     }
   }
+}
+
+// --- holds from /panel (over the loopback kiosk proxy) --------------------------------------------------------
+// While /panel shows the NFC link sheet or an open load window it posts `POST /kiosk/hold` to the proxy every few
+// seconds; the proxy passes each on as one `data: {"seconds":N}` line of `GET /kiosk/holds`. A stream that ends or
+// fails (the proxy restarting) is opened again after HOLD_RETRY_MS; a hold lost meanwhile only lets the display dim.
+
+const HOLD_RETRY_MS = 5_000;
+const holdFeed = { abort: null, retryTimer: null, errorLogged: false };
+
+function scheduleHoldReconnect() {
+  if (shuttingDown || holdFeed.retryTimer !== null) return;
+  holdFeed.retryTimer = setTimeout(() => {
+    holdFeed.retryTimer = null;
+    void connectHoldFeed();
+  }, HOLD_RETRY_MS);
+  holdFeed.retryTimer.unref();
+}
+
+function holdDisplay(seconds) {
+  const state = controller.state;
+  if (controller.hold(seconds * 1000))
+    console.log(`kiosk-idle: wake on a hold of /panel (display was ${state})`);
+}
+
+async function connectHoldFeed() {
+  if (!proxyUrl || shuttingDown || holdFeed.abort) return;
+  const abort = new AbortController();
+  holdFeed.abort = abort;
+  try {
+    const res = await fetch(`${proxyUrl}/kiosk/holds`, {
+      headers: { accept: 'text/event-stream' },
+      signal: abort.signal,
+    });
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    holdFeed.errorLogged = false;
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for await (const chunk of res.body) {
+      buffer += decoder.decode(chunk, { stream: true });
+      let end = buffer.indexOf('\n');
+      while (end !== -1) {
+        const seconds = parseHoldEvent(buffer.slice(0, end).replace(/\r$/, ''));
+        buffer = buffer.slice(end + 1);
+        if (seconds !== null && !shuttingDown) holdDisplay(seconds);
+        end = buffer.indexOf('\n');
+      }
+      // A line that never ends is no hold: keep the buffer small.
+      if (buffer.length > 4_096) buffer = '';
+    }
+  } catch (error) {
+    // Log once until the stream is open again (the proxy may be restarting); never at shutdown.
+    if (!shuttingDown && !holdFeed.errorLogged) {
+      holdFeed.errorLogged = true;
+      console.error(`kiosk-idle: hold stream of /panel failed (${error.code ?? error.message ?? 'error'})`);
+    }
+  } finally {
+    if (holdFeed.abort === abort) holdFeed.abort = null;
+    scheduleHoldReconnect();
+  }
+}
+
+function stopHoldFeed() {
+  if (holdFeed.retryTimer !== null) {
+    clearTimeout(holdFeed.retryTimer);
+    holdFeed.retryTimer = null;
+  }
+  holdFeed.abort?.abort();
+  holdFeed.abort = null;
 }
 
 // --- new jobs in the queue (over the loopback kiosk proxy) ----------------------------------------------------
@@ -704,6 +782,7 @@ await controller.start();
 
 if (proxyUrl) {
   void connectPrinterFeed();
+  void connectHoldFeed();
   printerFeed.watchdogTimer = setInterval(() => {
     if (printerFeed.socket && Date.now() - printerFeed.lastMessage > WS_SILENCE_MS) {
       printerFeedDown();
@@ -723,6 +802,7 @@ async function shutdown() {
   clearInterval(scaleTimer);
   if (queueFeed.timer !== null) clearInterval(queueFeed.timer);
   stopPrinterFeed();
+  stopHoldFeed();
   for (const reader of openReaders.values()) reader.kill('SIGTERM');
   openReaders.clear();
   try {

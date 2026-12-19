@@ -143,7 +143,7 @@ export function printerRoutes({
         'Ignore a ' +
         '`type` you do not know. The bridge pings every 30 s and drops a client that does not answer; it expects ' +
         'no messages and closes the connection for one over 4 KiB (1009). Close codes: 1001 the bridge stops, ' +
-        '1013 too many connections. A refused handshake (401 without or with a void ticket, 403 for the origin ' +
+        '1011 the bridge could not read its state for a new connection, 1013 too many connections. A refused handshake (401 without or with a void ticket, 403 for the origin ' +
         'or the kind of token, 503 when full) carries no body; a browser sees a close with 1006. Reconnect with ' +
         'a new ticket and a growing delay.',
       request: {

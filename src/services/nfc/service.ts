@@ -26,13 +26,13 @@
 //     shown again after the scanned one left, however long that one stayed
 //   - a tag counts as placed again only once the reader was empty for the 10 s before it: lift it, wait, place it
 //   - a card whose UID was not read (a tag that answers no command, a card gone before it was read) and that lay
-//     first on the empty reader: if a person placed it, the scan goes on for a minute (`scanFreshMs`) – the next
-//     card counts as placed, so that "take it off and place it again" works at once for a tag that was not read;
-//     the tag read that way is taken for that card, which is known from then on. After that minute, or if the card
-//     was found when the reader came up, nobody knows which tag lies there, and nothing counts as placed until the
-//     reader was empty for the 10 s – not after a tag was read there either (it may have been another one on top),
-//     nor once that card left (a reader that loses a card it could not read and reads it a moment later would
-//     report a tag nobody placed as placed)
+//     first on the empty reader: if a person placed it, the scan goes on for as long as a load window waits
+//     (`scanFreshMs`, 120 s) – the next card counts as placed, so that "take it off and place it again" works at
+//     once for a tag that was not read; the tag read that way is taken for that card, which is known from then on.
+//     After that time, or if the card was found when the reader came up, nobody knows which tag lies there, and
+//     nothing counts as placed until the reader was empty for the 10 s – not after a tag was read there either (it
+//     may have been another one on top), nor once that card left (a reader that loses a card it could not read and
+//     reads it a moment later would report a tag nobody placed as placed)
 //   - a card not read on top of tags the reader has shown is back
 // A tag that is back is no scan, but it is news all the same: another tag than the one scanned last lies on the
 // reader. `back_on_reader` only names it; what follows is the listener's (the load window ends a window that waits
@@ -90,6 +90,7 @@ import {
   type OpenSpoolData,
   type OpenSpoolRecord,
 } from '../../shared/nfc.ts';
+import { LOAD_WINDOW_MS } from '../spool-load/rules.ts';
 import { openSpoolTagBytes, TagError, type TagErrorReason } from './ndef.ts';
 import { chooseReader, isCandidateReader } from './reader-choice.ts';
 import { inspectTag, VerifyError, writeOpenSpool } from './tag.ts';
@@ -151,9 +152,10 @@ export const NFC_RETURN_SETTLE_MS = 10_000;
 
 /**
  * For how long after a person placed a card that was not read the scan goes on, so that the next card counts as
- * placed: the time a load window waits. After it nobody knows which tag lies there.
+ * placed: the time a load window waits (`LOAD_WINDOW_MS`, 120 s), taken from it so that the two cannot drift. After
+ * it nobody knows which tag lies there.
  */
-export const NFC_SCAN_FRESH_MS = 60_000;
+export const NFC_SCAN_FRESH_MS = LOAD_WINDOW_MS;
 
 /** How long the stop waits for a write that is under way before it lets go of the reader anyway. */
 const CLOSE_WAIT_MS = 3000;

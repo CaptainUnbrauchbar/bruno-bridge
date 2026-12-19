@@ -277,6 +277,27 @@ describe('the live printer feed', () => {
     expect(live.accepting()).toBe(true);
   });
 
+  it('closes a connection whose snapshot cannot be read, and frees its place at once', () => {
+    const { live, printer } = setup({ maxClients: 1 });
+    const read = printer.service.snapshot;
+    printer.service.snapshot = () => {
+      throw new Error('the printer state is broken');
+    };
+    const a = fakeClient();
+
+    expect(() => live.open(a.client)).toThrow('the printer state is broken');
+
+    expect(a.events).toEqual([`close ${LIVE_CLOSE.internalError}`]);
+    expect(live.size).toBe(0);
+    expect(live.accepting()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    // The next connection gets its snapshot as ever.
+    printer.service.snapshot = read;
+    const b = fakeClient();
+    expect(live.open(b.client)).not.toBeNull();
+    expect(b.sent.map((m) => m.type)).toEqual(['snapshot']);
+  });
+
   it('stops checking when the last client is gone', () => {
     const { live } = setup();
     const session = live.open(fakeClient().client) as LiveSession;
@@ -478,6 +499,25 @@ describe('the slots in the live feed', () => {
 
     expect(slotsOf(first)).toHaveLength(2);
     expect(slotsOf(late)).toEqual([{ type: 'slots', event: null, slots: [], ...AWAITING }]);
+  });
+
+  it('close a connection whose list cannot be read, and take it out at once', () => {
+    const slots = fakeSlots();
+    const { live } = setup({ slots: slots.source });
+    const other = fakeClient();
+    live.open(other.client);
+    slots.source.list = () => {
+      throw new Error('the slot list is broken');
+    };
+    const panel = fakeClient();
+
+    expect(() => live.open(panel.client, { slots: true })).toThrow('the slot list is broken');
+
+    expect(panel.events).toEqual([`close ${LIVE_CLOSE.internalError}`]);
+    expect(live.size).toBe(1);
+    // Never pinged or cut off later: it is gone.
+    vi.advanceTimersByTime(2 * LIVE_DEFAULTS.heartbeatMs);
+    expect(panel.events).toEqual([`close ${LIVE_CLOSE.internalError}`]);
   });
 });
 

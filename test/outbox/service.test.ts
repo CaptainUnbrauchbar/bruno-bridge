@@ -200,8 +200,13 @@ describe('a delivery', () => {
     });
     expect(fake.controls.helloCalls()).toBe(1);
 
-    // Another request of the bridge reaches the app: hello is asked again, and it decides.
+    // A request of the spool copy that reaches the app says nothing of the channel's token: the 15 min hold.
     outbox.appReachable();
+    await advance();
+    expect(fake.controls.helloCalls()).toBe(1);
+
+    // The copy had the token refused as well and has it taken now: hello is asked again, and it decides.
+    outbox.appReachable({ tokenTakenAgain: true });
     await advance();
     expect(fake.controls.helloCalls()).toBe(2);
     expect(received()).toEqual([1, 2]);
@@ -243,7 +248,7 @@ describe('a delivery', () => {
 
   it('hears that the app is reachable from every successful request of the spool copy', async () => {
     const outbox = open();
-    const inventory = signalReachable(fake.inventory, () => outbox.appReachable(), silentLogger);
+    const inventory = signalReachable(fake.inventory, (signal) => outbox.appReachable(signal), silentLogger);
     fake.controls.setFailure('network');
     outbox.enqueue(event(1));
     await advance();
@@ -252,6 +257,91 @@ describe('a delivery', () => {
     await inventory.listFilaments();
     await advance();
 
+    expect(received()).toEqual([1]);
+  });
+
+  it.each<[FakeDeliveryOutcome, number]>([
+    ['server_error', 2000],
+    ['too_many_requests', 2000],
+  ])(
+    'keeps the delay after a %s however often the spool copy reaches the app meanwhile',
+    async (outcome, delay) => {
+      const outbox = open();
+      const inventory = signalReachable(
+        fake.inventory,
+        (signal) => outbox.appReachable(signal),
+        silentLogger,
+      );
+      fake.controls.queueDeliveryOutcomes(outcome);
+      outbox.enqueue(event(1));
+      await advance();
+      expect(fake.controls.deliveryAttempts()).toHaveLength(1);
+
+      // The panel reads the spools fresh with nearly every action: the app answered the outbox, its wait holds.
+      for (let read = 0; read < 5; read++) {
+        await inventory.listFilaments();
+        await advance(delay / 5 - 1);
+      }
+      expect(fake.controls.deliveryAttempts()).toHaveLength(1);
+
+      await advance(5);
+      expect(received()).toEqual([1]);
+    },
+  );
+
+  it('keeps a gate closed for a refused token for its 15 min while the spool copy has its token taken', async () => {
+    const outbox = open();
+    const inventory = signalReachable(fake.inventory, (signal) => outbox.appReachable(signal), silentLogger);
+    fake.controls.queueDeliveryOutcomes('forbidden');
+    outbox.enqueue(event(1));
+    await advance();
+    expect(outbox.status().gate).toMatchObject({ state: 'closed', reason: 'forbidden' });
+
+    for (let minute = 0; minute < 14; minute++) {
+      await inventory.listFilaments();
+      await advance(60_000);
+    }
+    expect(fake.controls.helloCalls()).toBe(1);
+
+    await advance(60_000);
+    expect(fake.controls.helloCalls()).toBe(2);
+    expect(received()).toEqual([1]);
+  });
+
+  it('asks hello at once when the spool copy has its token taken again after it was refused too', async () => {
+    const outbox = open();
+    const inventory = signalReachable(fake.inventory, (signal) => outbox.appReachable(signal), silentLogger);
+    fake.controls.queueDeliveryOutcomes('unauthorized');
+    outbox.enqueue(event(1));
+    await advance();
+    fake.controls.setFailure('unauthorized');
+    await expect(inventory.listFilaments()).rejects.toThrow();
+    expect(fake.controls.helloCalls()).toBe(1);
+
+    // The token is fixed: the copy's next request succeeds.
+    fake.controls.setFailure(null);
+    await inventory.listFilaments();
+    await advance();
+
+    expect(fake.controls.helloCalls()).toBe(2);
+    expect(received()).toEqual([1]);
+  });
+
+  it('makes nothing due early for a read that follows a read that failed, while the outbox reached the app', async () => {
+    const outbox = open();
+    const inventory = signalReachable(fake.inventory, (signal) => outbox.appReachable(signal), silentLogger);
+    fake.controls.queueDeliveryOutcomes('server_error');
+    outbox.enqueue(event(1));
+    await advance();
+    // The copy alone could not reach the app for a moment; the outbox's wait is for the 5xx it was answered.
+    fake.controls.setFailure('timeout');
+    await expect(inventory.listFilaments()).rejects.toThrow();
+    fake.controls.setFailure(null);
+    await inventory.listFilaments();
+    await advance(1000);
+
+    expect(fake.controls.deliveryAttempts()).toHaveLength(1);
+    await advance(1000);
     expect(received()).toEqual([1]);
   });
 });
@@ -532,7 +622,12 @@ describe('the signal from the spool copy', () => {
 
   it('keeps a request of the copy as it was when the outbox cannot write', async () => {
     const outbox = open();
-    const inventory = signalReachable(fake.inventory, () => outbox.appReachable(), silentLogger);
+    const inventory = signalReachable(fake.inventory, (signal) => outbox.appReachable(signal), silentLogger);
+    // The outbox could not reach the app, so the copy's next success makes its entries due – and that write fails.
+    fake.controls.setFailure('network');
+    outbox.enqueue(event(1));
+    await advance();
+    fake.controls.setFailure(null);
     db.exec('DROP TABLE outbox');
 
     await expect(inventory.listFilaments()).resolves.toMatchObject({ skipped: 0 });
@@ -860,8 +955,7 @@ describe('the time to live', () => {
     expect(outbox.status()).toMatchObject({ pending: 1, expired: 1 });
 
     fake.controls.setFailure(null);
-    outbox.appReachable();
-    await advance();
+    await advance(4000);
     expect(received()).toEqual([2]);
   });
 
