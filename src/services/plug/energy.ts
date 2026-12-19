@@ -18,6 +18,15 @@
 // `MIN_POWER_COVERAGE` of the print; else none. With a price (`PLUG_EUR_PER_KWH`) the record keeps it, and the job's
 // end event carries the cost (contract 1, `energy`).
 //
+// The counter is trusted only when it agrees with the power's sum, if that sum can judge it: when the reports cover
+// at least `MIN_POWER_COVERAGE` of the print and summed at least `MIN_CROSS_CHECK_WH`, a counter's rise below
+// `MIN_COUNTER_RATIO` or above `MAX_COUNTER_RATIO` times the power's sum is not taken – the power's is (`power`), and
+// the record's end logs (warn) both numbers. Seen live: the MQTT bridge reported `today_kwh` 0 all day while the
+// printer drew 787 Wh over a print of 8.5 h. The bounds are wide on purpose: the power's sum misses what falls into
+// gaps (up to a fifth of the print) and the counter shows whole Wh, a minute late, so an honest counter stays well
+// inside them. Without a power's sum that can judge it the counter is taken as it is. `GET /api/plug` shows
+// `today_kwh` as the plug reports it, plausible or not.
+//
 // What is measured while a print runs is kept in `print_energy`, written once a minute with the counter, so that a
 // restart of the bridge loses nothing of the counter (and at most a minute of the power's sum). The job's end event is
 // written in the queue's transaction before the record ends: it asks `withEnergy` for the energy as it would end now.
@@ -32,6 +41,12 @@ import type { PlugService } from './types.ts';
 export const MAX_POWER_GAP_MS = 30_000;
 /** The power's sum stands in for the counter only when its reports cover at least this share of the print. */
 export const MIN_POWER_COVERAGE = 0.8;
+/** Below this power's sum the cross-check does not judge the counter: a short print's Wh are too few to compare. */
+export const MIN_CROSS_CHECK_WH = 5;
+/** A counter's rise below this share of the power's sum is not trusted (a counter stuck at 0, a dead counter). */
+export const MIN_COUNTER_RATIO = 0.5;
+/** A counter's rise above this multiple of the power's sum is not trusted (a jump, a counter of another day). */
+export const MAX_COUNTER_RATIO = 2;
 
 type MeterRow = {
   record_id: number;
@@ -90,6 +105,15 @@ const secondsBetween = (from: string | null, to: string | null): number =>
 export function counterWh(row: Pick<MeterRow, 'day_start_kwh' | 'last_kwh' | 'carried_wh'>): number | null {
   if (row.day_start_kwh === null || row.last_kwh === null) return null;
   return row.carried_wh + Math.max(0, row.last_kwh - row.day_start_kwh) * 1000;
+}
+
+/**
+ * Whether a counter's rise agrees with the power's sum (both in Wh): always when the sum is too small to judge it,
+ * else when the rise lies within `MIN_COUNTER_RATIO` to `MAX_COUNTER_RATIO` times the sum.
+ */
+export function plausible(counterRise: number, powerWh: number): boolean {
+  if (powerWh < MIN_CROSS_CHECK_WH) return true;
+  return counterRise >= powerWh * MIN_COUNTER_RATIO && counterRise <= powerWh * MAX_COUNTER_RATIO;
 }
 
 /** The local day of a time in the server's time zone, as the plug's counter starts again at local midnight. */
@@ -216,15 +240,27 @@ export function createPrintEnergy({
     }
   }
 
-  function resultOf(row: MeterRow, record: Pick<PrintRecord, 'started_at' | 'sent_at' | 'finished_at'>) {
+  /** The energy of a meter as it would end now, and the counter's value when the power's sum overruled it. */
+  function decide(
+    row: MeterRow,
+    record: Pick<PrintRecord, 'started_at' | 'sent_at' | 'finished_at'>,
+  ): { result: PrintEnergyResult; overruled: number | null } {
     const counter = counterWh(row);
     const powerWh = row.power_s > 0 ? round(row.power_wh) : null;
     const duration = secondsBetween(record.started_at ?? record.sent_at, record.finished_at ?? now());
     const covered = duration > 0 && row.power_s >= duration * MIN_POWER_COVERAGE;
-    if (counter !== null && plug.energy() !== null)
-      return { wh: round(counter), method: 'counter' as const, power_wh: powerWh };
-    if (powerWh !== null && covered) return { wh: powerWh, method: 'power' as const, power_wh: powerWh };
-    return { wh: null, method: null, power_wh: powerWh };
+    const power = { wh: powerWh, method: 'power' as const, power_wh: powerWh };
+    if (counter !== null && plug.energy() !== null) {
+      if (powerWh !== null && covered && !plausible(counter, powerWh))
+        return { result: power, overruled: round(counter) };
+      return { result: { wh: round(counter), method: 'counter', power_wh: powerWh }, overruled: null };
+    }
+    if (powerWh !== null && covered) return { result: power, overruled: null };
+    return { result: { wh: null, method: null, power_wh: powerWh }, overruled: null };
+  }
+
+  function resultOf(row: MeterRow, record: Pick<PrintRecord, 'started_at' | 'sent_at' | 'finished_at'>) {
+    return decide(row, record).result;
   }
 
   function current(recordId: number): PrintEnergyResult | null {
@@ -264,7 +300,13 @@ export function createPrintEnergy({
     follow();
     const row = load();
     if (!row || row.record_id !== record.id) return;
-    const result = resultOf(row, record);
+    const { result, overruled } = decide(row, record);
+    if (overruled !== null)
+      log.warn("The plug's energy counter disagreed with its power reports; the power's sum was noted", {
+        record: record.id,
+        counter_wh: overruled,
+        power_wh: result.power_wh,
+      });
     db.run(
       `UPDATE print_records SET energy_wh = ?, energy_method = ?, energy_power_wh = ?, price_per_kwh = ?
        WHERE id = ?`,

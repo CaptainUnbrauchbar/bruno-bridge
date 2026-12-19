@@ -228,6 +228,8 @@ export const TEXTS = {
     slotsAwaiting: 'waiting for the ams',
     slotsAsOf: (clock) => `as of ${clock}`,
     slotsNoState: 'no state yet',
+    spoolsOffline: 'inventory offline',
+    spoolsOfflineAsOf: (clock) => `inventory offline · as of ${clock}`,
     amsRefreshLabel: 'Refresh spools',
     amsLoading: 'loading',
     left: (duration) => `${duration} left`,
@@ -674,6 +676,8 @@ export const TEXTS = {
     slotsAwaiting: 'wartet auf das ams',
     slotsAsOf: (clock) => `stand ${clock}`,
     slotsNoState: 'noch kein stand',
+    spoolsOffline: 'inventar offline',
+    spoolsOfflineAsOf: (clock) => `inventar offline · stand ${clock}`,
     amsRefreshLabel: 'Spulen aktualisieren',
     amsLoading: 'lädt',
     left: (duration) => `noch ${duration}`,
@@ -1031,7 +1035,13 @@ export function parseLiveMessage(text) {
   if (message.type === 'slots') {
     if (!Array.isArray(message.slots)) return { type: 'invalid' };
     const event = message.event !== null && typeof message.event === 'object' ? message.event : null;
-    return { type: 'slots', slots: message.slots, event, freshness: slotFreshness(message) };
+    return {
+      type: 'slots',
+      slots: message.slots,
+      event,
+      freshness: slotFreshness(message),
+      spools: slotSpoolsStale(message),
+    };
   }
   if (message.type === 'plug') {
     const plug = message.plug;
@@ -2538,13 +2548,29 @@ export function slotsStaleWord(freshness, t, clock) {
 }
 
 /**
- * The state word in the AMS card's head (`{ text, tone, live }`), or `null` for none: `[loading]` with the cursor
- * while the panel refreshes the spool copy (it wins), else the word of a list that is not fresh (`slotsStaleWord`).
+ * Whether the spools of a slot list are the last known state because the bridge cannot reach the app
+ * (`spools_stale` of `GET /api/slots` or a live `slots` message): `{ stale, since }`. A bridge without the field
+ * counts as current.
  */
-export function amsHeadWord(freshness, refreshing, t, clock) {
+export function slotSpoolsStale(source) {
+  if (source?.spools_stale !== true) return { stale: false, since: null };
+  const since = source.spools_synced_at;
+  return { stale: true, since: typeof since === 'string' && since ? since : null };
+}
+
+/**
+ * The state word in the AMS card's head (`{ text, tone, live }`), or `null` for none: `[loading]` with the cursor
+ * while the panel refreshes the spool copy (it wins), else the word of a list that is not fresh (`slotsStaleWord`),
+ * else – while a slot shows a spool – that the spools are the copy's because the app cannot be reached (`spools`,
+ * from `slotSpoolsStale`).
+ */
+export function amsHeadWord(freshness, refreshing, t, clock, spools = null) {
   if (refreshing) return { text: t.amsLoading, tone: 's-print', live: true };
   const stale = slotsStaleWord(freshness, t, clock);
-  return stale ? { text: stale, tone: 's-warn', live: false } : null;
+  if (stale) return { text: stale, tone: 's-warn', live: false };
+  if (spools?.stale !== true) return null;
+  const at = spools.since ? clock(spools.since) : null;
+  return { text: at ? t.spoolsOfflineAsOf(at) : t.spoolsOffline, tone: 's-warn', live: false };
 }
 
 /**

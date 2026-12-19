@@ -404,11 +404,14 @@ export function slotsStaleWord(
   t: Record<string, unknown>,
   clock: (iso: string) => string | null,
 ): string | null;
+export type SlotSpoolsStale = { stale: boolean; since: string | null };
+export function slotSpoolsStale(source: unknown): SlotSpoolsStale;
 export function amsHeadWord(
   freshness: SlotFreshness | null | undefined,
   refreshing: boolean,
   t: Record<string, unknown>,
   clock: (iso: string) => string | null,
+  spools?: SlotSpoolsStale | null,
 ): { text: string; tone: string; live: boolean } | null;
 export function amsRefreshEnabled(
   ctx:

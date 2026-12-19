@@ -106,6 +106,10 @@ export type CallOptions = {
   language?: Language;
   /** Ends the request (and its retries) early, with the failure `aborted`. */
   signal?: AbortSignal;
+  /** The time limit of one attempt for this call, instead of the client's (`timeoutMs`). */
+  timeoutMs?: number;
+  /** Further attempts for this call, instead of the client's (`retries`); 0: one attempt only. */
+  retries?: number;
 };
 
 export type FilamentList = {
@@ -290,7 +294,7 @@ export function createAppClient(options: AppClientOptions): AppClient {
   const origin = new URL(url).origin;
 
   async function attempt(spec: RequestSpec, callOptions: CallOptions): Promise<unknown> {
-    const timeout = AbortSignal.timeout(timeoutMs);
+    const timeout = AbortSignal.timeout(callOptions.timeoutMs ?? timeoutMs);
     const signal = callOptions.signal ? AbortSignal.any([timeout, callOptions.signal]) : timeout;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -358,7 +362,7 @@ export function createAppClient(options: AppClientOptions): AppClient {
       try {
         return await attempt(spec, callOptions);
       } catch (error) {
-        if (attemptNo >= retries || !mayRetry(error, spec)) throw error;
+        if (attemptNo >= (callOptions.retries ?? retries) || !mayRetry(error, spec)) throw error;
         await sleep(backoffMs * 2 ** attemptNo, callOptions.signal);
       }
     }

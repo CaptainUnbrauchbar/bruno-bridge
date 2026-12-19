@@ -56,10 +56,17 @@ export function slotRoutes({ slots, mock = null }: SlotRouteDeps) {
         'Every AMS slot the printer reports and the external holder (`ams_id` 255, `tray_id` 254): what the ' +
         'printer reports for it, the spool of the app assigned to it (from the copy) and whether it holds an ' +
         'original Bambu spool that no spool of the copy knows. Answers without the printer and without the app; ' +
-        'a slot the printer does not report now is listed while it has an assignment.',
+        'a slot the printer does not report now is listed while it has an assignment. The spools come from the ' +
+        'copy at once, and the bridge asks the app for their current data meanwhile: data that changed comes as a ' +
+        '`slots` message on the live feed. `spools_stale` `true`: the app cannot be reached, the spools are the ' +
+        'last known state.',
       responses: { 200: jsonContent(SlotListSchema, 'The slots'), 503: errorResponses[503] },
     }),
-    (c) => c.json(service().list(), 200),
+    (c) => {
+      const slots = service();
+      slots.freshen();
+      return c.json(slots.list(), 200);
+    },
   );
 
   app.openapi(

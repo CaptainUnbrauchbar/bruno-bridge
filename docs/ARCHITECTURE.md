@@ -1495,7 +1495,33 @@ when they need it. Read the section of the area you change; keep it current in t
     (`beginRefresh` marks the start; `setQuantity` notes the spool, and `replaceAll` keeps its row from the list's
     older value until the next refresh). **A failed refresh keeps the copy** and records its time and failure code in
     `spool_sync` (never a text of the app, a URL or a token); the first failure of a row is a warning in the log, a
-    success afterwards an info line. Lookups and the search never ask the app.
+    success afterwards an info line.
+  - **Fresh by tag** (owner, 2026-12-19, to-dos `spool-data-fresh-by-tag`, `spool-copy-stale-weight`): the app is
+    the source of a spool's data, matched by its tag ID (the NFC tag UID, an original Bambu spool's spool ID); the
+    copy is the fallback while the app cannot be reached, and the OpenSpool record on a tag is never the source.
+    `SpoolService.fresh()` reads the app's list (a household's spools are one page) with **one attempt and a 2.5 s
+    time limit** (`SPOOL_FRESH_WAIT_MS`; per-call `timeoutMs`/`retries` of the client) and writes it into the copy
+    as a refresh does; a refresh that began within 2 s (`SPOOL_FRESH_MAX_AGE_MS`) serves every read meanwhile (one
+    render, one release ask once), a refresh under way is joined for what is left of its 2.5 s, and after the app
+    could not be reached (network, time-out) reads answer from the copy at once for 15 s
+    (`SPOOL_FRESH_BACKOFF_MS`). It never throws and never waits longer: a slow answer still lands in the copy and
+    tells the listeners. The app's lookup route (`GET …/items/lookup`) is not used: a bridge token may not call it,
+    and the list also answers a tag moved to another spool or removed. **Who reads fresh:** a slot assignment
+    (`assign`, also from the load window) before it writes the slot; the load window's set-up, which then takes the
+    spool the tag belongs to now (none: `write_failed` `not_found`, nothing written); a scan, in the background (a
+    tag linked in the app since the last refresh opens its window once the app answers, if it still lies on the
+    reader; a waiting window takes the spool's current data); `POST /api/jobs/{id}/release` and `…/preflight`
+    before the pre-flight (weights and run-out forecast – a weighing since the person saw the job refuses the release
+    as not current); `GET /api/spools`, `…/by-nfc-uid/…`, `…/by-tray-uuid/…`. **Who does not wait:**
+    `GET /api/slots`, a live client that shows the slots connecting, and every assignment start `fresh` in the
+    background and answer from the copy at once; the copy that changes sends the `slots` list again. The listeners
+    of the copy hear of a refresh only when what they show changed (a spool's values, the spools there are, or
+    `stale`), so a fresh read before every render pushes nothing new. **Stale:** `SpoolService.status()` –
+    `stale` when the last refresh failed, none ever succeeded or the access is off, with `synced_at` – is
+    `spools_stale`/`spools_synced_at` of every slot list (`GET /api/slots`, live `slots`) and `stale` of
+    `GET /api/spools`; the panel's AMS head says "inventory offline · as of …" / "inventar offline · stand …" while
+    a slot shows a spool (`amsHeadWord`, `slotSpoolsStale`). Still open: the queue runner's start reads the weights
+    the release read (and every change since), without a fresh read of its own.
   - **Create** (`create`, the panel's "new spool"): the fields are checked with zod (`SpoolCreateSchema`: material
     required; name, variant, maker, colour name and hex, diameter, nozzle and bed temperature from/to, nominal,
     empty and gross weight, quantity; a tag UID and/or an AMS spool ID required; `tray_info_idx`) and mapped onto
@@ -1625,7 +1651,8 @@ when they need it. Read the section of the area you change; keep it current in t
     so every check of the live feed (250 ms) compares it with what each client was last told and sends the list
     again with `event` `null` when it differs; a message of an assignment says it too. A change of what the
     printer reports of a slot still sends no `slots` message: the snapshot shows the AMS.
-  - **The spool shown follows the app** (to-do `spool-copy-stale-weight`): a slot's `spool` is the copy's, and the
+  - **The spool shown follows the app** (to-do `spool-copy-stale-weight`; since 2026-12-19 read fresh by tag, see
+    "Fresh by tag" under the app access): a slot's `spool` is the copy's, and the
     copy used to change only by the periodic refresh, so a spool weighed in the app and then put into a slot showed
     its old weight for up to `APP_SYNC_MINUTES` (seen on the server on 2026-12-19). Now every assignment (`put` of
     the slot service: by hand, after a scan, an original Bambu spool by its spool ID) refreshes the copy in the
@@ -2648,7 +2675,11 @@ when they need it. Read the section of the area you change; keep it current in t
     over time (trapezoids between reports at most 30 s apart) as a cross-check (`energy_power_wh`). The record gets
     the counter's value (`energy_method` `counter`) when the counter was read and is fresh at the end, else the
     power's (`power`) when its reports cover at least 80 % of the print, else none; with `PLUG_EUR_PER_KWH` the price
-    (`price_per_kwh`). What is measured while a print runs is kept in `print_energy`, written once a minute with the
+    (`price_per_kwh`). The counter must agree with the power's sum when that sum can judge it (reports covering at
+    least 80 % and at least 5 Wh summed): a counter's rise below half or above twice the sum is not taken, the
+    power's is (`power`), and the record's end logs a warning with both numbers – seen live, the MQTT bridge reported
+    `today_kwh` 0 all day while a print of 8.5 h drew 787 Wh. Without such a sum the counter is taken as it is;
+    `GET /api/plug` shows `today_kwh` as the plug reports it. What is measured while a print runs is kept in `print_energy`, written once a minute with the
     counter, so that a restart loses nothing of the counter. A job's end event is written before its record ends: it
     asks the meter for the energy as the record will end with it, so the event's `energy` (`wh`, `cost_eur`,
     `eur_per_kwh`, contract 1) and the record agree; without a plug it is `null`. `GET /api/history` shows
