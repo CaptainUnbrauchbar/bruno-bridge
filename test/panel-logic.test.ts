@@ -1748,6 +1748,30 @@ describe('the panel follow-ups of 2026-12-18', () => {
     }
   });
 
+  it('show no figures of the print before while the next job is still sent or started', () => {
+    // The printer keeps the last print as its job while it is `finished` or `failed`: 100 %, 0 min left.
+    const finished = {
+      state: 'finished',
+      stage: { code: -1, name: 'none', phase: 'idle', label: 'No print step' },
+      job: { name: 'bracket', progress_percent: 100, remaining_minutes: 0 },
+    };
+    for (const status of ['UPLOADING', 'STARTING']) {
+      expect(phaseView(finished, TEXTS.de, { id: 2, status }).figures, status).toBe(false);
+      expect(phaseView({ ...finished, state: 'failed' }, TEXTS.en, { id: 2, status }).figures, status).toBe(
+        false,
+      );
+    }
+    // Once the printer runs the print, its figures are this job's; without a job of the queue they are the printer's.
+    const printing = {
+      state: 'printing',
+      stage: { code: 0, name: 'printing', phase: 'printing', label: 'Printing' },
+    };
+    expect(phaseView(printing, TEXTS.en, { id: 2, status: 'STARTING' }).figures).toBe(true);
+    expect(phaseView(printing, TEXTS.en, { id: 2, status: 'PRINTING' }).figures).toBe(true);
+    expect(phaseView(printing, TEXTS.en, null).figures).toBe(true);
+    expect(phaseView(printing, TEXTS.en).figures).toBe(true);
+  });
+
   it('say the drying run of an AMS unit without its reason codes, and nothing while it does not dry', () => {
     const unit = (drying: unknown) => ({ id: 0, humidity_percent: 18, humidity_level: 2, drying });
     const run = {

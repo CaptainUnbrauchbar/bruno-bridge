@@ -1167,8 +1167,9 @@ function renderActivePrintStrip(box, snapshot, queue) {
     thumb.hidden = true;
   }
 
-  // The printer's phase gives the word ("[fast fertig]"); the phase line above the bar names it with the stage.
-  const phase = phaseView(snapshot, t);
+  // The printer's phase gives the word ("[fast fertig]"); the phase line above the bar names it with the stage. While
+  // the job is still sent or started, the printer's figures are those of the print before: none are shown.
+  const phase = phaseView(snapshot, t, activeJob);
   const ledText = cancelling
     ? t.stopping
     : activeJob?.status === 'UPLOADING'
@@ -1216,7 +1217,7 @@ function renderActivePrintStrip(box, snapshot, queue) {
   const bar = $('active-bar');
   const activity = phase.phase === 'preparing' || phase.phase === 'finishing';
   bar.className = `layer-bar${paused ? ' is-paused' : ''}${activity ? ' is-activity' : ''}`;
-  bar.firstElementChild.style.setProperty('--p', `${activity ? 100 : (pct ?? 0)}%`);
+  bar.firstElementChild.style.setProperty('--p', `${activity ? 100 : phase.figures ? (pct ?? 0) : 0}%`);
 
   const warning = describePrintWarning(snapshot, t);
   const warnEl = $('active-warn');
