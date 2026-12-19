@@ -2159,6 +2159,233 @@ svg.i {
   text-overflow: ellipsis;
 }
 
+/* The load window's banner (the owner's variant A of 2026-12-19): below the workspace, in the flow of the shell, so
+   the workspace shrinks instead of being covered; the AMS rows give up their spare height while it shows */
+.load-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--line-strong);
+  border-top: 2px solid var(--mark);
+  border-radius: var(--r-sheet);
+  background: var(--surface);
+  box-shadow: var(--pop-shadow);
+}
+
+.load-banner.is-done {
+  border-top-color: var(--ok);
+}
+
+.load-banner.is-warn {
+  border-top-color: var(--warn);
+}
+
+.load-banner.is-bad {
+  border-top-color: var(--bad);
+}
+
+.lb-left {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lb-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.lb-head .led {
+  flex: none;
+}
+
+.lb-uid {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lb-spool {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lb-names {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lb-name {
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lb-meta {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lb-grams {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 64px;
+}
+
+.lb-grams .fill-bar {
+  width: 64px;
+}
+
+.lb-mid {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lb-count {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.lb-push {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lb-count-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lb-track {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.lb-track > i {
+  display: block;
+  height: 100%;
+  width: var(--p, 0%);
+  border-radius: 2px;
+  background: var(--mark);
+  transition: width 0.9s linear;
+}
+
+.lb-secs {
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.lb-secs.is-held {
+  color: var(--warn);
+}
+
+.lb-line {
+  margin: 0;
+  padding: 7px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-field);
+  background: var(--sunk);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.lb-line.ok {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.lb-line.warn {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.lb-line.bad {
+  border-color: var(--bad);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.lb-hint,
+.lb-choose-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.lb-slots {
+  display: flex;
+  gap: 6px;
+}
+
+.lb-slot {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 6px;
+  font: 600 13px/1 var(--f-mono);
+}
+
+.lb-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lb-btn {
+  min-height: 48px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+.shell.has-load-banner .slot-row {
+  min-height: 0;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.shell.has-load-banner .slot-row.is-active {
+  padding-top: 3.5px;
+  padding-bottom: 3.5px;
+}
+
+.shell.has-load-banner .ext-row {
+  min-height: 38px;
+}
+
 /* Standby lockscreen / wake shield: fills the viewport and absorbs the wake touch */
 .wake-shield {
   position: fixed;

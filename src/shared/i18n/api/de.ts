@@ -257,7 +257,7 @@ export const de = {
     writingNow:
       'Das Fach wird gerade eingerichtet; das lässt sich nicht abbrechen. Es dauert nur einen Moment.',
     otherTagShowed:
-      'Auf dem NFC-Leser lag ein anderer Tag oder einer, der sich nicht lesen ließ, während die Spule erwartet wurde. Damit ist nicht mehr sicher, welche Spule als Nächstes kommt, und es wurde nichts geschrieben. Nimm alles vom Leser, warte zehn Sekunden und scanne die Spule noch einmal.',
+      'Auf dem NFC-Leser lag ein anderer Tag oder einer, der sich nicht lesen ließ, während die Spule erwartet wurde. Damit ist nicht mehr sicher, welche Spule als Nächstes kommt, und es wurde nichts geschrieben. Nimm jeden anderen Tag vom Leser und scanne die Spule noch einmal: Halte ihren Tag an den Leser.',
     learnNeedsInsertion:
       'Dieser Tag gehört noch zu keiner Spule. Schieb die Spule in ein AMS-Fach: Die Bridge lernt den Tag aus dem, was das AMS liest, deshalb lässt sich dafür kein Fach von Hand wählen.',
     failures: {
