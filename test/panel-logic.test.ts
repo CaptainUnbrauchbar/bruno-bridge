@@ -80,7 +80,9 @@ import {
   jobRetry,
   canRequeue,
   withJob,
-  stageWord,
+  phaseView,
+  dryingView,
+  printErrorView,
   firmwareWord,
   slotFreshness,
   slotsStaleWord,
@@ -1661,29 +1663,125 @@ describe('the panel follow-ups of 2026-12-18', () => {
     for (const lang of ['en', 'de'] as const) expect(TEXTS[lang].requeueNoFile).toBeTruthy();
   });
 
-  it('name the stage the printer is in while it prepares or prints, in the page language', () => {
+  it('show the printer phase as the state word and the stage as its detail, in the page language', () => {
     const at = (state: string, stage: unknown) => ({ state, stage });
+    const finishing = {
+      code: 66,
+      name: 'purifying_chamber_air',
+      phase: 'finishing',
+      label: 'Kammerluft reinigen',
+    };
+    expect(phaseView(at('printing', finishing), TEXTS.de)).toEqual({
+      phase: 'finishing',
+      word: 'fast fertig',
+      name: 'Fast fertig',
+      detail: 'Kammerluft reinigen',
+      figures: false,
+    });
     expect(
-      stageWord(at('preparing', { code: 1, name: 'auto_bed_leveling', label: 'Bett nivellieren' }), 'de'),
-    ).toBe('bett nivellieren');
-    expect(
-      stageWord(
-        at('printing', { code: 21, name: 'purifying_chamber_air', label: 'Purifying the chamber air' }),
-        'en',
+      phaseView(
+        at('preparing', { code: 7, name: 'heating_hotend', phase: 'preparing', label: 'Heating the nozzle' }),
+        TEXTS.en,
       ),
-    ).toBe('purifying the chamber air');
-    expect(stageWord(at('printing', { code: 99, name: 'unknown', label: 'Unknown stage (99)' }), 'en')).toBe(
-      'unknown stage (99)',
-    );
-    // The coarse state as before: printing itself, no stage, paused, a bridge without the field.
-    expect(stageWord(at('printing', { code: 0, name: 'printing', label: 'Printing' }), 'en')).toBeNull();
-    expect(stageWord(at('preparing', { code: -1, name: 'none', label: 'No stage' }), 'en')).toBeNull();
+    ).toEqual({
+      phase: 'preparing',
+      word: 'preparing',
+      name: 'Preparing',
+      detail: 'Heating the nozzle',
+      figures: false,
+    });
+    // The layers: the figures count, the plain stage is no detail.
     expect(
-      stageWord(at('paused', { code: 2, name: 'heatbed_preheating', label: 'Preheating' }), 'en'),
+      phaseView(
+        at('printing', { code: 0, name: 'printing', phase: 'printing', label: 'Printing' }),
+        TEXTS.en,
+      ),
+    ).toMatchObject({ phase: 'printing', word: 'printing', detail: null, figures: true });
+    expect(
+      phaseView(
+        at('printing', {
+          code: 4,
+          name: 'changing_filament',
+          phase: 'changing_filament',
+          label: 'Filament wechseln',
+        }),
+        TEXTS.de,
+      ),
+    ).toMatchObject({ word: 'wechselt filament', detail: 'Filament wechseln', figures: true });
+    // Paused whatever stage it keeps; an unseen stage, no phase (an older bridge), no stage: the state decides.
+    expect(phaseView(at('paused', finishing), TEXTS.en)).toMatchObject({ phase: 'paused', word: 'paused' });
+    expect(
+      phaseView(
+        at('printing', { code: 99, name: 'unknown', phase: 'unknown', label: 'Unknown stage (99)' }),
+        TEXTS.en,
+      ),
+    ).toMatchObject({ phase: 'printing', detail: 'Unknown stage (99)', figures: true });
+    expect(
+      phaseView(at('preparing', { code: 1, name: 'auto_bed_leveling', label: 'Bett nivellieren' }), TEXTS.de),
+    ).toMatchObject({ phase: 'preparing', word: 'bereitet vor', detail: 'Bett nivellieren', figures: false });
+    expect(phaseView(at('printing', null), TEXTS.en)).toMatchObject({ phase: 'printing', detail: null });
+    expect(
+      phaseView(at('preparing', { code: -1, name: 'none', phase: 'preparing', label: 'No stage' }), TEXTS.en),
+    ).toMatchObject({ phase: 'preparing', detail: null });
+    expect(
+      phaseView(at('printing', { code: 1, name: 'auto_bed_leveling', label: '  ' }), TEXTS.en).detail,
     ).toBeNull();
-    expect(stageWord(at('printing', null), 'en')).toBeNull();
-    expect(stageWord(at('printing', { code: 1, name: 'auto_bed_leveling', label: '  ' }), 'en')).toBeNull();
-    expect(stageWord({ state: 'printing' }, 'en')).toBeNull();
+    for (const lang of ['en', 'de'] as const) {
+      expect(Object.keys(TEXTS[lang].phases as object)).toEqual(Object.keys(TEXTS.en.phases as object));
+      expect(Object.keys(TEXTS[lang].phaseNames as object)).toEqual(Object.keys(TEXTS.en.phases as object));
+    }
+  });
+
+  it('say the drying run of an AMS unit without its reason codes, and nothing while it does not dry', () => {
+    const unit = (drying: unknown) => ({ id: 0, humidity_percent: 18, humidity_level: 2, drying });
+    const run = {
+      active: true,
+      filament: 'PETG',
+      temperature_c: 65,
+      duration_hours: 12,
+      remaining_minutes: 685,
+      reason_codes: [6],
+    };
+    expect(dryingView(unit(run), TEXTS.de)).toEqual({ setting: 'PETG 65 °C', left: 'noch 11 h 25 min' });
+    expect(dryingView(unit(run), TEXTS.en)).toEqual({ setting: 'PETG 65 °C', left: '11 h 25 min left' });
+    expect(dryingView(unit({ ...run, filament: null, temperature_c: null }), TEXTS.en)).toEqual({
+      setting: null,
+      left: '11 h 25 min left',
+    });
+    expect(dryingView(unit({ ...run, active: false, remaining_minutes: 0 }), TEXTS.en)).toBeNull();
+    expect(dryingView(unit(null), TEXTS.en)).toBeNull();
+    expect(dryingView({ id: 0 }, TEXTS.en)).toBeNull();
+    expect(dryingView(null, TEXTS.en)).toBeNull();
+  });
+
+  it("show a failed job's printer error: the code as the printer writes it, its text, the HMS entries", () => {
+    const failed = {
+      status: 'FAILED',
+      print_error: {
+        code: 50364436,
+        hex: '03008014',
+        message: ' The extrusion stopped. ',
+        hms: [{ code: '0300-1A00-0002-0001', message: 'The extruder reports an overload.' }, { code: '' }],
+      },
+    };
+    expect(printErrorView(failed)).toEqual({
+      code: '0300-8014',
+      message: 'The extrusion stopped.',
+      hms: [{ code: '0300-1A00-0002-0001', message: 'The extruder reports an overload.' }],
+    });
+    // Without a text the code stands alone.
+    expect(
+      printErrorView({ status: 'FAILED', print_error: { code: 1, hex: '00000001', message: null } }),
+    ).toEqual({
+      code: '0000-0001',
+      message: null,
+      hms: [],
+    });
+    // Only a FAILED job, only a valid code.
+    expect(printErrorView({ ...failed, status: 'CANCELLED' })).toBeNull();
+    expect(printErrorView({ status: 'FAILED', print_error: null })).toBeNull();
+    expect(printErrorView({ status: 'FAILED', print_error: { code: 1, hex: 'zz' } })).toBeNull();
+    expect(printErrorView(null)).toBeNull();
   });
 
   it('say quietly when the printer runs another firmware than the bridge was tested with', () => {

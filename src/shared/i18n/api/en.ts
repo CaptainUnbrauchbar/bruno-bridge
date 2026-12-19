@@ -428,7 +428,7 @@ export const en = {
       printing: 'Printing',
       changing_filament: 'Changing filament',
       paused: 'Paused',
-      finishing: 'Finishing',
+      finishing: 'Almost done',
       unknown: 'Unknown',
     },
     airductModes: {

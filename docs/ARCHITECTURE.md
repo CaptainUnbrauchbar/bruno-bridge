@@ -663,7 +663,10 @@ when they need it. Read the section of the area you change; keep it current in t
   bridge put a job back on hold (`hold_reason`) is a line on the card and a sentence in the details
   (`holdReasonText`; a reason added later reads generically). A segmented control **Queue | History** in the
   card's head switches to the ended jobs (`selectHistoryJobs`: `COMPLETED`, `FAILED`, `CANCELLED` from the same
-  overview, the latest 20 first, each with thumbnail, name, `[state]`, end time and the failure reason); their
+  overview, the latest 20 first, each with thumbnail, name, `[state]`, end time and the failure reason; a
+  `FAILED` job with the printer's `print_error` shows its code beside the state word, `[fehlgeschlagen] 0300-8014`,
+  and the printer's text as the red line instead of the reason, the details a red box with the code, the text and
+  the HMS entries active then, the code alone without a text; `printErrorView`); their
   details offer **Queue again** (`POST …/requeue`: a new job on hold with a fresh pre-flight; the panel then shows
   the queue with the new job marked and in view) and Delete. A job whose file is no longer stored (`has_file`
   `false`, `canRequeue`) keeps the button greyed out, and the hint in the same place says to upload the file again
@@ -676,10 +679,17 @@ when they need it. Read the section of the area you change; keep it current in t
   blocked case. The notice counts in the layout key, so a second tap right after the refusal does not release what
   nobody has looked at. Where the stored result names what a mapped slot held (`target_color_hex`,
   `target_material`), the mapping chip draws file colour → slot colour (`jobFilamentChips`). The active print's
-  state word is the printer's stage while it prepares or prints (`stage.label` in the page's language, lower case:
-  `[automatische bettnivellierung]`, `[düse aufheizen]`, `[kammerluft reinigen]` after the last layer; `stageWord`),
-  the state word while paused, without a stage and for `printing`; the facts beside it give way so the row stays one
-  line. Another firmware than the bridge was tested with (`firmware.check.status` `older` or `newer`) is a quiet
+  state word is the printer's phase (`stage.phase`, `phaseView`; owner's variant C of 2026-12-19): `[bereitet vor]`,
+  `[druckt]`, `[wechselt filament]`, `[fast fertig]` (the air purification after the last layer), `[pausiert]`; an
+  unknown or missing phase falls back on the state. A line above the bar names the phase with the stage in the
+  page's language (`Fast fertig · Kammerluft reinigen`, `Vorbereitung · Düse aufheizen`; the plain `printing` stage
+  adds nothing) and the progress at its right, `Schichten fertig` while finishing. While it prepares or finishes the
+  figures mean nothing – the printer still says 64 % while it purifies the chamber air – so the facts drop the
+  percentage and the time left, and the bar stands full and still with a hatching (activity, not progress); the
+  facts beside the state word give way so the row stays one line. A drying AMS unit (`drying.active`, `dryingView`)
+  gives its card the mark border of a running card and `[trocknet]` beside the title; the head says the run –
+  `18 % rF · PETG 65 °C · noch 11 h 25 min` – instead of the unit's temperature; the reason codes and the humidity
+  level are never shown. Another firmware than the bridge was tested with (`firmware.check.status` `older` or `newer`) is a quiet
   muted word beside the printer's name in the top bar (`firmwareWord`); fans and the air duct are not shown. Live updates rebuild the lists in place (each view
   keeps its scroll position) and never close an open sheet; the details close only when their job has started or
   is gone. The

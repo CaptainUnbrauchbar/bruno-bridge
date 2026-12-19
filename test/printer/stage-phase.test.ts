@@ -149,10 +149,10 @@ describe('the phase in the snapshot', () => {
       code: 66,
       name: 'purifying_chamber_air',
       phase: 'finishing',
-      phase_label: 'Finishing',
+      phase_label: 'Almost done',
       label: 'Purifying the chamber air',
     });
-    expect(service.snapshot('de').stage).toMatchObject({ phase: 'finishing', phase_label: 'Abschluss' });
+    expect(service.snapshot('de').stage).toMatchObject({ phase: 'finishing', phase_label: 'Fast fertig' });
     expect(PrinterSnapshotSchema.safeParse(en).success).toBe(true);
     expect(PrinterSnapshotSchema.safeParse(service.snapshot('de')).success).toBe(true);
   });

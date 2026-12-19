@@ -170,7 +170,20 @@ export const RELEASE_REFUSED_INERT_MS: number;
 export function releaseInert(untilMs: number | null | undefined, nowMs: number): boolean;
 export function jobRetry(work: unknown): { action: string; shownJob: Record<string, unknown> | null } | null;
 export function withJob<Q>(queue: Q, job: unknown): Q;
-export function stageWord(snapshot: unknown, lang: string): string | null;
+export type PrinterPhase = 'preparing' | 'printing' | 'changing_filament' | 'finishing' | 'paused';
+export function phaseView(
+  snapshot: unknown,
+  t: Record<string, unknown>,
+): { phase: PrinterPhase; word: string; name: string; detail: string | null; figures: boolean };
+export function dryingView(
+  unit: unknown,
+  t: Record<string, unknown>,
+): { setting: string | null; left: string | null } | null;
+export function printErrorView(job: unknown): {
+  code: string;
+  message: string | null;
+  hms: { code: string; message: string | null }[];
+} | null;
 export function firmwareWord(snapshot: unknown, t: Record<string, unknown>): string | null;
 export type PanelMode =
   'loading' | 'power_off' | 'power_starting' | 'offline' | 'printing' | 'plate_clearance' | 'idle';

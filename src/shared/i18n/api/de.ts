@@ -447,7 +447,7 @@ export const de = {
       printing: 'Druckt',
       changing_filament: 'Filamentwechsel',
       paused: 'Pausiert',
-      finishing: 'Abschluss',
+      finishing: 'Fast fertig',
       unknown: 'Unbekannt',
     },
     airductModes: {

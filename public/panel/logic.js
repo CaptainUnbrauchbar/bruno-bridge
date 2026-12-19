@@ -271,6 +271,24 @@ export const TEXTS = {
     amsUnit: (n) => `AMS ${n}`,
     amsHt: (n) => `HT ${n}`,
     humidity: (value) => `${value} RH`,
+    // The printer's phase (`stage.phase`): the state word of the active print, and the phase line's name.
+    phases: {
+      preparing: 'preparing',
+      printing: 'printing',
+      changing_filament: 'changing filament',
+      finishing: 'almost done',
+      paused: 'paused',
+    },
+    phaseNames: {
+      preparing: 'Preparing',
+      printing: 'Printing',
+      changing_filament: 'Changing filament',
+      finishing: 'Almost done',
+      paused: 'Paused',
+    },
+    layersDone: 'layers done',
+    drying: 'drying',
+    dryingLeft: (duration) => `${duration} left`,
     active: 'active',
     empty: 'Empty',
     noAms: 'No AMS reported.',
@@ -658,6 +676,23 @@ export const TEXTS = {
     amsUnit: (n) => `AMS ${n}`,
     amsHt: (n) => `HT ${n}`,
     humidity: (value) => `${value} rF`,
+    phases: {
+      preparing: 'bereitet vor',
+      printing: 'druckt',
+      changing_filament: 'wechselt filament',
+      finishing: 'fast fertig',
+      paused: 'pausiert',
+    },
+    phaseNames: {
+      preparing: 'Vorbereitung',
+      printing: 'Druck',
+      changing_filament: 'Filamentwechsel',
+      finishing: 'Fast fertig',
+      paused: 'Pausiert',
+    },
+    layersDone: 'Schichten fertig',
+    drying: 'trocknet',
+    dryingLeft: (duration) => `noch ${duration}`,
     active: 'aktiv',
     empty: 'Leer',
     noAms: 'Kein AMS gemeldet.',
@@ -1363,16 +1398,69 @@ export function canRequeue(job) {
 }
 
 /**
- * The state word of the active print: the printer's stage (`stage.label`, in the page's language) while it prepares
- * or prints – levelling the bed, heating the nozzle, cleaning the chamber air after the last layer – instead of the
- * coarse state; `null` (the state word as before) while paused, without a stage, and for `none` and `printing`.
+ * The active print as the panel shows it, from the printer's phase (`stage.phase` of the snapshot): `phase` (one
+ * of `preparing`, `printing`, `changing_filament`, `finishing`, `paused`), the state `word` (`[fast fertig]`),
+ * the phase line's `name` with the stage as `detail` in the page's language (`null` for the plain `printing`
+ * stage, no stage or an empty label), and whether the progress figure and the time left mean something
+ * (`figures`): not while it prepares, and not while it finishes – the printer still says 64 % while it purifies the
+ * chamber air after the last layer. Paused is paused whatever stage it keeps; a bridge without `phase`, an
+ * `unknown` or an `idle` phase fall back on the state.
  */
-export function stageWord(snapshot, lang) {
-  if (snapshot?.state !== 'printing' && snapshot?.state !== 'preparing') return null;
-  const stage = snapshot.stage;
-  if (!stage || stage.name === 'none' || stage.name === 'printing') return null;
-  const label = typeof stage.label === 'string' ? stage.label.trim() : '';
-  return label ? label.toLocaleLowerCase(lang) : null;
+export function phaseView(snapshot, t) {
+  const state = snapshot?.state;
+  const stage = snapshot?.stage && typeof snapshot.stage === 'object' ? snapshot.stage : null;
+  let phase = typeof stage?.phase === 'string' && Object.hasOwn(t.phases, stage.phase) ? stage.phase : null;
+  if (state === 'paused') phase = 'paused';
+  else if (phase === null || phase === 'paused') phase = state === 'preparing' ? 'preparing' : 'printing';
+  const label = typeof stage?.label === 'string' ? stage.label.trim() : '';
+  const plain = !label || stage.name === 'none' || stage.name === 'printing';
+  return {
+    phase,
+    word: t.phases[phase],
+    name: t.phaseNames[phase],
+    detail: plain ? null : label,
+    figures: phase !== 'preparing' && phase !== 'finishing',
+  };
+}
+
+/**
+ * The drying run of an AMS unit (`drying` of the unit) for the AMS head, or `null` while it does not dry: the
+ * filament and the set temperature as one text (`PETG 65 °C`), the time left (`noch 11 h 25 min`). The reason codes
+ * are never shown, and the humidity level is no limit (docs/ARCHITECTURE.md, "AMS drying and humidity").
+ */
+export function dryingView(unit, t) {
+  const drying = unit?.drying;
+  if (!drying || drying.active !== true) return null;
+  const parts = [];
+  if (typeof drying.filament === 'string' && drying.filament.trim()) parts.push(drying.filament.trim());
+  if (typeof drying.temperature_c === 'number') parts.push(`${Math.round(drying.temperature_c)} °C`);
+  return {
+    setting: parts.length > 0 ? parts.join(' ') : null,
+    left:
+      typeof drying.remaining_minutes === 'number' && drying.remaining_minutes > 0
+        ? t.dryingLeft(formatDuration(drying.remaining_minutes))
+        : null,
+  };
+}
+
+/**
+ * The printer's error a FAILED job keeps (`print_error` of the job), or `null`: the code as the printer's screen
+ * writes it (`0300-8014`), its text (`null` without one: the code stands alone) and the HMS entries active then.
+ */
+export function printErrorView(job) {
+  if (job?.status !== 'FAILED') return null;
+  const error = job.print_error;
+  if (!error || typeof error.hex !== 'string' || !/^[0-9A-F]{8}$/.test(error.hex)) return null;
+  const text = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+  return {
+    code: `${error.hex.slice(0, 4)}-${error.hex.slice(4)}`,
+    message: text(error.message),
+    hms: Array.isArray(error.hms)
+      ? error.hms
+          .filter((entry) => entry && typeof entry.code === 'string' && entry.code)
+          .map((entry) => ({ code: entry.code, message: text(entry.message) }))
+      : [],
+  };
 }
 
 /** A quiet word when the printer runs another firmware than the bridge was tested with, else `null`. */
