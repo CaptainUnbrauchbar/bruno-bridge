@@ -260,16 +260,15 @@ export type JobList = z.infer<typeof JobListSchema>;
 // Strict: a misspelt key is refused (400), never read as "no value" and so as the old rule.
 export const ReleaseJobRequestSchema = z
   .strictObject({
+    // Required (to-do `release-seen-required`): a release without it is refused (400), never released unseen.
     preflight_fingerprint: z
-      .string()
+      .string({ error: 'preflightFingerprintRequired' })
       .min(1)
       .max(400)
-      .optional()
       .meta({
         description:
-          'The job’s `preflight_fingerprint` as the person was shown it. Given, the job is released only while ' +
-          'the fresh pre-flight still stands for it; left out, the release behaves as before (only a mapping that ' +
-          'changed with this very check is refused)',
+          'The job’s `preflight_fingerprint` as the person was shown it: the job is released only while the ' +
+          'fresh pre-flight still stands for it. Required: a release without it is refused with 400',
       }),
     power_off_after: z
       .boolean()

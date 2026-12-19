@@ -521,6 +521,8 @@ export const en = {
     gcodeLine: 'Must be one line of printable ASCII characters, without line breaks.',
     gcodeConfirm: 'Must be true: ask the person before a G-code line is sent.',
     fanSteps: 'Must be a multiple of 10: the printer sets its fans in steps of 10 %.',
+    preflightFingerprintRequired:
+      "Required: the job's preflight_fingerprint as it was shown. An app or panel that does not send it is out of date: reload it.",
   },
 };
 

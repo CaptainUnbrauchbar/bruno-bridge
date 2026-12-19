@@ -87,7 +87,7 @@ itself, and a stale `passed` is never trusted: the release still decides on a fr
 result of a job on hold at any time – after a spool swap, or when a job that was ambiguous gets a mapping – while the
 panel or the app still shows the old chips. So every job carries `preflight_fingerprint`, a short value for the
 filament mapping, what each mapped slot held, the job's print options and the warnings of its `preflight_result`
-(`src/services/preflight/fingerprint.ts`), and a release names it (`{ "preflight_fingerprint": "…" }`). The bridge
+(`src/services/preflight/fingerprint.ts`), and a release must name it (`{ "preflight_fingerprint": "…" }`). The bridge
 releases only while the fresh result of the release's own pre-flight still stands for it: the same mapping (the
 notion of `samePrintMapping`: `use_ams`, `ams_mapping` and `ams_mapping2` in order), the same spool in every mapped
 slot – the material and colour the pre-flight read there (an opaque `#RRGGBB` and `#RRGGBBFF` are one colour) and,
@@ -107,8 +107,12 @@ also for drawing "file colour → slot colour". Otherwise the release is refused
 the job stays on hold with the new result, and the answer carries the job (`job`, with the new value) so that the
 client shows it at once; releasing with the new value releases it. The value is a fingerprint of the content, not a
 time: a re-check that changes nothing keeps it. The pre-flight, the comparison and the release are one synchronous
-transaction, so no re-check comes between them. A release without the value behaves as before (only a mapping that
-changed with the release's own check is refused); it becomes required once the panel and the app send it. For a job
+transaction, so no re-check comes between them. The value is required (to-do `release-seen-required`, once the panel
+and the app sent it on every release): a release without it is refused with 400 `validation_error` (the detail
+`preflight_fingerprint`) before any check, so nothing is ever released unseen. That also replaced the comparison of
+the kept mapping with the fresh one that a release without the value had: a mapping that changes with the release's
+own check differs from the one shown, so the value refuses it; only a mapping that moved and came back before the
+release now goes through, as it is the one the person saw. For a job
 that is released already nothing changes: a re-check that passes with another mapping puts it back on hold
 (`mapping_changed`), by the same notion of another mapping; a new warning alone does not (whether it should is the
 owner's open question `released-job-new-warning`). That holds for the low-filament warning from the spools'
@@ -197,7 +201,7 @@ again (the release runs the pre-flight again), and a start that timed out and a 
 
 | Action | Allowed when |
 | --- | --- |
-| Release | The job is `QUEUED` and the pre-flight that the release runs first passes – with the value the person saw (`preflight_fingerprint`): the same mapping and no new warning; without it: the mapping kept before (or the job had none) |
+| Release | The job is `QUEUED` and the pre-flight that the release runs first passes – with the value the person saw (`preflight_fingerprint`, required): the same mapping, the same spools, the same options and no new warning |
 | Run the pre-flight again | The job is `QUEUED` |
 | Choose slots by hand, change the print options, link a print request | The job is `QUEUED` and on hold ("Editing a job on hold" above); a released job is put on hold first |
 | Put on hold | The job is `QUEUED` |
@@ -465,12 +469,13 @@ with its one row. The service changes them in transactions: a step that fails ha
     `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel` (sends `stop` for a printing job, see "The
     queue runner"; 503/504 when the stop fails), `POST /api/jobs/{id}/preflight` (runs the
     release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases), and the
-    queue management: `POST /api/jobs/{id}/release` (optional body `{ preflight_fingerprint?, power_off_after? }`, strict, at most
-    1 KiB and read only for a token that may release; an empty or blank body is no body whatever its Content-Type;
+    queue management: `POST /api/jobs/{id}/release` (body `{ preflight_fingerprint, power_off_after? }`, strict, at most
+    1 KiB and read only for a token that may release; without `preflight_fingerprint` – also no body, or an empty or
+    blank one whatever its Content-Type – 400 `validation_error` with the detail `preflight_fingerprint`;
     runs the release pre-flight first and keeps its result; 409 `conflict` with the blockers in `details` as
     `preflight.<code>` when it is blocked; 409 when it passes but no longer stands for the value given – another
-    mapping, another spool in a mapped slot, a new warning, or a job not checked when it was shown – or, without a
-    value, with another mapping than the one kept before: the job stays on hold, the answer carries it as `job`
+    mapping, another spool in a mapped slot, a new warning, or a job not checked when it was shown: the job stays on
+    hold, the answer carries it as `job`
     with the new result and value, and a release with that value releases it; 409 for a job that is not
     `QUEUED`), `PATCH /api/jobs/{id}` (`{ filament_overrides?, print_options? }`, strict; for a job on hold
     only, 409 otherwise; runs the release pre-flight and keeps the result, never releases; see "Editing a job on
