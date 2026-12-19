@@ -463,6 +463,57 @@
       </div>
     </div>
 
+    <!-- Modal: a tag no spool has, placed on the reader: link it to a spool of the app that has no tag yet (no
+         typing: material chips and a touch-scrolled list), write the spool's record onto it, open the load window -->
+    <div
+      class="modal-backdrop"
+      id="modal-tag"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mt-title"
+      hidden
+    >
+      <div class="card modal-box" id="mt-box">
+        <div class="modal-head">
+          <span class="slot-detail-code tag-code">
+            <span class="led" id="mt-led"></span>
+            <span class="mono muted tag-facts" id="mt-facts"></span>
+          </span>
+          <h2 class="h modal-title" id="mt-title"></h2>
+        </div>
+
+        <!-- The pick list -->
+        <div class="tag-view tag-view-list" id="mt-view-list">
+          <p class="muted modal-hint" id="mt-hint"></p>
+          <div class="chip-row" id="mt-chips" role="group"></div>
+          <div class="picker-list" id="mt-list"></div>
+          <div class="modal-actions">
+            <button class="btn btn-secondary modal-btn" id="btn-tag-cancel" type="button"></button>
+            <button
+              class="btn btn-primary modal-btn modal-btn-primary"
+              id="btn-tag-link"
+              type="button"
+            ></button>
+          </div>
+        </div>
+
+        <!-- Linking, writing, and how it ended -->
+        <div class="tag-view" id="mt-view-work" hidden>
+          <p class="modal-alert" id="mt-work-alert"></p>
+          <p class="modal-alert" id="mt-work-load" hidden></p>
+          <p class="muted modal-hint" id="mt-work-hint" hidden></p>
+          <div class="modal-actions">
+            <button class="btn btn-secondary modal-btn" id="btn-tag-work-back" type="button" hidden></button>
+            <button
+              class="btn btn-primary modal-btn modal-btn-primary"
+              id="btn-tag-work-main"
+              type="button"
+            ></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Modal: job details – a queued job (release or start, hold, move, re-check, delete) or an ended one from the
          history (queue again, delete); the actions stand in a column on the right -->
     <div

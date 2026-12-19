@@ -21,6 +21,7 @@ export type LiveMessage =
   | { type: 'heartbeat' }
   | { type: 'slots'; slots: unknown[]; event: Record<string, unknown> | null; freshness: SlotFreshness }
   | { type: 'plug'; plug: Record<string, unknown> }
+  | { type: 'nfc' | 'spool_load'; event: Record<string, unknown> | null; state: Record<string, unknown> }
   | { type: 'ignored' }
   | { type: 'invalid' };
 export function parseLiveMessage(text: string): LiveMessage;
@@ -495,6 +496,36 @@ export function filterCandidates(
   candidates: readonly SpoolCandidate[] | null | undefined,
   material: string | null,
 ): SpoolCandidate[];
+export function unknownTagUid(event: Record<string, unknown> | null | undefined): string | null;
+export function tagLinkCandidates(spools: readonly PanelSpool[] | null | undefined): SpoolCandidate[];
+export function spoolWithTag(
+  spools: readonly PanelSpool[] | null | undefined,
+  uid: string,
+): PanelSpool | null;
+export type OpenSpoolRecord = {
+  type: string;
+  color_hex: string;
+  brand: string;
+  min_temp: number;
+  max_temp: number;
+};
+export function openSpoolRecord(spool: PanelSpool | null | undefined): OpenSpoolRecord;
+export function formatUid(uid: string | null | undefined): string;
+export type PanelTag = {
+  uid?: string | null;
+  kind?: string;
+  chip?: string;
+  writable?: boolean;
+  refusal?: string | null;
+  openspool?: { type?: string | null; brand?: string | null } | null;
+};
+export function tagFacts(tag: PanelTag | null | undefined, uid: string, t: Record<string, unknown>): string;
+export function tagWritePlan(
+  tag: PanelTag | null | undefined,
+): { write: true; replace: boolean } | { write: false; refusal: string };
+export function loadWindowOutcome(
+  result: Record<string, unknown> | null | undefined,
+): { opened: true; seconds: number | null } | { opened: false; reason: string | null };
 export function slotSpoolView(
   slot: PanelSlot | null | undefined,
   tray: Record<string, unknown> | null | undefined,
