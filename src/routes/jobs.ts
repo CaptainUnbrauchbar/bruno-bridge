@@ -67,6 +67,11 @@ export type JobRouteDeps = {
   hms?: Pick<HmsCatalogue, 'hms' | 'printError'>;
   /** The cancel as the queue runner does it (it stops the printer); `queue.cancel` unless given. */
   cancel?: (id: number) => Promise<JobRecord>;
+  /**
+   * Reads the spools fresh from the app before the release pre-flight (`SpoolService.fresh`: a few seconds at most,
+   * the copy while the app cannot be reached), so that its weights and the run-out forecast are the app's.
+   */
+  freshSpools?: () => Promise<unknown>;
 };
 
 /** Who may read the queue (`GET /api/queue`); the live feed's `queue` messages go to the same kinds. */
@@ -108,6 +113,7 @@ export function jobRoutes({
   defaultLanguage,
   hms,
   cancel = async (id) => queue.cancel(id),
+  freshSpools = async () => undefined,
 }: JobRouteDeps) {
   const app = createRouter();
   /** A job for the response, its texts in the language of the request; whether its file is still stored. */
@@ -413,6 +419,9 @@ export function jobRoutes({
         acknowledged = parsed.data.acknowledge_runout;
       }
       const runout = { acknowledged, forecast };
+      // The weights of the spools are the app's now: one weighed since the job was seen changes the pre-flight, and
+      // the release is refused as not current, as for any other change the person has not seen.
+      await freshSpools();
       return c.json(jobOf(c)(queue.release(id, check, seen, { powerOffAfter, runout })), 200);
     },
   );
@@ -440,8 +449,9 @@ export function jobRoutes({
         },
       },
     }),
-    (c) => {
+    async (c) => {
       const { id } = c.req.valid('param');
+      await freshSpools();
       return c.json(jobOf(c)(queue.checkPreflight(id, check)), 200);
     },
   );

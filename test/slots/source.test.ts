@@ -435,7 +435,12 @@ describe('the slot assignment on the store’s source', () => {
   it('says in its list whether the slots are the printer’s now, and if not why and as of when', async () => {
     const a = await assignment();
     const said = () => {
-      const { slots: _slots, ...freshness } = a.service.list();
+      const {
+        slots: _slots,
+        spools_stale: _stale,
+        spools_synced_at: _synced,
+        ...freshness
+      } = a.service.list();
       expect(a.service.freshness()).toEqual(freshness);
       return freshness;
     };

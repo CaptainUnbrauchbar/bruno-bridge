@@ -110,6 +110,8 @@ export interface LiveSlotSource {
   subscribe(listener: (event: SlotEvent | null, list: SlotList) => void): () => void;
   /** Whether the list is the printer's now, read every tick; without it only the events send the list. */
   freshness?(): SlotFreshness;
+  /** Asks the app for the spools' current data in the background, as a client that shows the slots connects. */
+  freshen?(): void;
 }
 
 /** What the feed needs of the load window. */
@@ -515,6 +517,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       if (entry.slots && slots && entries.has(entry)) {
         const list = slots.list();
         sendSlots(entry, list, slotsText(null, list));
+        slots.freshen?.();
       }
       if (entry.spoolLoad && spoolLoad && entries.has(entry)) {
         deliver(entry, spoolLoadText(null, spoolLoad.state()));

@@ -87,6 +87,7 @@ import {
   printErrorView,
   firmwareWord,
   slotFreshness,
+  slotSpoolsStale,
   slotsStaleWord,
   amsHeadWord,
   amsRefreshEnabled,
@@ -207,15 +208,28 @@ describe('language, idle timeouts, live messages, version and reconnects', () =>
     });
     expect(parseLiveMessage('{"type":"heartbeat"}')).toEqual({ type: 'heartbeat' });
     const fresh = { fresh: true, since: null, reason: null };
+    const current = { stale: false, since: null };
     expect(parseLiveMessage('{"type":"slots","event":null,"slots":[{"ams_id":0}]}')).toEqual({
       type: 'slots',
       slots: [{ ams_id: 0 }],
       event: null,
       freshness: fresh,
+      spools: current,
     });
     expect(
       parseLiveMessage('{"type":"slots","event":{"kind":"released","reason":"removed"},"slots":[]}'),
-    ).toEqual({ type: 'slots', slots: [], event: { kind: 'released', reason: 'removed' }, freshness: fresh });
+    ).toEqual({
+      type: 'slots',
+      slots: [],
+      event: { kind: 'released', reason: 'removed' },
+      freshness: fresh,
+      spools: current,
+    });
+    expect(
+      parseLiveMessage(
+        '{"type":"slots","event":null,"slots":[],"spools_stale":true,"spools_synced_at":"2026-12-18T18:42:00Z"}',
+      ),
+    ).toMatchObject({ spools: { stale: true, since: '2026-12-18T18:42:00Z' } });
     expect(
       parseLiveMessage(
         '{"type":"slots","event":null,"slots":[],"fresh":false,"stale_since":"2026-12-18T18:42:00Z","stale_reason":"awaiting_slots"}',
@@ -1857,6 +1871,32 @@ describe('the panel follow-ups of 2026-12-18', () => {
     expect(amsHeadWord(fresh, false, TEXTS.en, clock)).toBeNull();
     expect(amsHeadWord(null, false, TEXTS.en, clock)).toBeNull();
     for (const lang of ['en', 'de'] as const) expect(TEXTS[lang].amsRefreshLabel).toBeTruthy();
+  });
+
+  it('say in the AMS head when the spools are the copy because the app cannot be reached', () => {
+    const clock = (iso: string) => (iso === '2026-12-18T18:42:00Z' ? '19:42' : null);
+    const fresh = slotFreshness({ fresh: true });
+    const offline = slotSpoolsStale({ spools_stale: true, spools_synced_at: '2026-12-18T18:42:00Z' });
+
+    expect(offline).toEqual({ stale: true, since: '2026-12-18T18:42:00Z' });
+    expect(slotSpoolsStale({ spools_stale: false, spools_synced_at: '2026-12-18T18:42:00Z' })).toEqual({
+      stale: false,
+      since: null,
+    });
+    expect(slotSpoolsStale(null)).toEqual({ stale: false, since: null });
+    expect(amsHeadWord(fresh, false, TEXTS.en, clock, offline)).toEqual({
+      text: 'inventory offline · as of 19:42',
+      tone: 's-warn',
+      live: false,
+    });
+    expect(amsHeadWord(fresh, false, TEXTS.de, clock, { stale: true, since: null })?.text).toBe(
+      'inventar offline',
+    );
+    // A list that is not the printer's, and a refresh under way, say theirs first.
+    const stale = slotFreshness({ fresh: false, stale_since: '2026-12-18T18:42:00Z' });
+    expect(amsHeadWord(stale, false, TEXTS.en, clock, offline)?.text).toBe('as of 19:42');
+    expect(amsHeadWord(fresh, true, TEXTS.en, clock, offline)?.text).toBe('loading');
+    expect(amsHeadWord(fresh, false, TEXTS.en, clock, { stale: false, since: null })).toBeNull();
   });
 
   it('offer the AMS refresh unless the panel is stopped, a refresh runs or the app access is off', () => {

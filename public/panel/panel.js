@@ -118,6 +118,7 @@ import {
   printErrorView,
   firmwareWord,
   slotFreshness,
+  slotSpoolsStale,
   amsHeadWord,
   amsRefreshEnabled,
   isAwaitingSlots,
@@ -359,6 +360,8 @@ let latestSlots = null;
 let slotsAvailable = true;
 /** Whether the slot list is the printer's now (`slotFreshness`): a list that is not stays shown, marked, without the AMS actions. */
 let slotsFreshness = slotFreshness(null);
+/** Whether the spools of that list are the bridge's copy because it cannot reach the app (`spools_stale`). */
+let slotsSpools = slotSpoolsStale(null);
 /** `GET /api/app-access`; `null` while unknown. */
 let appAccess = null;
 /** The K profile the panel saw when it assigned a spool, by slot: `{ cali_idx, name }` (the list has no names). */
@@ -878,7 +881,9 @@ function renderAmsPanel(snapshot) {
   dryingLine.hidden = dryingText === '';
   // A slot list that is not the printer's now: the rows stay, dimmed, and the head says as of when; while the spool
   // copy is refreshed the head says `[loading]` and the refresh button dims.
-  const headWord = amsHeadWord(slotsFreshness, busy.amsRefresh, t, clock);
+  // Spools shown from the copy while the bridge cannot reach the app: the head says so.
+  const showsSpool = Array.isArray(latestSlots) && latestSlots.some((slot) => slot?.spool);
+  const headWord = amsHeadWord(slotsFreshness, busy.amsRefresh, t, clock, showsSpool ? slotsSpools : null);
   setLed($('ams-stale'), headWord?.text ?? '', headWord?.tone ?? '', headWord?.live ?? false);
   $('card-ams').classList.toggle('is-stale', slotsFreshness.fresh === false);
   const refreshBtn = $('btn-ams-refresh');
@@ -2689,6 +2694,7 @@ async function refreshSlots() {
       latestSlots = answer.slots;
       slotsAvailable = true;
       slotsFreshness = slotFreshness(answer);
+      slotsSpools = slotSpoolsStale(answer);
     }
     renderAll();
   } catch (error) {
@@ -2741,10 +2747,11 @@ async function refreshAppAccess() {
 }
 
 /** Takes the slot list of a live `slots` message; notes a release the panel did not ask for on the open slot. */
-function applySlots(slots, event, freshness) {
+function applySlots(slots, event, freshness, spools) {
   latestSlots = slots;
   slotsAvailable = true;
   slotsFreshness = freshness ?? slotFreshness(null);
+  slotsSpools = spools ?? slotSpoolsStale(null);
   if (
     event?.kind === 'released' &&
     event.reason !== 'released' &&
@@ -3671,7 +3678,7 @@ async function connectFeed() {
     if (typeof event.data !== 'string') return;
     const message = parseLiveMessage(event.data);
     if (message.type === 'slots') {
-      applySlots(message.slots, message.event, message.freshness);
+      applySlots(message.slots, message.event, message.freshness, message.spools);
       return;
     }
     if (message.type === 'plug') {

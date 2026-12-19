@@ -77,6 +77,13 @@
 //   - `rescan` takes the tag that lies on the reader as placed just now: for the panel once it has created or linked
 //     a spool for a tag that opened no window, to try again after a window expired, and for a tag that lay on the
 //     reader when the reader came up.
+//   - The spool of a tag is the app's, matched by the tag ID (owner, 2026-12-19; `SpoolService.fresh`). A scan is
+//     classified from the copy at once – a person waits for the window – and asks the app meanwhile: a tag the copy
+//     did not know yet (linked in the app since the last refresh) that opened no window opens it once the app knows
+//     it, if it still lies on the reader and nothing happened since; a waiting window takes the spool's current data.
+//     The set-up reads the app again (the same read, if it was a moment ago) and takes the spool the tag belongs to
+//     now; a tag the app no longer has on any spool fails the window (`write_failed`, `not_found`) and nothing is
+//     written. While the app cannot be reached the copy decides, as before.
 
 import { nodeTimers, type Timers } from '../../adapters/printer/connection.ts';
 import { AppError, conflict, notFound, unavailable } from '../../lib/errors.ts';
@@ -176,7 +183,7 @@ export type SpoolLoadServiceOptions = {
   /** The slots of the printer's reports; subscribe after the slot assignment, which must see a report first. */
   source: SlotSource;
   slots: Pick<SlotService, 'list' | 'assign' | 'subscribe'>;
-  spools: Pick<SpoolService, 'find' | 'findByNfcUid' | 'findByTrayUuid' | 'link'>;
+  spools: Pick<SpoolService, 'find' | 'findByNfcUid' | 'findByTrayUuid' | 'link' | 'fresh'>;
   control: Pick<PrinterControlService, 'busy'>;
   log: Logger;
   timers?: Timers;
@@ -306,7 +313,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     };
   }
 
-  function publish(event: SpoolLoadEvent): void {
+  /** `null`: no event, only the window's data changed (the spool's, from the app). */
+  function publish(event: SpoolLoadEvent | null): void {
     if (listeners.size === 0) return;
     const after = state();
     for (const listener of [...listeners]) {
@@ -578,8 +586,45 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     publish({ kind: 'no_window', at: isoNow(now()), window_id: null, uid, reason });
   }
 
+  /**
+   * The app's answer to the fresh read a scan started (see the rules above): a tag that opened no window because the
+   * copy did not know it opens its window now that the app does – only while it still lies on the reader and no
+   * other window came since (`after`: the window as the scan left it) – and a waiting load window of the tag takes
+   * its spool's current data.
+   */
+  function reconcile(tag: NfcTag, reason: SpoolLoadNoWindowReason | null, after: Window | null): void {
+    if (stopped || tag.uid === null) return;
+    const spool = spools.findByNfcUid(tag.uid);
+    if (!spool) return;
+    const w = current;
+    if (reason === 'unknown_tag') {
+      const lying = nfc.state().tag;
+      if (w !== after || isOpen(w) || !lying || lying.uid !== tag.uid) return;
+      log.info('A scanned tag the copy did not know belongs to a spool of the app', { spool_id: spool.id });
+      scanned(lying);
+      return;
+    }
+    if (!isOpen(w) || w.view.status !== 'waiting' || w.view.mode !== 'load' || w.view.uid !== tag.uid) return;
+    if (JSON.stringify(w.view.spool) === JSON.stringify(spool)) return;
+    w.view.spool = spool;
+    publish(null);
+  }
+
   /** A tag was placed on the reader and read. Answers why no window is open for it now; `null`: one is. */
   function scanned(tag: NfcTag): SpoolLoadNoWindowReason | null {
+    const reason = classify(tag);
+    // The copy answered at once; the app's answer may differ (see the rules above).
+    if (reason === null || reason === 'unknown_tag') {
+      const after = current;
+      void spools
+        .fresh()
+        .then(() => reconcile(tag, reason, after))
+        .catch((err: unknown) => log.error('The load window could not take the app’s spools', { err }));
+    }
+    return reason;
+  }
+
+  function classify(tag: NfcTag): SpoolLoadNoWindowReason | null {
     const scan = classifyScan(tag, (uid) => spools.findByNfcUid(uid));
     const w = current;
     if (isOpen(w) && w.view.status !== 'waiting') {
@@ -804,6 +849,21 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     const stillWriting = (): boolean => current === w && w.view.status === 'writing' && !stopped;
     // The time for the AMS to measure an original Bambu spool is up: the slot counts as last read, whatever it does.
     const asLastRead = w.watch.levelSinceMs !== null;
+    // The spool of the tag is the app's now (see the rules above): read fresh, then taken by the tag.
+    const confirmed = await spools.fresh();
+    if (!stillWriting()) return;
+    if (w.view.mode === 'load') {
+      const byTag = spools.findByNfcUid(w.view.uid);
+      if (byTag) w.view.spool = byTag;
+      else if (confirmed) {
+        const uid = w.view.uid;
+        log.info('The app has the scanned tag on no spool any more; nothing is written', { id: w.view.id });
+        return failWrite(
+          w,
+          notFound((m) => m.spools.unknownNfcUid(uid)),
+        );
+      }
+    }
     for (;;) {
       // Another command sequence (a re-read of another slot, a plate scan, a start) goes first – and a filament
       // change of the AMS, which refuses every slot write: the window's time stands still while it lasts.

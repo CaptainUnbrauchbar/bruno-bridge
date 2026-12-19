@@ -249,6 +249,16 @@ describe('retries', () => {
     expect((await failureOf(client({ timeoutMs: 100, retries: 1 }).getItem(1))).failure).toBe('timeout');
   });
 
+  it('takes the time limit and the retries of one call over the client’s (the fresh read of the spools)', async () => {
+    server.script.push({ kind: 'delay', ms: 400 }, { kind: 'delay', ms: 400 });
+
+    const error = await failureOf(client({ timeoutMs: 5000 }).listFilaments({ timeoutMs: 100, retries: 0 }));
+
+    expect(error.failure).toBe('timeout');
+    expect(server.requests).toHaveLength(1);
+    expect(pauses).toEqual([]);
+  });
+
   it('sends the PATCH of spool fields again, as it is the same change twice', async () => {
     server.script.push({ kind: 'status', status: 503 });
 
