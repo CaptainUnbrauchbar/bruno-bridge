@@ -1231,6 +1231,23 @@ describe('the taps after a layout change and a job action that never answers', (
     }
   });
 
+  it('count the link sheet turning from "Write again" to the write that waits as a layout change', () => {
+    // A failed write offers Done and Write again; Write again turns the sheet to the write that waits for the tag,
+    // whose Cancel stands full-width where Write again was: the second tap of a double tap must not cancel it.
+    const failed = layoutKey({
+      sheets: ['modal-tag'],
+      tagView: 'write_failed:mt-work-hint,btn-tag-work-back,btn-tag-work-main',
+    });
+    const waiting = layoutKey({ sheets: ['modal-tag'], tagView: 'writing:mt-work-hint,btn-tag-work-back' });
+    const writing = layoutKey({ sheets: ['modal-tag'], tagView: 'writing:' });
+    const list = layoutKey({ sheets: ['modal-tag'], tagView: 'list:mt-view-list' });
+    expect(layoutChanged(failed, waiting)).toBe(true);
+    // The bridge writes the tag: Cancel goes.
+    expect(layoutChanged(waiting, writing)).toBe(true);
+    expect(layoutChanged(list, layoutKey({ sheets: ['modal-tag'], tagView: 'linking:' }))).toBe(true);
+    expect(layoutChanged(waiting, waiting)).toBe(false);
+  });
+
   it('let an answer change only the details of its own job, and none once it was given up', () => {
     const run = { id: 2, action: 'start' };
     expect(jobAnswerTarget(run, run, 2)).toBe('details');

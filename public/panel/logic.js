@@ -1823,8 +1823,9 @@ export function createTapGuard() {
  * What decides the layout under the finger, as a key: the visible top of the queue column, the open sheets, the
  * job whose details are open and their view (`details`, `confirm-delete`, `error`), the slot details' view, and the
  * queue's view (`queue` or `history`), the top bar's parts that come and go and can be tapped (`bar`: the plug's
- * reading), and the plug sheet's view (`plugView`: whether its note and its switch-off button are shown). Content
- * that changes in place (texts, chips, a busy word) is not part of it.
+ * reading), the plug sheet's view (`plugView`: whether its note and its switch-off button are shown) and the link
+ * sheet's view (`tagView`: its step and the parts it shows – "Write again" turns into a full-width "Cancel" in its
+ * place). Content that changes in place (texts, chips, a busy word) is not part of it.
  */
 export function layoutKey({
   top = null,
@@ -1835,8 +1836,9 @@ export function layoutKey({
   view = 'queue',
   bar = null,
   plugView = null,
+  tagView = null,
 } = {}) {
-  return JSON.stringify([top, [...sheets].sort(), jobId, jobView, slotView, view, bar, plugView]);
+  return JSON.stringify([top, [...sheets].sort(), jobId, jobView, slotView, view, bar, plugView, tagView]);
 }
 
 /** Whether the layout changed between two renders; the first render (`previous` `null`) is no change. */

@@ -141,6 +141,7 @@ export function layoutKey(parts?: {
   view?: string;
   bar?: string | null;
   plugView?: string | null;
+  tagView?: string | null;
 }): string;
 export function layoutChanged(previous: string | null | undefined, next: string): boolean;
 export const JOB_ACTION_TIMEOUT_MS: number;

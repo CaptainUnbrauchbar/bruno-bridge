@@ -721,6 +721,11 @@ const JOB_PARTS = [
   'mj-power-off-hint',
   'mj-move',
 ];
+/**
+ * The link sheet's parts that come and go: the list or the work view, and in the work view the hint and the buttons
+ * (after "Write again" a full-width "Cancel" of the write stands where "Write again" was).
+ */
+const TAG_PARTS = ['mt-view-list', 'mt-work-hint', 'btn-tag-work-back', 'btn-tag-work-main'];
 /** A toggle row's part of the layout: hidden, or its state (a change from elsewhere flips it under the finger). */
 const switchPart = (id) => ($(id).hidden ? '-' : $(id).getAttribute('aria-checked'));
 const shownParts = (ids) => ids.filter((id) => !$(id).hidden).join(',');
@@ -737,6 +742,7 @@ function topLayout() {
 function currentLayout() {
   const jobOpen = !$('modal-job').hidden;
   const slotOpen = !$('modal-slot').hidden;
+  const tagOpen = !$('modal-tag').hidden;
   return layoutKey({
     top: topLayout(),
     sheets: [
@@ -762,6 +768,7 @@ function currentLayout() {
     plugView: $('modal-plug').hidden
       ? null
       : `note:${!$('mpl-note').hidden}|off:${!$('btn-power-off').hidden}|hold:${$('btn-power-off').dataset.hold ?? ''}`,
+    tagView: tagOpen ? `${tagSheet?.step ?? ''}:${shownParts(TAG_PARTS)}` : null,
   });
 }
 
