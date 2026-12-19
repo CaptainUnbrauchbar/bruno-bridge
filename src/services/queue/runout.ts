@@ -8,7 +8,9 @@
 //             - the active job (uploading, starting, printing, paused): against the copy's weight its whole grams –
 //               the copy is booked only when a print ends, so it still holds what the print is taking –; against a
 //               Bambu spool's own estimate only its unprinted part (grams × (1 − progress)), since the AMS's fill
-//               level falls while it prints; with the progress unknown, its whole grams;
+//               level falls while it prints; with the progress unknown, its whole grams, and so too while it is
+//               uploaded or started (the progress the printer shows then is the previous print's, 100 % after a
+//               finish);
 //             - every released job ahead of it in the queue (`QUEUED`, not on hold, a smaller `queue_position`):
 //               the jobs confirmed to take filament before it (owner, 2026-12-19); a job on hold ahead does not
 //               count. By the slots of its last release pre-flight; a job without a result counts nothing
@@ -61,7 +63,9 @@ export function forecastRunout({ job, open, ams, spools, progressPercent }: Runo
   const own = gramsByTarget(job.preflightResult?.filaments ?? []);
   if (own.size === 0) return [];
   const ahead = jobsAhead(job, open).map((other) => ({
-    active: isActive(other.status),
+    // Only a job the printer prints (or holds paused) has used filament: while one is uploaded or started, the
+    // progress the printer shows is still that of the print before it (100 % after a finish).
+    printing: other.status === 'PRINTING' || other.status === 'PAUSED',
     grams: gramsByTarget(other.preflightResult?.filaments ?? []),
   }));
   const printed =
@@ -76,7 +80,7 @@ export function forecastRunout({ job, open, ams, spools, progressPercent }: Runo
     let before = 0;
     for (const other of ahead) {
       const grams = other.grams.get(key)?.grams ?? 0;
-      before += other.active && known.estimated ? grams * (1 - printed) : grams;
+      before += other.printing && known.estimated ? grams * (1 - printed) : grams;
     }
     if (needed + before > known.grams) {
       forecasts.push({
