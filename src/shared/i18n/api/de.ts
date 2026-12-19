@@ -50,6 +50,8 @@ export const de = {
       'In einem Fach, aus dem dieser Auftrag druckt, liegt jetzt eine andere Spule als bei der Vorabprüfung. Prüfe den Auftrag und gib ihn erneut frei.',
     notChecked:
       'Dieser Auftrag wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
+    runoutUnacknowledged:
+      'Während dieses Auftrags geht wahrscheinlich eine Spule aus. Bestätige die Freigabe, um ihn trotzdem zu starten: Die Spule lässt sich während des Drucks wechseln.',
     optionsChanged:
       'Die Druckoptionen dieses Auftrags wurden geändert, seit er angezeigt wurde. Prüfe den Auftrag und gib ihn erneut frei.',
     editNeedsHold:
@@ -447,7 +449,7 @@ export const de = {
       printing: 'Druckt',
       changing_filament: 'Filamentwechsel',
       paused: 'Pausiert',
-      finishing: 'Abschluss',
+      finishing: 'Fast fertig',
       unknown: 'Unbekannt',
     },
     airductModes: {
@@ -527,5 +529,7 @@ export const de = {
     gcodeLine: 'Muss eine Zeile aus druckbaren ASCII-Zeichen sein, ohne Zeilenumbruch.',
     gcodeConfirm: 'Muss true sein: Frag die Person, bevor eine G-Code-Zeile gesendet wird.',
     fanSteps: 'Muss ein Vielfaches von 10 sein: Der Drucker stellt seine Lüfter in Schritten von 10 %.',
+    preflightFingerprintRequired:
+      'Fehlt: der preflight_fingerprint des Auftrags, wie er angezeigt wurde. Eine App oder ein Panel, die ihn nicht mitsenden, ist veraltet: Lade sie neu.',
   },
 } satisfies ApiMessages;

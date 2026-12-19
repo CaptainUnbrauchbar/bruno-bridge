@@ -190,6 +190,14 @@ export const TEXTS = {
     deleteTitle: 'Delete job',
     deleteBody: (name) => `The bridge deletes “${name}” and its stored file.`,
     deleteConfirm: 'Delete job',
+    runoutTitle: 'A spool will likely run out',
+    runoutBody: 'The job can still start: the spool can be swapped during the print.',
+    runoutLine: (slot, material, left, needed, queue) =>
+      queue
+        ? `${slot} · ${material}: about ${left} left, the queue needs about ${needed}`
+        : `${slot} · ${material}: about ${left} left, the job needs about ${needed}`,
+    runoutEstimated: 'AMS estimate',
+    runoutConfirm: { release: 'Release anyway', start: 'Start anyway' },
     jobBusy: {
       start: 'Starting',
       release: 'Releasing',
@@ -271,6 +279,24 @@ export const TEXTS = {
     amsUnit: (n) => `AMS ${n}`,
     amsHt: (n) => `HT ${n}`,
     humidity: (value) => `${value} RH`,
+    // The printer's phase (`stage.phase`): the state word of the active print, and the phase line's name.
+    phases: {
+      preparing: 'preparing',
+      printing: 'printing',
+      changing_filament: 'changing filament',
+      finishing: 'almost done',
+      paused: 'paused',
+    },
+    phaseNames: {
+      preparing: 'Preparing',
+      printing: 'Printing',
+      changing_filament: 'Changing filament',
+      finishing: 'Almost done',
+      paused: 'Paused',
+    },
+    layersDone: 'layers done',
+    drying: 'drying',
+    dryingLeft: (duration) => `${duration} left`,
     active: 'active',
     empty: 'Empty',
     noAms: 'No AMS reported.',
@@ -577,6 +603,14 @@ export const TEXTS = {
     deleteTitle: 'Auftrag löschen',
     deleteBody: (name) => `Die Bridge löscht „${name}“ samt gespeicherter Datei.`,
     deleteConfirm: 'Auftrag löschen',
+    runoutTitle: 'Eine Spule geht wahrscheinlich aus',
+    runoutBody: 'Der Auftrag kann trotzdem starten: Die Spule lässt sich während des Drucks wechseln.',
+    runoutLine: (slot, material, left, needed, queue) =>
+      queue
+        ? `${slot} · ${material}: noch etwa ${left}, die Warteschlange braucht etwa ${needed}`
+        : `${slot} · ${material}: noch etwa ${left}, der Auftrag braucht etwa ${needed}`,
+    runoutEstimated: 'Schätzung des AMS',
+    runoutConfirm: { release: 'Trotzdem freigeben', start: 'Trotzdem starten' },
     jobBusy: {
       start: 'Startet',
       release: 'Gibt frei',
@@ -658,6 +692,23 @@ export const TEXTS = {
     amsUnit: (n) => `AMS ${n}`,
     amsHt: (n) => `HT ${n}`,
     humidity: (value) => `${value} rF`,
+    phases: {
+      preparing: 'bereitet vor',
+      printing: 'druckt',
+      changing_filament: 'wechselt filament',
+      finishing: 'fast fertig',
+      paused: 'pausiert',
+    },
+    phaseNames: {
+      preparing: 'Vorbereitung',
+      printing: 'Druck',
+      changing_filament: 'Filamentwechsel',
+      finishing: 'Fast fertig',
+      paused: 'Pausiert',
+    },
+    layersDone: 'Schichten fertig',
+    drying: 'trocknet',
+    dryingLeft: (duration) => `noch ${duration}`,
     active: 'aktiv',
     empty: 'Leer',
     noAms: 'Kein AMS gemeldet.',
@@ -1276,17 +1327,76 @@ export function refusedReleaseJob(error) {
 
 /**
  * The body of a release (`POST /api/jobs/{id}/release`): the job's `preflight_fingerprint` as the person was shown
- * it – the same job object the card or the details drew – so the bridge releases only what was seen, and
+ * it – the same job object the card or the details drew – so the bridge releases only what was seen,
  * `power_off_after` as the details' switch showed it (`powerOffAfter` a boolean; left out from a card, which keeps
- * the job's value); `undefined` (no body, as before) with neither.
+ * the job's value) and `acknowledge_runout` (`acknowledgeRunout` a boolean: `false` asks the bridge for the
+ * run-out prompt, `true` after the person confirmed it); `undefined` (no body, as before) with none of them.
  */
-export function releaseBody(job, powerOffAfter = undefined) {
+export function releaseBody(job, powerOffAfter = undefined, acknowledgeRunout = undefined) {
   const value = job?.preflight_fingerprint;
   const body = {};
   if (typeof value === 'string' && value.length > 0 && value.length <= 400)
     body.preflight_fingerprint = value;
   if (typeof powerOffAfter === 'boolean') body.power_off_after = powerOffAfter;
+  if (typeof acknowledgeRunout === 'boolean') body.acknowledge_runout = acknowledgeRunout;
   return Object.keys(body).length > 0 ? body : undefined;
+}
+
+/** Whether a value is one of the bridge's run-out forecasts (`RunoutForecast`). */
+function isRunoutForecast(entry) {
+  const target = entry?.target;
+  const grams = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  return (
+    entry !== null &&
+    typeof entry === 'object' &&
+    (target?.kind === 'external' ||
+      (target?.kind === 'ams' && Number.isInteger(target.unit) && Number.isInteger(target.slot))) &&
+    grams(entry.remaining_grams) &&
+    grams(entry.needed_grams) &&
+    grams(entry.ahead_grams)
+  );
+}
+
+/**
+ * The forecast of a release refused for the run-out prompt (409, `ReleaseConflict.runout`, to-do
+ * `release-runout-prompt`): the spools the job is expected to empty, or `null` for any other answer.
+ */
+export function runoutRefusal(error) {
+  if (error?.status !== 409 || !Array.isArray(error.runout)) return null;
+  const runout = error.runout.filter(isRunoutForecast);
+  return runout.length > 0 ? runout : null;
+}
+
+/**
+ * The lines of the run-out prompt, one per spool: the slot (`A1`, `Ext`), the filament there (the name the slot
+ * reports in `snapshot`, else the material the pre-flight read there, else the file's), what is left on it and what
+ * the queue up to this job needs from it (`queue` wording when jobs before it take from it too, else the job's own);
+ * a Bambu estimate is marked.
+ */
+export function runoutLines(runout, job, t, lang, snapshot = null) {
+  const entries = Array.isArray(job?.preflight_result?.filaments) ? job.preflight_result.filaments : [];
+  const sameTarget = (a, b) =>
+    a?.kind === b?.kind && (a?.kind === 'external' || (a?.unit === b?.unit && a?.slot === b?.slot));
+  return (Array.isArray(runout) ? runout : []).filter(isRunoutForecast).map((forecast) => {
+    const { target } = forecast;
+    const slot = target.kind === 'external' ? t.externalShort : slotLabel(target.unit, target.slot);
+    const entry = entries.find((e) => e && sameTarget(e.target, target));
+    const tray =
+      target.kind === 'external'
+        ? snapshot?.external_spool
+        : (Array.isArray(snapshot?.ams) ? snapshot.ams : [])
+            .find((unit) => unit?.id === target.unit)
+            ?.trays?.find((candidate) => candidate?.slot === target.slot);
+    const material =
+      (typeof tray?.name === 'string' && tray.name) ||
+      (typeof entry?.target_material === 'string' && entry.target_material) ||
+      (typeof entry?.type === 'string' && entry.type) ||
+      t.unknownValue;
+    const left = formatGrams(forecast.remaining_grams, lang);
+    const needed = formatGrams(forecast.needed_grams + forecast.ahead_grams, lang);
+    const line = t.runoutLine(slot, material, left, needed, forecast.ahead_grams > 0);
+    return forecast.estimated === true ? `${line} (${t.runoutEstimated})` : line;
+  });
 }
 
 /**
@@ -1339,13 +1449,21 @@ export function releaseInert(untilMs, nowMs) {
  * What the button of a job's work view sends: for the error view the failed run's action with the job as the person
  * saw it when they started that run (`work.shownJob`) – never the job drawn since, whose fingerprint a re-check may
  * have changed meanwhile, so that a changed mapping or a new warning comes back as a refusal with the job instead of
- * a release nobody saw; for the delete confirm `delete`. `{ action, shownJob }`, or `null` without such a view.
+ * a release nobody saw; for the delete confirm `delete`; for the run-out prompt (`confirm-runout`) its release with
+ * `acknowledgeRunout: true`. `{ action, shownJob, acknowledgeRunout? }`, or `null` without such a view.
  */
 export function jobRetry(work) {
   if (!work || typeof work !== 'object') return null;
   if (work.kind === 'confirm-delete') return { action: 'delete', shownJob: null };
+  // The run-out prompt confirmed: the same release, with the job as it was shown, acknowledged.
+  if (work.kind === 'confirm-runout' && (work.action === 'release' || work.action === 'start')) {
+    return { action: work.action, shownJob: work.shownJob ?? null, acknowledgeRunout: true };
+  }
   if (work.kind === 'error' && typeof work.action === 'string' && work.action) {
-    return { action: work.action, shownJob: work.shownJob ?? null };
+    // A confirmed release that failed is tried again as confirmed: the prompt was seen.
+    return work.acknowledgeRunout === true
+      ? { action: work.action, shownJob: work.shownJob ?? null, acknowledgeRunout: true }
+      : { action: work.action, shownJob: work.shownJob ?? null };
   }
   return null;
 }
@@ -1363,16 +1481,69 @@ export function canRequeue(job) {
 }
 
 /**
- * The state word of the active print: the printer's stage (`stage.label`, in the page's language) while it prepares
- * or prints – levelling the bed, heating the nozzle, cleaning the chamber air after the last layer – instead of the
- * coarse state; `null` (the state word as before) while paused, without a stage, and for `none` and `printing`.
+ * The active print as the panel shows it, from the printer's phase (`stage.phase` of the snapshot): `phase` (one
+ * of `preparing`, `printing`, `changing_filament`, `finishing`, `paused`), the state `word` (`[fast fertig]`),
+ * the phase line's `name` with the stage as `detail` in the page's language (`null` for the plain `printing`
+ * stage, no stage or an empty label), and whether the progress figure and the time left mean something
+ * (`figures`): not while it prepares, and not while it finishes – the printer still says 64 % while it purifies the
+ * chamber air after the last layer. Paused is paused whatever stage it keeps; a bridge without `phase`, an
+ * `unknown` or an `idle` phase fall back on the state.
  */
-export function stageWord(snapshot, lang) {
-  if (snapshot?.state !== 'printing' && snapshot?.state !== 'preparing') return null;
-  const stage = snapshot.stage;
-  if (!stage || stage.name === 'none' || stage.name === 'printing') return null;
-  const label = typeof stage.label === 'string' ? stage.label.trim() : '';
-  return label ? label.toLocaleLowerCase(lang) : null;
+export function phaseView(snapshot, t) {
+  const state = snapshot?.state;
+  const stage = snapshot?.stage && typeof snapshot.stage === 'object' ? snapshot.stage : null;
+  let phase = typeof stage?.phase === 'string' && Object.hasOwn(t.phases, stage.phase) ? stage.phase : null;
+  if (state === 'paused') phase = 'paused';
+  else if (phase === null || phase === 'paused') phase = state === 'preparing' ? 'preparing' : 'printing';
+  const label = typeof stage?.label === 'string' ? stage.label.trim() : '';
+  const plain = !label || stage.name === 'none' || stage.name === 'printing';
+  return {
+    phase,
+    word: t.phases[phase],
+    name: t.phaseNames[phase],
+    detail: plain ? null : label,
+    figures: phase !== 'preparing' && phase !== 'finishing',
+  };
+}
+
+/**
+ * The drying run of an AMS unit (`drying` of the unit) for the AMS head, or `null` while it does not dry: the
+ * filament and the set temperature as one text (`PETG 65 °C`), the time left (`noch 11 h 25 min`). The reason codes
+ * are never shown, and the humidity level is no limit (docs/ARCHITECTURE.md, "AMS drying and humidity").
+ */
+export function dryingView(unit, t) {
+  const drying = unit?.drying;
+  if (!drying || drying.active !== true) return null;
+  const parts = [];
+  if (typeof drying.filament === 'string' && drying.filament.trim()) parts.push(drying.filament.trim());
+  if (typeof drying.temperature_c === 'number') parts.push(`${Math.round(drying.temperature_c)} °C`);
+  return {
+    setting: parts.length > 0 ? parts.join(' ') : null,
+    left:
+      typeof drying.remaining_minutes === 'number' && drying.remaining_minutes > 0
+        ? t.dryingLeft(formatDuration(drying.remaining_minutes))
+        : null,
+  };
+}
+
+/**
+ * The printer's error a FAILED job keeps (`print_error` of the job), or `null`: the code as the printer's screen
+ * writes it (`0300-8014`), its text (`null` without one: the code stands alone) and the HMS entries active then.
+ */
+export function printErrorView(job) {
+  if (job?.status !== 'FAILED') return null;
+  const error = job.print_error;
+  if (!error || typeof error.hex !== 'string' || !/^[0-9A-F]{8}$/.test(error.hex)) return null;
+  const text = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+  return {
+    code: `${error.hex.slice(0, 4)}-${error.hex.slice(4)}`,
+    message: text(error.message),
+    hms: Array.isArray(error.hms)
+      ? error.hms
+          .filter((entry) => entry && typeof entry.code === 'string' && entry.code)
+          .map((entry) => ({ code: entry.code, message: text(entry.message) }))
+      : [],
+  };
 }
 
 /** A quiet word when the printer runs another firmware than the bridge was tested with, else `null`. */

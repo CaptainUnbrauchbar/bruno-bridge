@@ -30,7 +30,12 @@ import { createRouter, errorResponses, jsonBody, jsonContent, zodToAppError } fr
 import type { HmsCatalogue } from '../services/hms/catalogue.ts';
 import type { PrinterService } from '../services/printer/snapshot.ts';
 import type { JobFileStore } from '../services/queue/files.ts';
-import { deleteJobWithFiles, queueUploadedThreeMf, releasePreflightCheck } from '../services/queue/intake.ts';
+import {
+  deleteJobWithFiles,
+  queueUploadedThreeMf,
+  releasePreflightCheck,
+  releaseRunoutForecast,
+} from '../services/queue/intake.ts';
 import { serializeDecision, serializeJob, serializePlate } from '../services/queue/serialize.ts';
 import type { JobEdit, QueueService } from '../services/queue/service.ts';
 import type { JobRecord } from '../services/queue/store.ts';
@@ -112,6 +117,7 @@ export function jobRoutes({
     return (job: JobRecord) => serializeJob(job, m, hasStoredFile(files, job.filePath), texts);
   };
   const check = releasePreflightCheck(printer);
+  const forecast = releaseRunoutForecast(printer);
 
   // The body of an upload is read in memory before the form is parsed: refuse it at the limit, also when it comes
   // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved. A body
@@ -316,8 +322,8 @@ export function jobRoutes({
       throw payloadTooLarge((m) => m.errors.bodyTooLarge);
     },
   });
-  // The body is documented as a component but read by the handler, not by the framework: its media-type gate and JSON
-  // validator would refuse an empty body with a Content-Type (415, 400), where a release without a body is as before.
+  // The body is documented as a component but read by the handler, not by the framework: its media-type gate would
+  // answer an empty body with 415, where every release without `preflight_fingerprint` gets the same 400.
   app.openAPIRegistry.registerComponent(
     'schemas',
     'ReleaseJobRequest',
@@ -337,29 +343,38 @@ export function jobRoutes({
         'on the bed, keeps its result (`preflight`, `preflight_result`) and releases the job only if it ' +
         'passed; the queue then starts it once the plate is clear. A blocked result is refused with 409 ' +
         '`conflict`, its blockers in `details` (`path`: `preflight.<code>`). With `preflight_fingerprint` in the ' +
-        'body (the job’s value as the person was shown it), a passed result is refused with 409 too when it maps ' +
-        'the filaments differently, finds another spool in a mapped slot, has a warning that was not shown, or ' +
-        'when the job had no result to show; without it, when its filament mapping ' +
-        'differs from the one kept before. Such a job stays on hold and the answer carries it as `job`, with ' +
+        'body (the job’s value as the person was shown it, required: 400 `validation_error` without it), a ' +
+        'passed result is refused with 409 too when it maps the filaments differently, finds another spool in a ' +
+        'mapped slot, has a warning that was not shown, or when the job had no result to show. ' +
+        'Such a job stays on hold and the answer carries it as `job`, with ' +
         'the new result and value, so that a person sees it first. Either way the job keeps the new result. ' +
         'Check and release are one step: no re-check comes between them. 409 also for a job that is not ' +
-        '`QUEUED`.',
+        '`QUEUED`. The run-out prompt comes last: with `acknowledge_runout: false` a job expected to empty a ' +
+        'spool – its grams and those of the jobs before it on the same slot against what is left – is refused ' +
+        'with 409 (`details` path `queue.runout_unacknowledged`, the forecast in `runout`) and stays on hold; ' +
+        'with `true`, or without the field, it is released. The forecast never blocks.',
       request: {
         params: JobIdParams,
         body: {
-          required: false,
+          required: true,
           content: { 'application/json': { schema: { $ref: '#/components/schemas/ReleaseJobRequest' } } },
         },
       },
       responses: {
         200: jsonContent(JobSchema, 'Released job'),
-        400: errorResponses[400],
+        400: {
+          description:
+            'No `preflight_fingerprint` (a client that does not send what it showed), or an invalid body ' +
+            '(`validation_error`)',
+          content: errorContent,
+        },
         404: errorResponses[404],
         409: {
           description:
             'The job is not `QUEUED`, its fresh pre-flight is blocked (blockers in `details`), or it no longer ' +
             'stands for what was shown: another filament mapping, another spool in a mapped slot, a new warning ' +
-            'or no result shown at all (`conflict`, the job in `job`)',
+            'or no result shown at all (`conflict`, the job in `job`); or, with `acknowledge_runout: false`, ' +
+            'the job is expected to empty a spool (`conflict`, the forecast in `runout`)',
           content: { 'application/json': { schema: ReleaseConflictSchema } },
         },
         413: { description: 'The body is larger than 1 KiB (`payload_too_large`)', content: errorContent },
@@ -371,11 +386,15 @@ export function jobRoutes({
     }),
     async (c) => {
       const { id } = c.req.valid('param');
-      // No body, as before, or `{ preflight_fingerprint }`. An empty or blank body is no body, whatever its
-      // Content-Type says (a script's `curl -X POST -H 'Content-Type: application/json'`).
-      let seen: string | undefined;
+      // `{ preflight_fingerprint }` is required (to-do `release-seen-required`): no body, or an empty or blank one
+      // whatever its Content-Type says, is refused as `{}` is – 400, the missing field in `details`. (`seen` is
+      // always read from the body below; an empty value would only ever be refused as not current.)
+      let seen = '';
       let powerOffAfter: boolean | undefined;
+      let acknowledged: boolean | undefined;
       const raw = (await c.req.text()).trim();
+      const none = raw === '' ? ReleaseJobRequestSchema.safeParse({}) : null;
+      if (none?.success === false) throw zodToAppError(none.error);
       if (raw !== '') {
         const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
         if (!contentType.includes('application/json')) {
@@ -391,8 +410,10 @@ export function jobRoutes({
         if (!parsed.success) throw zodToAppError(parsed.error);
         seen = parsed.data.preflight_fingerprint;
         powerOffAfter = parsed.data.power_off_after;
+        acknowledged = parsed.data.acknowledge_runout;
       }
-      return c.json(jobOf(c)(queue.release(id, check, seen, { powerOffAfter })), 200);
+      const runout = { acknowledged, forecast };
+      return c.json(jobOf(c)(queue.release(id, check, seen, { powerOffAfter, runout })), 200);
     },
   );
 
@@ -658,5 +679,5 @@ function jsonSchemaOf(schema: z.ZodType): Record<string, unknown> {
   return (id !== undefined ? $defs?.[id] : undefined) ?? root;
 }
 
-/** The largest body of a release: `{ preflight_fingerprint }` is a few dozen bytes. */
+/** The largest body of a release: `{ preflight_fingerprint, power_off_after, acknowledge_runout }` is a few dozen bytes. */
 const RELEASE_MAX_BODY_BYTES = 1024;

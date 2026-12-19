@@ -75,12 +75,16 @@ import {
   releaseBody,
   releaseRefusal,
   refusedReleaseJob,
+  runoutRefusal,
+  runoutLines,
   RELEASE_REFUSED_INERT_MS,
   releaseInert,
   jobRetry,
   canRequeue,
   withJob,
-  stageWord,
+  phaseView,
+  dryingView,
+  printErrorView,
   firmwareWord,
   slotFreshness,
   slotsStaleWord,
@@ -1661,29 +1665,125 @@ describe('the panel follow-ups of 2026-12-18', () => {
     for (const lang of ['en', 'de'] as const) expect(TEXTS[lang].requeueNoFile).toBeTruthy();
   });
 
-  it('name the stage the printer is in while it prepares or prints, in the page language', () => {
+  it('show the printer phase as the state word and the stage as its detail, in the page language', () => {
     const at = (state: string, stage: unknown) => ({ state, stage });
+    const finishing = {
+      code: 66,
+      name: 'purifying_chamber_air',
+      phase: 'finishing',
+      label: 'Kammerluft reinigen',
+    };
+    expect(phaseView(at('printing', finishing), TEXTS.de)).toEqual({
+      phase: 'finishing',
+      word: 'fast fertig',
+      name: 'Fast fertig',
+      detail: 'Kammerluft reinigen',
+      figures: false,
+    });
     expect(
-      stageWord(at('preparing', { code: 1, name: 'auto_bed_leveling', label: 'Bett nivellieren' }), 'de'),
-    ).toBe('bett nivellieren');
-    expect(
-      stageWord(
-        at('printing', { code: 21, name: 'purifying_chamber_air', label: 'Purifying the chamber air' }),
-        'en',
+      phaseView(
+        at('preparing', { code: 7, name: 'heating_hotend', phase: 'preparing', label: 'Heating the nozzle' }),
+        TEXTS.en,
       ),
-    ).toBe('purifying the chamber air');
-    expect(stageWord(at('printing', { code: 99, name: 'unknown', label: 'Unknown stage (99)' }), 'en')).toBe(
-      'unknown stage (99)',
-    );
-    // The coarse state as before: printing itself, no stage, paused, a bridge without the field.
-    expect(stageWord(at('printing', { code: 0, name: 'printing', label: 'Printing' }), 'en')).toBeNull();
-    expect(stageWord(at('preparing', { code: -1, name: 'none', label: 'No stage' }), 'en')).toBeNull();
+    ).toEqual({
+      phase: 'preparing',
+      word: 'preparing',
+      name: 'Preparing',
+      detail: 'Heating the nozzle',
+      figures: false,
+    });
+    // The layers: the figures count, the plain stage is no detail.
     expect(
-      stageWord(at('paused', { code: 2, name: 'heatbed_preheating', label: 'Preheating' }), 'en'),
+      phaseView(
+        at('printing', { code: 0, name: 'printing', phase: 'printing', label: 'Printing' }),
+        TEXTS.en,
+      ),
+    ).toMatchObject({ phase: 'printing', word: 'printing', detail: null, figures: true });
+    expect(
+      phaseView(
+        at('printing', {
+          code: 4,
+          name: 'changing_filament',
+          phase: 'changing_filament',
+          label: 'Filament wechseln',
+        }),
+        TEXTS.de,
+      ),
+    ).toMatchObject({ word: 'wechselt filament', detail: 'Filament wechseln', figures: true });
+    // Paused whatever stage it keeps; an unseen stage, no phase (an older bridge), no stage: the state decides.
+    expect(phaseView(at('paused', finishing), TEXTS.en)).toMatchObject({ phase: 'paused', word: 'paused' });
+    expect(
+      phaseView(
+        at('printing', { code: 99, name: 'unknown', phase: 'unknown', label: 'Unknown stage (99)' }),
+        TEXTS.en,
+      ),
+    ).toMatchObject({ phase: 'printing', detail: 'Unknown stage (99)', figures: true });
+    expect(
+      phaseView(at('preparing', { code: 1, name: 'auto_bed_leveling', label: 'Bett nivellieren' }), TEXTS.de),
+    ).toMatchObject({ phase: 'preparing', word: 'bereitet vor', detail: 'Bett nivellieren', figures: false });
+    expect(phaseView(at('printing', null), TEXTS.en)).toMatchObject({ phase: 'printing', detail: null });
+    expect(
+      phaseView(at('preparing', { code: -1, name: 'none', phase: 'preparing', label: 'No stage' }), TEXTS.en),
+    ).toMatchObject({ phase: 'preparing', detail: null });
+    expect(
+      phaseView(at('printing', { code: 1, name: 'auto_bed_leveling', label: '  ' }), TEXTS.en).detail,
     ).toBeNull();
-    expect(stageWord(at('printing', null), 'en')).toBeNull();
-    expect(stageWord(at('printing', { code: 1, name: 'auto_bed_leveling', label: '  ' }), 'en')).toBeNull();
-    expect(stageWord({ state: 'printing' }, 'en')).toBeNull();
+    for (const lang of ['en', 'de'] as const) {
+      expect(Object.keys(TEXTS[lang].phases as object)).toEqual(Object.keys(TEXTS.en.phases as object));
+      expect(Object.keys(TEXTS[lang].phaseNames as object)).toEqual(Object.keys(TEXTS.en.phases as object));
+    }
+  });
+
+  it('say the drying run of an AMS unit without its reason codes, and nothing while it does not dry', () => {
+    const unit = (drying: unknown) => ({ id: 0, humidity_percent: 18, humidity_level: 2, drying });
+    const run = {
+      active: true,
+      filament: 'PETG',
+      temperature_c: 65,
+      duration_hours: 12,
+      remaining_minutes: 685,
+      reason_codes: [6],
+    };
+    expect(dryingView(unit(run), TEXTS.de)).toEqual({ setting: 'PETG 65 °C', left: 'noch 11 h 25 min' });
+    expect(dryingView(unit(run), TEXTS.en)).toEqual({ setting: 'PETG 65 °C', left: '11 h 25 min left' });
+    expect(dryingView(unit({ ...run, filament: null, temperature_c: null }), TEXTS.en)).toEqual({
+      setting: null,
+      left: '11 h 25 min left',
+    });
+    expect(dryingView(unit({ ...run, active: false, remaining_minutes: 0 }), TEXTS.en)).toBeNull();
+    expect(dryingView(unit(null), TEXTS.en)).toBeNull();
+    expect(dryingView({ id: 0 }, TEXTS.en)).toBeNull();
+    expect(dryingView(null, TEXTS.en)).toBeNull();
+  });
+
+  it("show a failed job's printer error: the code as the printer writes it, its text, the HMS entries", () => {
+    const failed = {
+      status: 'FAILED',
+      print_error: {
+        code: 50364436,
+        hex: '03008014',
+        message: ' The extrusion stopped. ',
+        hms: [{ code: '0300-1A00-0002-0001', message: 'The extruder reports an overload.' }, { code: '' }],
+      },
+    };
+    expect(printErrorView(failed)).toEqual({
+      code: '0300-8014',
+      message: 'The extrusion stopped.',
+      hms: [{ code: '0300-1A00-0002-0001', message: 'The extruder reports an overload.' }],
+    });
+    // Without a text the code stands alone.
+    expect(
+      printErrorView({ status: 'FAILED', print_error: { code: 1, hex: '00000001', message: null } }),
+    ).toEqual({
+      code: '0000-0001',
+      message: null,
+      hms: [],
+    });
+    // Only a FAILED job, only a valid code.
+    expect(printErrorView({ ...failed, status: 'CANCELLED' })).toBeNull();
+    expect(printErrorView({ status: 'FAILED', print_error: null })).toBeNull();
+    expect(printErrorView({ status: 'FAILED', print_error: { code: 1, hex: 'zz' } })).toBeNull();
+    expect(printErrorView(null)).toBeNull();
   });
 
   it('say quietly when the printer runs another firmware than the bridge was tested with', () => {
@@ -1972,5 +2072,99 @@ describe('a release nobody saw (review of the follow-ups)', () => {
     });
     expect(layoutChanged(before, appeared)).toBe(true);
     expect(layoutChanged(hold, release)).toBe(true);
+  });
+});
+
+describe('the run-out prompt (to-do release-runout-prompt)', () => {
+  const A1 = { kind: 'ams', unit: 0, slot: 0 };
+  const forecast = {
+    target: A1,
+    remaining_grams: 120.4,
+    needed_grams: 90,
+    ahead_grams: 80,
+    estimated: false,
+  };
+  const job = {
+    id: 7,
+    preflight_result: {
+      filaments: [{ filament_id: 1, type: 'PLA', target: A1, target_material: 'PLA Matte' }],
+    },
+  };
+
+  it('asks the bridge for the prompt with the release, and acknowledges it once confirmed', () => {
+    const shown = { id: 7, preflight_fingerprint: 'abc' };
+    expect(releaseBody(shown, undefined, false)).toEqual({
+      preflight_fingerprint: 'abc',
+      acknowledge_runout: false,
+    });
+    expect(releaseBody(shown, true, true)).toEqual({
+      preflight_fingerprint: 'abc',
+      power_off_after: true,
+      acknowledge_runout: true,
+    });
+    expect(releaseBody(null, undefined, false)).toEqual({ acknowledge_runout: false });
+  });
+
+  it('reads the forecast only from a 409 that carries one', () => {
+    expect(runoutRefusal({ status: 409, runout: [forecast] })).toEqual([forecast]);
+    expect(runoutRefusal({ status: 409, runout: [] })).toBeNull();
+    expect(runoutRefusal({ status: 409, runout: [{ target: A1 }] })).toBeNull();
+    expect(runoutRefusal({ status: 409 })).toBeNull();
+    expect(runoutRefusal({ status: 400, runout: [forecast] })).toBeNull();
+    expect(runoutRefusal(null)).toBeNull();
+  });
+
+  it('says per spool what is left and what the queue needs, in German with the decimal comma', () => {
+    expect(runoutLines([forecast], job, TEXTS.de, 'de')).toEqual([
+      'A1 · PLA Matte: noch etwa 120 g, die Warteschlange braucht etwa 170 g',
+    ]);
+    expect(runoutLines([forecast], job, TEXTS.en, 'en')).toEqual([
+      'A1 · PLA Matte: about 120 g left, the queue needs about 170 g',
+    ]);
+    // Nothing ahead: the job's own need; a Bambu estimate is marked; the external holder; small grams with a decimal.
+    const own = {
+      target: { kind: 'external' },
+      remaining_grams: 6.5,
+      needed_grams: 9.25,
+      ahead_grams: 0,
+      estimated: true,
+    };
+    expect(runoutLines([own], { id: 1 }, TEXTS.de, 'de')).toEqual([
+      'Ext · –: noch etwa 6,5 g, der Auftrag braucht etwa 9,3 g (Schätzung des AMS)',
+    ]);
+    expect(runoutLines([own], { id: 1 }, TEXTS.en, 'en')).toEqual([
+      'Ext · –: about 6.5 g left, the job needs about 9.3 g (AMS estimate)',
+    ]);
+    expect(runoutLines(null, job, TEXTS.en, 'en')).toEqual([]);
+    // The name the slot reports, when the snapshot has it.
+    const snapshot = { ams: [{ id: 0, trays: [{ slot: 0, name: 'PLA Basic' }] }], external_spool: null };
+    expect(runoutLines([forecast], job, TEXTS.en, 'en', snapshot)).toEqual([
+      'A1 · PLA Basic: about 120 g left, the queue needs about 170 g',
+    ]);
+  });
+
+  it('confirms by sending the same release again, acknowledged; a failed confirmed release retries as confirmed', () => {
+    const shown = { id: 7, preflight_fingerprint: 'abc' };
+    expect(
+      jobRetry({ kind: 'confirm-runout', action: 'release', runout: [forecast], shownJob: shown }),
+    ).toEqual({
+      action: 'release',
+      shownJob: shown,
+      acknowledgeRunout: true,
+    });
+    expect(jobRetry({ kind: 'confirm-runout', action: 'start', runout: [forecast], shownJob: null })).toEqual(
+      {
+        action: 'start',
+        shownJob: null,
+        acknowledgeRunout: true,
+      },
+    );
+    expect(jobRetry({ kind: 'confirm-runout', action: 'delete' })).toBeNull();
+    expect(
+      jobRetry({ kind: 'error', action: 'release', message: 'x', shownJob: shown, acknowledgeRunout: true }),
+    ).toEqual({ action: 'release', shownJob: shown, acknowledgeRunout: true });
+    expect(
+      jobRetry({ kind: 'error', action: 'release', message: 'x', shownJob: shown, acknowledgeRunout: false }),
+    ).toEqual({ action: 'release', shownJob: shown });
   });
 });

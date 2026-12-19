@@ -10,7 +10,7 @@ import { createQueueService, type QueueService } from '../src/services/queue/ser
 import { JobSchema } from '../src/shared/queue.ts';
 import type { ErrorResponse } from '../src/shared/schemas.ts';
 import { OctoPrintUploadResponseSchema, OctoPrintVersionSchema } from '../src/shared/slicer.ts';
-import { as, capturingLogger, TEST_TOKENS, testApp } from './helpers.ts';
+import { as, capturingLogger, releaseAsShown, TEST_TOKENS, testApp } from './helpers.ts';
 import { TINY_PNG } from './threemf/zip-builder.ts';
 import { buildMultipart, makeOrcaThreeMf, readyP2sSource } from './upload-fixtures.ts';
 
@@ -162,10 +162,7 @@ describe('POST /api/files/local (OrcaSlicer streaming upload)', () => {
     expect(lines.some((l) => l.msg.includes('print=true ignored') && l.print_requested === true)).toBe(true);
 
     // Only once an admin explicitly releases the job does the queue decide to start it.
-    const released = await app.request(`/api/jobs/${body.job.id}/release`, {
-      method: 'POST',
-      headers: as('admin'),
-    });
+    const released = await releaseAsShown(app, body.job.id);
     expect(released.status).toBe(200);
     expect(JobSchema.parse(await released.json()).on_hold).toBe(false);
     expect(queue.decision()).toEqual({ action: 'start', jobId: body.job.id });
@@ -198,10 +195,7 @@ describe('POST /api/files/local (OrcaSlicer streaming upload)', () => {
     const body = OctoPrintUploadResponseSchema.parse(await res.json());
     expect(body.job).toMatchObject({ status: 'QUEUED', on_hold: true, preflight: 'blocked' });
     // Admin cannot release a blocked job until pre-flight passes.
-    const release = await app.request(`/api/jobs/${body.job.id}/release`, {
-      method: 'POST',
-      headers: as('admin'),
-    });
+    const release = await releaseAsShown(app, body.job.id);
     expect(release.status).toBe(409);
   });
 

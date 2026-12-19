@@ -17,7 +17,7 @@ import {
 } from '../../src/shared/queue.ts';
 import { PrinterSnapshotSchema } from '../../src/shared/printer.ts';
 import type { ErrorResponse } from '../../src/shared/schemas.ts';
-import { as, testApp } from '../helpers.ts';
+import { as, releaseAsShown, testApp } from '../helpers.ts';
 import { buildZip, TINY_PNG } from '../threemf/zip-builder.ts';
 
 let dataDir: string;
@@ -491,14 +491,10 @@ describe('Queue actions and file cleanup', () => {
     expect(listed.jobs.map((j) => j.id)).toEqual([c.id, a.id, b.id]);
 
     // Release runs the pre-flight again: blocked while no plate type is set on the bed → 409
-    expect(
-      (await app.request(`/api/jobs/${c.id}/release`, { method: 'POST', headers: as('admin') })).status,
-    ).toBe(409);
+    expect((await releaseAsShown(app, c.id)).status).toBe(409);
 
     queue.setPlateType('textured_plate');
-    const released = JobSchema.parse(
-      await (await app.request(`/api/jobs/${c.id}/release`, { method: 'POST', headers: as('admin') })).json(),
-    );
+    const released = JobSchema.parse(await (await releaseAsShown(app, c.id)).json());
     expect(released.on_hold).toBe(false);
 
     const held = JobSchema.parse(
@@ -572,7 +568,7 @@ describe('Queue actions and file cleanup', () => {
       });
 
     // A release is refused with the blockers of the fresh pre-flight, as for the admin.
-    const refused = await post(`/api/jobs/${b.id}/release`);
+    const refused = await releaseAsShown(app, b.id, 'panel');
     expect(refused.status).toBe(409);
     const refusal = (await refused.json()) as ErrorResponse;
     expect(refusal.error.details?.some((d) => d.path.startsWith('preflight.'))).toBe(true);
@@ -587,7 +583,9 @@ describe('Queue actions and file cleanup', () => {
 
     // Released and held again; the plate stays `unknown` all along: only a person's confirmation clears it.
     queue.setPlateType('textured_plate');
-    const released = await post(`/api/jobs/${a.id}/release`);
+    // a was never checked: the person sees its pre-flight first (a release names what was shown).
+    expect((await post(`/api/jobs/${a.id}/preflight`)).status).toBe(200);
+    const released = await releaseAsShown(app, a.id, 'panel');
     expect(released.status).toBe(200);
     expect(JobSchema.parse(await released.json()).on_hold).toBe(false);
     expect(queue.plate().state).toBe('unknown');
@@ -632,7 +630,8 @@ describe('Queue actions and file cleanup', () => {
 
     // a is released (its pre-flight runs again and passes), starts and prints.
     queue.setPlateType('textured_plate');
-    expect((await asPanel('POST', `/api/jobs/${a.id}/release`)).status).toBe(200);
+    expect((await asPanel('POST', `/api/jobs/${a.id}/preflight`)).status).toBe(200);
+    expect((await releaseAsShown(app, a.id, 'panel')).status).toBe(200);
     queue.printerObserved({ at: 1000, connected: true, gcodeState: 'IDLE', printRef: null });
     queue.confirmPlate();
     queue.beginStart();
@@ -643,7 +642,7 @@ describe('Queue actions and file cleanup', () => {
     // Delete the active job, hold or release a job that is not queued.
     expect((await asPanel('DELETE', `/api/jobs/${a.id}`)).status).toBe(409);
     expect((await asPanel('POST', `/api/jobs/${a.id}/hold`)).status).toBe(409);
-    expect((await asPanel('POST', `/api/jobs/${a.id}/release`)).status).toBe(409);
+    expect((await releaseAsShown(app, a.id, 'panel')).status).toBe(409);
     expect((await asPanel('POST', `/api/jobs/${a.id}/requeue`)).status).toBe(409);
     expect(queue.job(a.id).status).toBe('PRINTING');
 

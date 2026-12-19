@@ -60,7 +60,7 @@ export type AppItemCreate = {
  * `bambu_tray_uuid` another item has is a 409 naming it (`details` path `attributes.<key>`), a part a 400, an
  * unknown item a 404 – as is the route itself on an older app.
  *
- * `if_current` is an optional precondition (app after v1.16.0): the values the bridge read of these fields, `null`
+ * `if_current` is an optional precondition (app v1.18.0 and later): the values the bridge read of these fields, `null`
  * = the item has none. The app writes only if every field named still has its value; otherwise it answers 409 with
  * the code `precondition_failed` and the stored values in `error.current`, and writes nothing. An app that does
  * not know it ignores the field, so the write is then unconditional as before.

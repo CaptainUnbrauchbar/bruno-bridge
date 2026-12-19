@@ -55,6 +55,28 @@ export function as(role: Role = 'admin', headers: Record<string, string> = {}): 
   return { Authorization: `Bearer ${TEST_TOKENS[role]}`, ...headers };
 }
 
+/**
+ * A release as the panel and the app send it (to-do `release-seen-required`): with the job's
+ * `preflight_fingerprint` as `GET /api/jobs/{id}` shows it right now, the body the route requires. A job the GET does
+ * not find gets a value that stands for no job, so that the release meets the route's own answer (404).
+ */
+export async function releaseAsShown(
+  app: { request: (path: string, init?: RequestInit) => Response | Promise<Response> },
+  id: number,
+  role: Role = 'admin',
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  const shown = await app.request(`/api/jobs/${id}`, { headers: as('admin') });
+  const seen = shown.ok
+    ? ((await shown.json()) as { preflight_fingerprint: string }).preflight_fingerprint
+    : 'no-such-job';
+  return app.request(`/api/jobs/${id}/release`, {
+    method: 'POST',
+    headers: as(role, { ...headers, 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ preflight_fingerprint: seen }),
+  });
+}
+
 /** An in-memory migrated queue service for tests. */
 export function testQueue(log: Logger = silentLogger): QueueService {
   const db = openDatabase(':memory:');

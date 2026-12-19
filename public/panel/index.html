@@ -74,6 +74,8 @@
             <div class="ams-tabs" id="ams-tabs">
               <h2 class="h card-title" id="h-ams" data-t="ams">AMS</h2>
             </div>
+            <!-- "[trocknet]" while the unit dries -->
+            <span class="led s-print ams-drying" id="ams-drying"></span>
             <span class="card-head-end">
               <span class="led" id="ams-stale"></span>
               <span class="mono muted card-env" id="ams-env"></span>
@@ -91,6 +93,10 @@
               </button>
             </span>
           </div>
+
+          <!-- While the unit dries: the run (filament, set temperature, time left) on its own line, so the head never
+               runs out of room on the kiosk -->
+          <p class="mono ams-drying-line" id="ams-drying-line" hidden></p>
 
           <div class="ams-list" id="ams-list"></div>
 
@@ -166,6 +172,11 @@
                   </div>
                   <p class="active-title" id="active-title"></p>
                 </div>
+              </div>
+              <!-- The printer's phase and stage ("Fast fertig · Kammerluft reinigen"), the progress on the right -->
+              <div class="active-phase" id="active-phase" hidden>
+                <span class="active-phase-text" id="active-phase-text"></span>
+                <span class="mono active-phase-figure" id="active-phase-figure"></span>
               </div>
               <div class="layer-bar" id="active-bar"><i></i></div>
               <p class="active-warn" id="active-warn" hidden></p>
@@ -482,6 +493,8 @@
             <p class="modal-alert warn" id="mj-hold-reason" hidden></p>
             <p class="modal-alert next" id="mj-wait" hidden></p>
             <dl class="detail-grid" id="mj-ended" hidden></dl>
+            <!-- A failed job's printer error: the code and its text, the HMS entries -->
+            <ul class="modal-alert bad printer-error" id="mj-printer-error" hidden></ul>
             <div class="job-modal-section" id="mj-filaments-wrap" hidden>
               <span class="lbl" data-t="jobDetailFilaments">Filaments</span>
               <ul class="chip-list" id="mj-filaments"></ul>
@@ -558,7 +571,7 @@
           </div>
         </div>
 
-        <!-- Work: the delete confirmation, or a failed action with "Try again" -->
+        <!-- Work: the delete confirmation, the run-out prompt, or a failed action with "Try again" -->
         <div class="slot-view" id="mj-view-work" hidden>
           <div class="work-state">
             <span class="led" id="mj-work-led"></span>

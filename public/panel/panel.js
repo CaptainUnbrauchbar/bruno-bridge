@@ -107,11 +107,15 @@ import {
   powerOffAfterView,
   releaseRefusal,
   refusedReleaseJob,
+  runoutRefusal,
+  runoutLines,
   RELEASE_REFUSED_INERT_MS,
   releaseInert,
   jobRetry,
   canRequeue,
-  stageWord,
+  phaseView,
+  dryingView,
+  printErrorView,
   firmwareWord,
   slotFreshness,
   amsHeadWord,
@@ -197,13 +201,15 @@ $('power-off-hold-hint').textContent = holdHintText(PLUG_HOLD_MS, t, lang);
  * `details` (a refused release names its blockers there), or `null`.
  */
 class RequestError extends Error {
-  constructor(status, message = null, details = null, job = null) {
+  constructor(status, message = null, details = null, job = null, runout = null) {
     super(message || `HTTP ${status}`);
     this.status = status;
     this.apiMessage = message;
     this.details = details;
     /** The job a refused release carries as it is now (`ReleaseConflict.job`), or `null`. */
     this.job = job;
+    /** The spools a release refused for the run-out prompt names (`ReleaseConflict.runout`), or `null`. */
+    this.runout = runout;
   }
 }
 
@@ -223,15 +229,17 @@ async function apiRequest(path, init = {}) {
     let message = null;
     let details = null;
     let job = null;
+    let runout = null;
     try {
       const body = await res.json();
       if (typeof body?.error?.message === 'string') message = body.error.message;
       if (Array.isArray(body?.error?.details)) details = body.error.details;
       if (body?.job !== null && typeof body?.job === 'object') job = body.job;
+      if (Array.isArray(body?.runout)) runout = body.runout;
     } catch {
       // Non-JSON error body (e.g. proxy 502).
     }
-    throw new RequestError(res.status, message, details, job);
+    throw new RequestError(res.status, message, details, job, runout);
   }
   if (res.status === 204) return null;
   return res.json();
@@ -372,9 +380,11 @@ let queueView = 'queue';
 /** The scroll position of each view, kept while the other one is shown. */
 const viewScroll = { queue: 0, history: 0 };
 /**
- * What the job details show instead of the details: `{ kind: 'confirm-delete' }` or
- * `{ kind: 'error', action, message, shownJob }` (`shownJob`: the job as it was shown when the failed run started;
- * "Try again" sends that, `jobRetry`).
+ * What the job details show instead of the details: `{ kind: 'confirm-delete' }`, the run-out prompt
+ * `{ kind: 'confirm-runout', action, runout, shownJob }` (a release the bridge refused until the person confirms that a
+ * spool will likely run out; "Release anyway" sends it again acknowledged) or
+ * `{ kind: 'error', action, message, shownJob, acknowledgeRunout }` (`shownJob`: the job as it was shown when the
+ * failed run started; "Try again" sends that, `jobRetry`).
  */
 let jobWork = null;
 /**
@@ -847,14 +857,25 @@ function renderAmsPanel(snapshot) {
   }
 
   const currentUnit = units.find((u) => u.id === selectedAmsUnitId) ?? units[0] ?? null;
+  // A drying unit: its card gets the border of a running card, "[trocknet]" stands beside the title, and the head
+  // says the run (filament, set temperature, time left) instead of the unit's temperature; the humidity stays.
+  const drying = dryingView(currentUnit, t);
+  $('card-ams').classList.toggle('is-drying', drying !== null);
+  setLed($('ams-drying'), drying ? t.drying : '', 's-print', true);
   const envParts = [];
   if (typeof currentUnit?.humidity_percent === 'number') {
     envParts.push(t.humidity(formatPercent(currentUnit.humidity_percent, lang)));
   }
-  if (typeof currentUnit?.temperature === 'number') {
+  if (!drying && typeof currentUnit?.temperature === 'number') {
     envParts.push(`${Math.round(currentUnit.temperature)} °C`);
   }
   $('ams-env').textContent = envParts.join(' · ');
+  // The drying run gets its own line under the head: beside the title, the refresh button and the humidity it does
+  // not fit the kiosk's width.
+  const dryingLine = $('ams-drying-line');
+  const dryingText = drying ? [drying.setting, drying.left].filter(Boolean).join(' · ') : '';
+  dryingLine.textContent = dryingText;
+  dryingLine.hidden = dryingText === '';
   // A slot list that is not the printer's now: the rows stay, dimmed, and the head says as of when; while the spool
   // copy is refreshed the head says `[loading]` and the refresh button dims.
   const headWord = amsHeadWord(slotsFreshness, busy.amsRefresh, t, clock);
@@ -1094,13 +1115,15 @@ function renderActivePrintStrip(box, snapshot, queue) {
     thumb.hidden = true;
   }
 
+  // The printer's phase gives the word ("[fast fertig]"); the phase line above the bar names it with the stage.
+  const phase = phaseView(snapshot, t);
   const ledText = cancelling
     ? t.stopping
     : activeJob?.status === 'UPLOADING'
       ? t.jobStatus.UPLOADING
       : activeJob?.status === 'STARTING'
         ? t.jobStatus.STARTING
-        : (stageWord(snapshot, lang) ?? own(t.states, state) ?? t.states.printing);
+        : phase.word;
   const ledTone = cancelling ? 's-bad' : paused ? 's-warn' : 's-print';
   setLed($('active-led'), ledText, ledTone, !paused && !cancelling);
 
@@ -1110,8 +1133,9 @@ function renderActivePrintStrip(box, snapshot, queue) {
     typeof job?.progress_percent === 'number'
       ? Math.max(0, Math.min(100, Math.round(job.progress_percent)))
       : null;
-  if (pct !== null) facts.push(formatPercent(pct, lang));
-  if (typeof job?.remaining_minutes === 'number') {
+  // While it prepares or finishes the figures mean nothing (64 % during the air purification): no %, no time.
+  if (pct !== null && phase.figures) facts.push(formatPercent(pct, lang));
+  if (typeof job?.remaining_minutes === 'number' && phase.figures) {
     facts.push(t.left(formatDuration(job.remaining_minutes)));
     const eta = expectedEnd(snapshot.generated_at, job.remaining_minutes);
     const etaClock = eta ? clock(eta) : null;
@@ -1124,9 +1148,23 @@ function renderActivePrintStrip(box, snapshot, queue) {
   // A job of the queue: whether the plug goes off after it, changeable while it prints.
   renderPowerOffSwitch($('active-power-off'), activeJob, false);
 
+  // The phase line: "Fast fertig · Kammerluft reinigen" with "Schichten fertig" or the progress on the right; only
+  // while the printer itself prepares, prints or pauses (not while the bridge still sends the file).
+  const phaseLine = $('active-phase');
+  phaseLine.hidden = state !== 'preparing' && state !== 'printing' && state !== 'paused';
+  $('active-phase-text').textContent = [phase.name, phase.detail].filter(Boolean).join(' · ');
+  $('active-phase-figure').textContent =
+    phase.phase === 'finishing'
+      ? t.layersDone
+      : phase.figures && pct !== null
+        ? formatPercent(pct, lang)
+        : '';
+
+  // Preparing and finishing are activity, not progress: the bar stands full and still, hatched.
   const bar = $('active-bar');
-  bar.className = paused ? 'layer-bar is-paused' : 'layer-bar';
-  bar.firstElementChild.style.setProperty('--p', `${pct ?? 0}%`);
+  const activity = phase.phase === 'preparing' || phase.phase === 'finishing';
+  bar.className = `layer-bar${paused ? ' is-paused' : ''}${activity ? ' is-activity' : ''}`;
+  bar.firstElementChild.style.setProperty('--p', `${activity ? 100 : (pct ?? 0)}%`);
 
   const warning = describePrintWarning(snapshot, t);
   const warnEl = $('active-warn');
@@ -1513,13 +1551,22 @@ function buildHistoryRow(job) {
   if (dur) facts.push(dur);
   const grams = formatGrams(job.weight_grams, lang);
   if (grams) facts.push(grams);
+  // A failed job: the printer's code beside the state word, its text (else the reason) as the red line.
+  const printerError = printErrorView(job);
+  if (printerError) {
+    const codeEl = document.createElement('span');
+    codeEl.className = 'q-facts mono h-code';
+    codeEl.textContent = printerError.code;
+    meta.append(codeEl);
+  }
   const factsEl = document.createElement('span');
   factsEl.className = 'q-facts mono';
   factsEl.textContent = facts.join(' · ');
   meta.append(factsEl);
   main.append(title, meta);
 
-  const reason = job.status === 'FAILED' ? failureReasonText(job.failure_reason, t) : null;
+  const reason =
+    job.status === 'FAILED' ? (printerError?.message ?? failureReasonText(job.failure_reason, t)) : null;
   if (reason) {
     const reasonEl = document.createElement('span');
     reasonEl.className = 'q-line is-bad';
@@ -2131,6 +2178,29 @@ function jobButtonText(jobId, action, label) {
   return busy.job?.id === jobId && busy.job.action === action ? (own(t.jobBusy, action) ?? label) : label;
 }
 
+/** A failed job's printer error in its details, a red box: the code and its text, then the HMS entries. */
+function renderPrinterError(error) {
+  const box = $('mj-printer-error');
+  box.hidden = error === null;
+  if (!error) return;
+  const item = (code, message, main) => {
+    const li = document.createElement('li');
+    li.className = `perr-item${main ? ' is-main' : ''}`;
+    const codeEl = document.createElement('span');
+    codeEl.className = 'mono perr-code';
+    codeEl.textContent = code;
+    const text = document.createElement('span');
+    text.className = 'perr-text';
+    text.textContent = message ?? '';
+    li.append(codeEl, text);
+    return li;
+  };
+  box.replaceChildren(
+    item(error.code, error.message, true),
+    ...error.hms.map((entry) => item(`HMS ${entry.code}`, entry.message, false)),
+  );
+}
+
 function renderJobModal() {
   const modal = $('modal-job');
   const job = inspectedJob();
@@ -2242,6 +2312,7 @@ function renderJobModal() {
     if (reason) appendFact(endedGrid, t.jobReasonLabel, reason);
   }
   endedGrid.hidden = endedGrid.childElementCount === 0;
+  renderPrinterError(ended ? printErrorView(job) : null);
 
   const chips = jobFilamentChips(job, t, lang);
   const filWrap = $('mj-filaments-wrap');
@@ -2374,7 +2445,7 @@ async function togglePowerOffAfter(row) {
   }
 }
 
-/** The work view of the job details: the delete confirmation, or a failed action with "Try again". */
+/** The work view of the job details: the delete confirmation, the run-out prompt, or a failed action with "Try again". */
 function renderJobWork(job, name) {
   const work = jobWork;
   const led = $('mj-work-led');
@@ -2386,8 +2457,13 @@ function renderJobWork(job, name) {
   // The way back stays usable while the action runs: it gives the action up, like Close.
   main.disabled = stopped || running;
   // The delete confirm puts its danger button on the left, away from where "Delete" stood in the rail on the right,
-  // and "Cancel" where "Delete" was: a second tap on "Delete" can never confirm.
-  $('mj-work-actions').classList.toggle('is-danger-left', work.kind === 'confirm-delete');
+  // and "Cancel" where "Delete" was: a second tap on "Delete" can never confirm. The run-out prompt does the same for
+  // "Release" (in the rail on the right, or on the card): a double tap never releases anyway.
+  $('mj-work-actions').classList.toggle(
+    'is-danger-left',
+    work.kind === 'confirm-delete' || work.kind === 'confirm-runout',
+  );
+  error.className = work.kind === 'confirm-runout' ? 'modal-alert warn runout-lines' : 'modal-alert bad';
 
   if (work.kind === 'confirm-delete') {
     setLed(led, '', '');
@@ -2398,6 +2474,29 @@ function renderJobWork(job, name) {
     back.textContent = t.cancelAction;
     main.className = 'btn btn-danger modal-btn modal-btn-primary';
     main.textContent = jobButtonText(job.id, 'delete', t.deleteConfirm);
+    return;
+  }
+
+  if (work.kind === 'confirm-runout') {
+    // What will likely run out, one line per spool (slot, material, what is left, what the queue needs), in the
+    // warning tone; that it can be swapped during the print; "Release anyway" on the left, "Cancel" on the right.
+    setLed(led, '', '');
+    $('mj-work-title').textContent = t.runoutTitle;
+    error.hidden = false;
+    error.replaceChildren(
+      ...runoutLines(work.runout, work.shownJob ?? job, t, lang, latestSnapshot).map((line) => {
+        const row = document.createElement('span');
+        row.className = 'runout-line';
+        row.textContent = line;
+        return row;
+      }),
+    );
+    text.hidden = false;
+    text.textContent = t.runoutBody;
+    back.textContent = t.cancelAction;
+    main.className = 'btn btn-primary modal-btn modal-btn-primary';
+    const label = own(t.runoutConfirm, work.action) ?? t.runoutConfirm.release;
+    main.textContent = jobButtonText(job.id, work.action, label);
     return;
   }
 
@@ -2916,15 +3015,15 @@ async function recheckJob(jobId) {
  * gives the action up (`abandonShownJobAction`). An answer changes only the details of its own job
  * (`jobAnswerTarget`): with another job's details open it goes to the banner, after it was given up nowhere.
  */
-async function runJobAction(jobId, action, shownJob = null) {
+async function runJobAction(jobId, action, shownJob = null, { acknowledgeRunout = false } = {}) {
   if (stopped || busy.job !== null || !Number.isInteger(jobId) || jobId < 1) return;
   // A refusal that brought the job holds Start and Release back for a moment (`RELEASE_REFUSED_INERT_MS`).
   if ((action === 'start' || action === 'release') && releaseHeldBack()) return;
   const shown = shownJob?.id === jobId ? shownJob : null;
-  const request = jobActionRequest(jobId, action, shown);
+  const request = jobActionRequest(jobId, action, shown, acknowledgeRunout);
   if (request === null) return;
   const controller = new AbortController();
-  const run = { id: jobId, action, controller, timedOut: false, shownJob: shown };
+  const run = { id: jobId, action, controller, timedOut: false, shownJob: shown, acknowledgeRunout };
   const timer = setTimeout(() => {
     run.timedOut = true;
     controller.abort();
@@ -2963,6 +3062,21 @@ async function runJobAction(jobId, action, shownJob = null) {
       // Given up: the queue, read below, shows what the bridge did.
     } else if (refusal(error)) {
       if (inspectedJobId === jobId) jobWork = null;
+    } else if ((action === 'start' || action === 'release') && runoutRefusal(error) !== null) {
+      // The run-out prompt: nothing was released. The job's details show it; "Release anyway" sends the release
+      // again, acknowledged. With another job's details open, the bridge's message goes to the banner.
+      if (jobAnswerTarget(run, busy.job, inspectedJobId) === 'details') {
+        inspectedJobId = jobId;
+        jobNotice = null;
+        jobWork = {
+          kind: 'confirm-runout',
+          action,
+          runout: runoutRefusal(error),
+          shownJob: run.shownJob ?? null,
+        };
+      } else {
+        showActionError(error);
+      }
     } else {
       const seen = action === 'start' || action === 'release' ? refusedReleaseJob(error) : null;
       if (seen !== null && seen.id === jobId) {
@@ -2993,14 +3107,16 @@ async function runJobAction(jobId, action, shownJob = null) {
 
 /**
  * The request of a job action, given the signal of its time limit; it resolves to the bridge's answer. A release
- * sends the `preflight_fingerprint` of the job as it was shown (`shownJob`), none without one (an older bridge).
+ * sends the `preflight_fingerprint` of the job as it was shown (`shownJob`), none without one (an older bridge),
+ * and `acknowledge_runout`: `false` asks for the run-out prompt, `true` once the person confirmed it.
  */
-function jobActionRequest(jobId, action, shownJob = null) {
+function jobActionRequest(jobId, action, shownJob = null, acknowledgeRunout = false) {
   if (action === 'start' || action === 'release') {
     // From the details: "Power off after the print" as their switch shows it; from a card the job keeps its value.
     const fromDetails = shownJob !== null && inspectedJobId === jobId;
     const view = fromDetails ? powerOffAfterView(shownJob, latestPlug, powerOffWork) : null;
-    const body = releaseBody(shownJob, view?.on);
+    // The panel shows the run-out prompt: `false` until the person confirmed it (`releaseBody`).
+    const body = releaseBody(shownJob, view?.on, acknowledgeRunout === true);
     return (signal) => apiPost(`/api/jobs/${jobId}/release`, body, { signal });
   }
   if (action === 'hold') return (signal) => apiPost(`/api/jobs/${jobId}/hold`, undefined, { signal });
@@ -3059,6 +3175,7 @@ function showJobFailure(run, error, target) {
       action,
       message: answer.message || t.actionFailed,
       shownJob: run.shownJob ?? null,
+      acknowledgeRunout: run.acknowledgeRunout === true,
     };
   }
 }
@@ -3386,7 +3503,11 @@ $('btn-job-work-back').addEventListener('click', () => {
 $('btn-job-work-main').addEventListener('click', () => {
   if (inspectedJobId === null || busy.job !== null) return;
   const retry = jobRetry(jobWork);
-  if (retry !== null) void runJobAction(inspectedJobId, retry.action, retry.shownJob);
+  if (retry !== null) {
+    void runJobAction(inspectedJobId, retry.action, retry.shownJob, {
+      acknowledgeRunout: retry.acknowledgeRunout === true,
+    });
+  }
 });
 
 $('btn-light').addEventListener('click', () => void toggleLight());
