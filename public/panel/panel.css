@@ -495,6 +495,13 @@ svg.i {
 .card-env {
   font-size: 12px;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-head-end > .btn {
+  flex: none;
 }
 
 .card-head-end {
@@ -2219,6 +2226,16 @@ body.is-sleeping .led.live {
 
 .card-head > #ams-drying {
   margin-right: auto;
+}
+
+/* The drying run under the AMS head: filament, set temperature and time left, in the live tone */
+.ams-drying-line {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--mark);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* A failed job in the history: the printer's code beside the state word */

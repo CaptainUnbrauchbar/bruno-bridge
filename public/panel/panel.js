@@ -866,13 +866,16 @@ function renderAmsPanel(snapshot) {
   if (typeof currentUnit?.humidity_percent === 'number') {
     envParts.push(t.humidity(formatPercent(currentUnit.humidity_percent, lang)));
   }
-  if (drying) {
-    if (drying.setting) envParts.push(drying.setting);
-    if (drying.left) envParts.push(drying.left);
-  } else if (typeof currentUnit?.temperature === 'number') {
+  if (!drying && typeof currentUnit?.temperature === 'number') {
     envParts.push(`${Math.round(currentUnit.temperature)} °C`);
   }
   $('ams-env').textContent = envParts.join(' · ');
+  // The drying run gets its own line under the head: beside the title, the refresh button and the humidity it does
+  // not fit the kiosk's width.
+  const dryingLine = $('ams-drying-line');
+  const dryingText = drying ? [drying.setting, drying.left].filter(Boolean).join(' · ') : '';
+  dryingLine.textContent = dryingText;
+  dryingLine.hidden = dryingText === '';
   // A slot list that is not the printer's now: the rows stay, dimmed, and the head says as of when; while the spool
   // copy is refreshed the head says `[loading]` and the refresh button dims.
   const headWord = amsHeadWord(slotsFreshness, busy.amsRefresh, t, clock);
