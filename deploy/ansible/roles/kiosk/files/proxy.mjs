@@ -22,6 +22,11 @@
 //      * GET /kiosk/events   Server-Sent Events pushing power-state changes from KIOSK_STATE_FILE (tmpfs) so
 //                            /panel shows the standby lockscreen and enters low-power sleep in lockstep with
 //                            bruno-kiosk-idle.service.
+//      * POST /kiosk/hold    /panel holds the display awake while it shows something a person works with (the NFC
+//                            link sheet, an open load window), renewed every few seconds: a JSON body
+//                            `{ "seconds": 1..120 }`, 204. 400 for another body, 415 for another content type, 403
+//                            for a page of another origin. Kept nowhere: passed on at once to
+//      * GET /kiosk/holds    Server-Sent Events for bruno-kiosk-idle.service: one `data: {"seconds":N}` per hold.
 //
 // Settings come from the environment (the systemd unit sets them), the token from the systemd credential
 // `panel-token` ($CREDENTIALS_DIRECTORY/panel-token). Nothing is logged but start, stop and error codes: never the
@@ -219,11 +224,13 @@ function scheduleStateWatcherRetry() {
 attachStateWatcher();
 
 const sseKeepalive = setInterval(() => {
-  for (const client of sseClients) {
-    try {
-      client.write(': keepalive\n\n');
-    } catch {
-      sseClients.delete(client);
+  for (const clients of [sseClients, holdClients]) {
+    for (const client of clients) {
+      try {
+        client.write(': keepalive\n\n');
+      } catch {
+        clients.delete(client);
+      }
     }
   }
 }, 60_000);
@@ -286,6 +293,90 @@ function servePowerEvents(request, response) {
   sseClients.add(response);
   request.on('close', () => sseClients.delete(response));
   response.on('error', () => sseClients.delete(response));
+}
+
+// --- holds of /panel for the idle helper -----------------------------------------------------------------------
+
+/** The longest hold the page may ask for, in seconds (display-idle-lib.mjs `HOLD_SECONDS_MAX`). */
+const HOLD_SECONDS_MAX = 120;
+const MAX_HOLD_CLIENTS = 4;
+const MAX_HOLD_BODY_BYTES = 256;
+const holdClients = new Set();
+
+function answerPlain(response, status, text) {
+  response.writeHead(status, {
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  response.end(`${text}\n`);
+}
+
+/** The seconds of a hold's JSON body (`{ "seconds": 1..120 }`), else `null`. */
+function holdSeconds(body) {
+  try {
+    const seconds = JSON.parse(body)?.seconds;
+    return Number.isInteger(seconds) && seconds >= 1 && seconds <= HOLD_SECONDS_MAX ? seconds : null;
+  } catch {
+    return null;
+  }
+}
+
+function receiveHold(request, response) {
+  const origin = request.headers.origin;
+  if (origin !== undefined && origin !== ownOrigin) {
+    request.resume();
+    answerPlain(response, 403, 'Only the kiosk page may hold the display.');
+    return;
+  }
+  if (!/^application\/json\b/i.test(request.headers['content-type'] ?? '')) {
+    request.resume();
+    answerPlain(response, 415, 'A hold is a JSON body.');
+    return;
+  }
+  const chunks = [];
+  let size = 0;
+  let tooLarge = false;
+  request.on('data', (chunk) => {
+    size += chunk.length;
+    if (size > MAX_HOLD_BODY_BYTES) tooLarge = true;
+    else chunks.push(chunk);
+  });
+  request.on('end', () => {
+    const seconds = tooLarge ? null : holdSeconds(Buffer.concat(chunks).toString('utf8'));
+    if (seconds === null) {
+      answerPlain(response, 400, `A hold is { "seconds": 1..${HOLD_SECONDS_MAX} }.`);
+      return;
+    }
+    const payload = `data: ${JSON.stringify({ seconds })}\n\n`;
+    for (const client of holdClients) {
+      try {
+        client.write(payload);
+      } catch {
+        holdClients.delete(client);
+      }
+    }
+    response.writeHead(204, { 'cache-control': 'no-store' });
+    response.end();
+  });
+  request.on('error', () => response.destroy());
+}
+
+function serveHolds(request, response) {
+  if (holdClients.size >= MAX_HOLD_CLIENTS) {
+    answerPlain(response, 503, 'Too many hold listeners.');
+    return;
+  }
+  response.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+    'x-content-type-options': 'nosniff',
+  });
+  response.write(': holds of /panel\n\n');
+  holdClients.add(response);
+  request.on('close', () => holdClients.delete(response));
+  response.on('error', () => holdClients.delete(response));
 }
 
 // --- the page while the bridge is not there ------------------------------------------------------------------
@@ -365,6 +456,14 @@ const server = http.createServer((request, response) => {
   }
   if (request.method === 'GET' && pathname === '/kiosk/events') {
     servePowerEvents(request, response);
+    return;
+  }
+  if (request.method === 'POST' && pathname === '/kiosk/hold') {
+    receiveHold(request, response);
+    return;
+  }
+  if (request.method === 'GET' && pathname === '/kiosk/holds') {
+    serveHolds(request, response);
     return;
   }
 
@@ -468,6 +567,8 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     stateWatcher?.close();
     for (const client of sseClients) client.end();
     sseClients.clear();
+    for (const client of holdClients) client.end();
+    holdClients.clear();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1000).unref();
   });

@@ -396,9 +396,10 @@ the main repository.
   the idle timers then run as usual. The events, each with its switch (all `true`): a print that turns `finished`
   (`kiosk_wake_on_print_finished`) or `failed` (`kiosk_wake_on_print_failed`), so the plate gets cleared, or
   `paused` (`kiosk_wake_on_print_paused`: filament change, plate warning, HMS pause), all from the live WebSocket's
-  snapshots; a tag a person placed on the NFC reader (`kiosk_wake_on_nfc_tag`, its `nfc` messages with
-  `already_on_reader` and `back_on_reader` both `false`: a tag that lay there when the reader came up or one the
-  reader lost for a moment wakes nothing); a new job in the queue
+  snapshots; a tag a person held to the NFC reader (`kiosk_wake_on_nfc_tag`, its `nfc` messages with
+  `already_on_reader` `false` and `back_on_reader` `false` – or the reader empty for 1.5 s before it (`empty_ms`): the
+  reader at the printer hangs at an angle, so a tag is tapped, taken away and tapped again –; a tag that lay there
+  when the reader came up or one the reader lost for a moment wakes nothing); a new job in the queue
   (`kiosk_wake_on_new_job`: the WebSocket says nothing about the queue, so the daemon asks `GET /api/queue` through
   the proxy every `kiosk_wake_queue_poll_seconds`, `15`, at least `10` – `/panel`'s own rate – and only while the
   printer is reachable). Transitions only, never levels: the daemon compares with the last printer state it knew
@@ -409,7 +410,16 @@ the main repository.
   the printer is off (then dimmed and `off` again, no standby image); the queue is not asked while the printer is
   off, and a job that came meanwhile wakes the display at the first check after the printer is back. **One wake per
   kind in 10 minutes:** an event of a kind that woke the display less long ago neither wakes it nor restarts its dim
-  timer, so a flapping printer state, a queue that keeps growing or a flaky source cannot keep the display on. **An
+  timer, so a flapping printer state, a queue that keeps growing or a flaky source cannot keep the display on. A tag
+  held to the reader is the exception: someone stands at the panel, so every tap wakes the display and restarts its
+  timers, as a touch does (logged only when the display was not active). **Holds of `/panel`:** while the page shows
+  the NFC link sheet or an open load window (waiting, reading or writing) it posts `POST /kiosk/hold`
+  (`{ "seconds": 30 }`) to the proxy every 10 s, and the proxy passes each on to the daemon over `GET /kiosk/holds`
+  (Server-Sent Events, loopback only, nothing kept): the display stays active for the hold's seconds – no dimming,
+  whatever `kiosk_idle_dim_seconds` is – and wakes if it was not (`wake on a hold of /panel`). The page stops holding
+  when the sheet closes or the window ends, and at the latest 5 minutes after the last touch or tag
+  (`DISPLAY_HOLD_MAX_MS`); the last hold runs out 30 s after its renewal, which at the default 30 s dim time is the
+  same as a touch on the sheet's last button. A hold is no touch either: it never clears the standby limit. **An
   event never clears the standby limit:** it counts from the first standby after the last touch (or after the
   printer came back), so events never extend the standby image, and after the limit an event wakes the display, it
   dims and goes `off` again; only a touch clears the limit. Each wake logs one line

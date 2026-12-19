@@ -8,8 +8,11 @@ import {
   findReenabledOutput,
   findScaleCorrection,
   findTouchEventDevices,
+  HOLD_SECONDS_MAX,
+  NFC_RETAP_EMPTY_MS,
   offRecheckDue,
   parseDdcBus,
+  parseHoldEvent,
   parseSwitch,
   parseWakeSwitches,
   parseWlrRandrOutputs,
@@ -513,7 +516,10 @@ const snapshot = (state: string, reachable = true) => ({
   snapshot: { state, connection: { reachable } },
 });
 /** An `nfc` message; a `tag_placed` one carries the bridge's flags (placed by a person unless given). */
-const nfc = (kind: string | null, flags: { already_on_reader?: boolean; back_on_reader?: boolean } = {}) => ({
+const nfc = (
+  kind: string | null,
+  flags: { already_on_reader?: boolean; back_on_reader?: boolean; empty_ms?: number | null } = {},
+) => ({
   type: 'nfc',
   event:
     kind === null
@@ -659,6 +665,19 @@ describe('kiosk wake events: the detector (transitions, never levels)', () => {
         { type: 'nfc', event: { kind: 'tag_placed', at: '2026-12-18T10:00:00Z' }, state: {} },
       ]),
     ).toEqual([[], [], []]);
+    // The reader at the printer hangs at an angle: a tag is tapped, taken away and tapped again. Back after the reader
+    // was empty for 1.5 s, it was held to it by a person (the load window's rule) – after a gap of moments it was not.
+    expect(NFC_RETAP_EMPTY_MS).toBe(1_500);
+    expect(
+      feed(detector, [
+        nfc('tag_placed', { back_on_reader: true, empty_ms: 1_500 }),
+        nfc('tag_placed', { back_on_reader: true, empty_ms: 9_000 }),
+        nfc('tag_placed', { back_on_reader: true, empty_ms: 1_499 }),
+        nfc('tag_placed', { back_on_reader: true, empty_ms: null }),
+        nfc('tag_placed', { already_on_reader: true, back_on_reader: true, empty_ms: 5_000 }),
+        nfc('tag_placed', { already_on_reader: true, empty_ms: 5_000 }),
+      ]),
+    ).toEqual([['nfc_tag'], ['nfc_tag'], [], [], [], []]);
     for (const message of [
       null,
       undefined,
@@ -973,6 +992,194 @@ describe('kiosk wake events: the controller wakes like a touch', () => {
       await controller.stop();
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('kiosk wake events: a tag held to the reader is a person at the panel', () => {
+  it('wakes and restarts the timers at every tap, no 10 minutes, but never clears the standby limit', async () => {
+    vi.useFakeTimers();
+    try {
+      const applied: Array<{ target: string; prev: string | null }> = [];
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        standbyMaxSeconds: 3600,
+        initialPrinterReachable: true,
+        applyState: async (target: string, prev: string | null) => {
+          applied.push({ target, prev });
+        },
+      });
+      await controller.start();
+
+      // A tap 20 s after the start restarts the dim timer, and so does one 20 s later: dimmed only 30 s after it.
+      vi.advanceTimersByTime(20_000);
+      expect(controller.wake('nfc_tag')).toBe(true);
+      vi.advanceTimersByTime(20_000);
+      expect(controller.wake('nfc_tag')).toBe(true);
+      vi.advanceTimersByTime(29_999);
+      await controller.flush();
+      expect(controller.state).toBe('active');
+      vi.advanceTimersByTime(1);
+      await controller.flush();
+      expect(controller.state).toBe('dimmed');
+
+      // From dimmed and from standby, a minute after the last tap: each tap wakes.
+      expect(controller.wake('nfc_tag')).toBe(true);
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'dimmed' });
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      expect(controller.wake('nfc_tag')).toBe(true);
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'standby' });
+
+      // Other kinds keep their 10 minutes.
+      expect(controller.wake('new_job')).toBe(true);
+      expect(controller.wake('new_job')).toBe(false);
+
+      // After the standby limit a tap wakes the display, which then dims and goes `off` again: no touch.
+      vi.advanceTimersByTime(90_000 + 3_600_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      expect(controller.standbyExpired).toBe(true);
+      expect(controller.wake('nfc_tag')).toBe(true);
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
+      expect(controller.standbyExpired).toBe(true);
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+
+      // An empty list of person kinds: a tag is an event like the others again.
+      const plain = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        personKinds: [],
+        applyState: async () => {},
+      });
+      await plain.start();
+      expect(plain.wake('nfc_tag')).toBe(true);
+      expect(plain.wake('nfc_tag')).toBe(false);
+      await plain.stop();
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('kiosk display holds of /panel (the link sheet, an open load window)', () => {
+  it('keeps the display active as long as the page renews the hold, then the timers run from the last one', async () => {
+    vi.useFakeTimers();
+    try {
+      const applied: Array<{ target: string; prev: string | null }> = [];
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        applyState: async (target: string, prev: string | null) => {
+          applied.push({ target, prev });
+        },
+      });
+      await controller.start();
+
+      // The page renews a 30 s hold every 10 s for four minutes: the display never dims.
+      for (let i = 0; i < 24; i += 1) {
+        expect(controller.hold(30_000)).toBe(false);
+        vi.advanceTimersByTime(10_000);
+        await controller.flush();
+        expect(controller.state).toBe('active');
+      }
+      expect(applied).toEqual([{ target: 'active', prev: null }]);
+      // The sheet closed with the last renewal 10 s ago: dimmed 30 s after it, standby 60 s later.
+      vi.advanceTimersByTime(19_999);
+      await controller.flush();
+      expect(controller.state).toBe('active');
+      vi.advanceTimersByTime(1);
+      await controller.flush();
+      expect(controller.state).toBe('dimmed');
+      vi.advanceTimersByTime(60_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('holds longer than the dim time, also across a touch, and wakes a display that is not active', async () => {
+    vi.useFakeTimers();
+    try {
+      const applied: Array<{ target: string; prev: string | null }> = [];
+      const controller = createIdleController({
+        dimSeconds: 5,
+        offSeconds: 60,
+        initialPrinterReachable: true,
+        applyState: async (target: string, prev: string | null) => {
+          applied.push({ target, prev });
+        },
+      });
+      await controller.start();
+
+      // A 5 s dim time: a 30 s hold still keeps the display active for 30 s; a touch meanwhile does not shorten it.
+      controller.hold(30_000);
+      vi.advanceTimersByTime(10_000);
+      controller.activity();
+      vi.advanceTimersByTime(19_999);
+      await controller.flush();
+      expect(controller.state).toBe('active');
+      vi.advanceTimersByTime(1);
+      await controller.flush();
+      expect(controller.state).toBe('dimmed');
+
+      // From dimmed, and from standby: the hold wakes the display.
+      expect(controller.hold(30_000)).toBe(true);
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'dimmed' });
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      expect(controller.hold(30_000)).toBe(true);
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'standby' });
+
+      // No hold of nothing.
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      expect(controller.hold(0)).toBe(false);
+      expect(controller.hold(-5)).toBe(false);
+      expect(controller.hold(Number.NaN)).toBe(false);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the seconds of a hold from the proxy stream, 1 to 120, and nothing else', () => {
+    expect(HOLD_SECONDS_MAX).toBe(120);
+    expect(parseHoldEvent('data: {"seconds":30}')).toBe(30);
+    expect(parseHoldEvent('data:{"seconds":1}')).toBe(1);
+    expect(parseHoldEvent('data: {"seconds":120}')).toBe(120);
+    for (const line of [
+      '',
+      ': keepalive',
+      ': holds of /panel',
+      'data: {"seconds":0}',
+      'data: {"seconds":121}',
+      'data: {"seconds":2.5}',
+      'data: {"seconds":"30"}',
+      'data: {}',
+      'data: null',
+      'data: nonsense',
+      'event: hold',
+      null,
+      undefined,
+    ]) {
+      expect(parseHoldEvent(line), String(line)).toBeNull();
     }
   });
 });
