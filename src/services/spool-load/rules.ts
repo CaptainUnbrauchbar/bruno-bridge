@@ -52,10 +52,11 @@ export const LOAD_WINDOW_MS = 120_000;
 /**
  * How long a window may hold its slot – and with it the queue runner – before the slot's set-up is sent: the AMS
  * reading the slot (about 21 s for a third-party spool, 37 s with the fill level of a Bambu spool; HARDWARE.md) and
- * the wait for a busy printer control, together. Once it is up the window waits for nothing more. A set-up that was
- * sent has the control's limits (10 s for the values, 5 s and 10 s for the K profile), so the hold ends 100 s after
- * the slot was set at the latest: 20 s short of the 120 s a job whose file is on the stick waits for a busy control
- * before it goes back on hold (`RUNNER_BUSY_LIMIT_MS`). A test holds the two together.
+ * the wait for a busy printer control, together. Once it is up the window waits for nothing more but the app: the
+ * set-up and the slot assignment each read the spools fresh (`SPOOL_FRESH_WAIT_MS`, 2.5 s at most each). A set-up
+ * that was sent has the control's limits (10 s for the values, 5 s and 10 s for the K profile), so the hold ends
+ * 105 s after the slot was set at the latest: 15 s short of the 120 s a job whose file is on the stick waits for a
+ * busy control before it goes back on hold (`RUNNER_BUSY_LIMIT_MS`). A test holds them together.
  */
 export const LOAD_HOLD_LIMIT_MS = 75_000;
 /**

@@ -59,10 +59,10 @@
 //     yet: the AMS still turns that spool to measure what is left, so the window goes on – on that slot – until the
 //     AMS is done or `levelTimeoutMs` has passed, and holds the queue runner that long.
 //   - A window holds its slot – and the queue runner – for `holdLimitMs` (75 s) at most before the set-up is sent:
-//     the AMS reading the slot, measuring a Bambu spool and the wait for a busy control share that time. A set-up
-//     that was sent ends within the control's own limits (25 s), so the whole hold stays below the time the runner
-//     waits for a busy control with a job that is ready to start (120 s), and such a job never goes back on hold
-//     because of a window.
+//     the AMS reading the slot, measuring a Bambu spool and the wait for a busy control share that time. The two
+//     fresh reads of the spools (2.5 s at most each) and a set-up that was sent, which ends within the control's
+//     own limits (25 s), come on top, so the whole hold stays below the time the runner waits for a busy control
+//     with a job that is ready to start (120 s), and such a job never goes back on hold because of a window.
 //   - A slot chosen by hand must be ready, being read, or hold a Bambu spool the AMS still measures. Any other one
 //     is refused at once – the slot the printer feeds from would never become ready, and the window would hold the
 //     queue runner until the read's time is up for nothing.

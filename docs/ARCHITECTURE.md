@@ -1995,11 +1995,12 @@ when they need it. Read the section of the area you change; keep it current in t
     `control_busy`. A spool pulled out again ends the hold (the window waits, and holds nothing); pushed in
     again, a new one begins; the scanned Bambu spool turning up in another slot than the one first filled keeps
     the time the window has. A set-up that was sent ends within the control's limits (10 s for the values, 5 s and
-    10 s for the K profile, 25 s together). So **a window holds the queue runner for 100 s at the very most –
-    20 s short of the 120 s a job whose file is on the stick waits for a busy control before it goes back on hold
-    with `start_refused` (`RUNNER_BUSY_LIMIT_MS`)**; a test holds the constants together. The limit is that short
-    on purpose: a window that fails early costs a second scan by the person who stands at the AMS anyway, while a
-    job sent back on hold stops the queue until somebody releases it.
+    10 s for the K profile, 25 s together), and before it the set-up and the slot assignment each read the spools
+    fresh from the app (2.5 s at most each, `SPOOL_FRESH_WAIT_MS`). So **a window holds the queue runner for 105 s
+    at the very most – 15 s short of the 120 s a job whose file is on the stick waits for a busy control before it
+    goes back on hold with `start_refused` (`RUNNER_BUSY_LIMIT_MS`)**; a test holds the constants together. The
+    limit is that short on purpose: a window that fails early costs a second scan by the person who stands at the
+    AMS anyway, while a job sent back on hold stops the queue until somebody releases it.
     **Not bounded by this:** a busy control before the window got its slot, or after it ended, adds to the
     runner's wait as it does between any two commands – and a filament change of the AMS (next point), during
     which the control refuses a start anyway.
@@ -2029,7 +2030,7 @@ when they need it. Read the section of the area you change; keep it current in t
     so a change that never ends, or a printer that falls silent in one, ends the window cleanly: `expired` while it
     still waits for an insertion, otherwise `failed` with `filament_change` (`printer_unreachable` or
     `awaiting_slots` when the slot source has no fresh report by then); nothing is written. The runner's hold of
-    100 s at the very most now counts the window's own time: during a change it may be held longer, but the
+    105 s at the very most now counts the window's own time: during a change it may be held longer, but the
     control refuses every start for the change anyway, so the runner waits (or its job goes back on hold) as it
     does without a window. No panel text for the waiting state yet (the window reads `reading` or `waiting`
     as before; its `expires_in_seconds` stands still).
@@ -2137,8 +2138,8 @@ when they need it. Read the section of the area you change; keep it current in t
     after the window has ended. What ends the two states without any further report: the hold limit (75 s from
     the slot on, for `reading` and the wait for a busy control in `writing`; within it 45 s for the AMS to measure
     a Bambu spool, after which the slot is set up as last read), the check for a fresh report right after the
-    wait, and the control's limits for a write that was sent (25 s) – 100 s at most, below the 120 s the runner
-    waits (see "Hold limit"). `machine.ts`, `decide` and the start's own checks are untouched.
+    wait, the two fresh reads of the spools (2.5 s each) and the control's limits for a write that was sent
+    (25 s) – 105 s at most, below the 120 s the runner waits (see "Hold limit"). `machine.ts`, `decide` and the start's own checks are untouched.
   - **API** (`allow('admin', 'panel')`, not the slicer): `GET /api/spool-load` – `{ enabled, window_seconds,
     window }`, the open window or the last one: `id`, `mode`, `status`, `uid`, `spool`, `opened_at`, `expires_at` and
     `expires_in_seconds` (while `waiting`), `slot`, `detection` (`automatic`, `manual`, `elsewhere`), `candidates`,
