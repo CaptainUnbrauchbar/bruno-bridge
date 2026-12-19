@@ -86,7 +86,7 @@ when they need it. Read the section of the area you change; keep it current in t
   spool, a warning is new or the job had no result when it was shown (`docs/QUEUE.md`,
   "A release applies to what the person saw"); last, a release with `acknowledge_runout: false` whose job is
   expected to empty a spool (`runout.ts`, `forecastRunout` through `releaseRunoutForecast` in `intake.ts`: its grams
-  and those of the active job and the queued jobs ahead of it on the same slot against what is left) is refused with
+  and those of the active job and the released jobs ahead of it on the same slot against what is left) is refused with
   409 (`RunoutUnacknowledgedError`, the forecast as `runout`), nothing released and no state changed (`docs/QUEUE.md`,
   "The run-out prompt"); `preflight-recheck.ts` (stopped on
   shutdown) watches the queue and printer state store and debounces (`RECHECK_DEBOUNCE_MS`, 500 ms) an automatic
@@ -1001,7 +1001,7 @@ when they need it. Read the section of the area you change; keep it current in t
      **Run-out forecast (to-do `release-runout-prompt`):** the same weights, and the same per-slot sums
      (`gramsByTarget`), carry the queue-wide case at a release: the job's grams plus those of the jobs before it on
      the slot (the active job whole against the copy, which books a print only at its end, its unprinted part against
-     the Bambu estimate; the queued jobs ahead, released or on hold) against what is left. It is no part of the
+     the Bambu estimate; the released jobs ahead, not those on hold) against what is left. It is no part of the
      pre-flight result or its value and never blocks: it only lets a client ask the person before the release
      (`docs/QUEUE.md`, "The run-out prompt"). `low_filament` is its per-job case and stays as it is.
   6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT

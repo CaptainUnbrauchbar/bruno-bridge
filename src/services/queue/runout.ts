@@ -9,9 +9,9 @@
 //               the copy is booked only when a print ends, so it still holds what the print is taking –; against a
 //               Bambu spool's own estimate only its unprinted part (grams × (1 − progress)), since the AMS's fill
 //               level falls while it prints; with the progress unknown, its whole grams;
-//             - every queued job ahead of it in the queue (a smaller `queue_position`), released or on hold – a job
-//               on hold ahead may be released before this one starts –, by the slots of its last release pre-flight;
-//               a job never checked (no result) maps nothing and counts nothing
+//             - every released job ahead of it in the queue (`QUEUED`, not on hold, a smaller `queue_position`):
+//               the jobs confirmed to take filament before it (owner, 2026-12-19); a job on hold ahead does not
+//               count. By the slots of its last release pre-flight; a job without a result counts nothing
 //   left    = what is known to be left on the slot's spool (`knownRemainingGrams`: the copy, else the Bambu estimate)
 // needed + ahead > left → a forecast for the slot. An unknown weight gives none. The forecast never blocks, never
 // changes a job's state and is no part of its `preflight_fingerprint`; the per-job case (nothing ahead) is the same
@@ -24,7 +24,7 @@ import { isActive } from './machine.ts';
 import type { JobRecord } from './store.ts';
 
 /** What the forecast reads of a job: its state, its place in the queue and its last release pre-flight. */
-export type RunoutJob = Pick<JobRecord, 'id' | 'status' | 'queuePosition' | 'preflightResult'>;
+export type RunoutJob = Pick<JobRecord, 'id' | 'status' | 'onHold' | 'queuePosition' | 'preflightResult'>;
 
 export type RunoutInput = {
   /** The job being released, with its fresh release pre-flight. */
@@ -41,7 +41,7 @@ export type RunoutInput = {
 
 const round = (grams: number): number => Math.round(grams * 100) / 100;
 
-/** The jobs that print before `job`: the active one and the queued ones ahead of it. */
+/** The jobs that print before `job`: the active one and the released ones ahead of it in the queue. */
 function jobsAhead(job: RunoutJob, open: readonly RunoutJob[]): RunoutJob[] {
   const position = job.queuePosition;
   return open.filter(
@@ -49,6 +49,7 @@ function jobsAhead(job: RunoutJob, open: readonly RunoutJob[]): RunoutJob[] {
       other.id !== job.id &&
       (isActive(other.status) ||
         (other.status === 'QUEUED' &&
+          !other.onHold &&
           position !== null &&
           other.queuePosition !== null &&
           other.queuePosition < position)),

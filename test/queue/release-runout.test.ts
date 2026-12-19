@@ -139,11 +139,19 @@ describe('the run-out prompt of a release', () => {
     ]);
   });
 
-  it('counts a job on hold ahead of it too', async () => {
+  it('does not count a job on hold ahead of it, only a released one', async () => {
     left = inA1(20);
-    await slicerUpload();
+    const first = await slicerUpload();
     const second = await slicerUpload();
-    const refused = await release(second, false);
+    // The first waits on hold: it is not confirmed to take filament before the second.
+    expect((await release(second, false)).status).toBe(200);
+    queue.hold(second.id);
+    // Released, it counts.
+    expect((await release(first, false)).status).toBe(200);
+    const shown = JobSchema.parse(
+      await (await app.request(`/api/jobs/${second.id}`, { headers: as('panel') })).json(),
+    );
+    const refused = await release(shown, false);
     expect(refused.status).toBe(409);
     expect(ReleaseConflictSchema.parse(await refused.json()).runout?.[0]).toMatchObject({ ahead_grams: 15 });
   });

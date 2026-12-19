@@ -18,10 +18,12 @@ function job(
   status: JobStatus,
   queuePosition: number | null,
   uses: [FilamentTarget, number][],
+  onHold = false,
 ): RunoutJob {
   return {
     id,
     status,
+    onHold,
     queuePosition,
     preflightResult: {
       phase: 'release',
@@ -75,13 +77,15 @@ const copy = (target: FilamentTarget, grams: number): SpoolRemainingInfo => ({
 });
 
 describe('forecastRunout', () => {
-  it('counts the jobs queued ahead on the same spool, released or on hold, and not those behind', () => {
-    const mine = job(3, 'QUEUED', 3, [[A1, 40]]);
+  it('counts the released jobs ahead on the same spool, not those on hold ahead nor those behind', () => {
+    const mine = job(4, 'QUEUED', 4, [[A1, 40]]);
     const open = [
       job(1, 'QUEUED', 1, [[A1, 30]]),
       job(2, 'QUEUED', 2, [[A1, 25]]),
+      // On hold: not confirmed to take filament before it.
+      job(3, 'QUEUED', 3, [[A1, 400]], true),
       mine,
-      job(4, 'QUEUED', 4, [[A1, 500]]),
+      job(5, 'QUEUED', 5, [[A1, 500]]),
     ];
     // 40 + 30 + 25 = 95 > 90 left.
     expect(
@@ -171,7 +175,13 @@ describe('forecastRunout', () => {
 
   it('skips jobs ahead without a result and filaments that are not mapped', () => {
     const mine = job(3, 'QUEUED', 3, [[A1, 40]]);
-    const unchecked: RunoutJob = { id: 1, status: 'QUEUED', queuePosition: 1, preflightResult: null };
+    const unchecked: RunoutJob = {
+      id: 1,
+      status: 'QUEUED',
+      onHold: false,
+      queuePosition: 1,
+      preflightResult: null,
+    };
     const ambiguous = job(2, 'QUEUED', 2, [[A1, 300]]);
     ambiguous.preflightResult!.filaments![0]!.status = 'ambiguous';
     expect(
@@ -186,7 +196,13 @@ describe('forecastRunout', () => {
   });
 
   it('gives nothing for a job that maps nothing', () => {
-    const mine: RunoutJob = { id: 1, status: 'QUEUED', queuePosition: 1, preflightResult: null };
+    const mine: RunoutJob = {
+      id: 1,
+      status: 'QUEUED',
+      onHold: false,
+      queuePosition: 1,
+      preflightResult: null,
+    };
     expect(
       forecastRunout({ job: mine, open: [mine], ams: [], spools: [copy(A1, 1)], progressPercent: null }),
     ).toEqual([]);

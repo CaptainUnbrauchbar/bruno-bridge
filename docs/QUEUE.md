@@ -129,8 +129,9 @@ seen, and per slot the job maps a filament to adds up:
 - **the grams ahead of it** on the same slot: the active job (uploading, starting, printing, paused) – its whole
   grams against the copy's weight, which a print's usage booking changes only when it ends, and only its unprinted
   part (grams × (1 − progress)) against a Bambu spool's own estimate, which falls while it prints; with the progress
-  unknown its whole grams – and every queued job ahead of it in the queue (a smaller `queue_position`), released
-  or on hold (a job on hold ahead may be released before this one starts), by the slots of its last release
+  unknown its whole grams – and every released job ahead of it in the queue (`QUEUED`, not on hold, a smaller
+  `queue_position`): the jobs confirmed to take filament before it (owner, 2026-12-19; a job on hold ahead does not
+  count), by the slots of its last release
   pre-flight; a job never checked, or a filament not mapped, counts nothing. Jobs behind it and other slots never
   count;
 
