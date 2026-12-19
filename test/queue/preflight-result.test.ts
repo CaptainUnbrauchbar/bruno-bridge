@@ -13,7 +13,7 @@ import { createQueueService, type QueueService } from '../../src/services/queue/
 import { JobListSchema, JobSchema, QueueOverviewSchema, type Job } from '../../src/shared/queue.ts';
 import type { ErrorResponse } from '../../src/shared/schemas.ts';
 import { OctoPrintUploadResponseSchema } from '../../src/shared/slicer.ts';
-import { as, capturingLogger, TEST_TOKENS, testApp } from '../helpers.ts';
+import { as, capturingLogger, releaseAsShown, TEST_TOKENS, testApp } from '../helpers.ts';
 import { buildMultipart, makeOrcaThreeMf, readyP2sSource } from '../upload-fixtures.ts';
 
 const BED_UNSET_DE = 'Am Drucker ist noch keine Druckplatte eingestellt. Wähle die eingelegte Platte.';
@@ -251,7 +251,7 @@ describe('POST /api/jobs/{id}/preflight', () => {
   it('turns a passed job blocked when the plate type changes, and puts a released one back on hold', async () => {
     queue.setPlateType('textured_plate');
     const uploaded = await slicerUpload();
-    expect((await post(`/api/jobs/${uploaded.id}/release`)).status).toBe(200);
+    expect((await releaseAsShown(app, uploaded.id)).status).toBe(200);
     await setPlateType('cool_plate');
 
     const job = JobSchema.parse(await (await post(`/api/jobs/${uploaded.id}/preflight`)).json());
@@ -263,7 +263,7 @@ describe('POST /api/jobs/{id}/preflight', () => {
   it('puts a released job back on hold when its filament mapping changes', async () => {
     queue.setPlateType('textured_plate');
     const uploaded = await slicerUpload();
-    const released = JobSchema.parse(await (await post(`/api/jobs/${uploaded.id}/release`)).json());
+    const released = JobSchema.parse(await (await releaseAsShown(app, uploaded.id)).json());
     expect(released).toMatchObject({ on_hold: false, preflight: 'passed' });
 
     spoolSlot = 2;
@@ -276,7 +276,7 @@ describe('POST /api/jobs/{id}/preflight', () => {
     expect(queue.job(uploaded.id).printMapping).toEqual(SLOT_2);
 
     // Released again, the new mapping is the released one and the reason is gone.
-    const again = JobSchema.parse(await (await post(`/api/jobs/${uploaded.id}/release`)).json());
+    const again = JobSchema.parse(await (await releaseAsShown(app, uploaded.id)).json());
     expect(again).toMatchObject({ on_hold: false, preflight: 'passed', hold_reason: null });
   });
 
@@ -303,7 +303,7 @@ describe('POST /api/jobs/{id}/preflight', () => {
 
     queue.setPlateType('textured_plate');
     const uploaded = await slicerUpload();
-    expect((await post(`/api/jobs/${uploaded.id}/release`)).status).toBe(200);
+    expect((await releaseAsShown(app, uploaded.id)).status).toBe(200);
     queue.printerObserved({ at: 1000, connected: true, gcodeState: 'IDLE', printRef: null });
     queue.confirmPlate();
     expect(queue.beginStart()).toMatchObject({ started: { id: uploaded.id, status: 'UPLOADING' } });
@@ -314,12 +314,12 @@ describe('POST /api/jobs/{id}/preflight', () => {
     expect(await active.json()).toEqual({
       error: { code: 'conflict', message: 'This job is no longer waiting in the queue.' },
     });
-    expect((await post(`/api/jobs/${uploaded.id}/release`)).status).toBe(409);
+    expect((await releaseAsShown(app, uploaded.id)).status).toBe(409);
     expect(queue.job(uploaded.id)).toEqual(before);
 
     queue.cancel(uploaded.id);
     expect((await post(`/api/jobs/${uploaded.id}/preflight`)).status).toBe(409);
-    expect((await post(`/api/jobs/${uploaded.id}/release`)).status).toBe(409);
+    expect((await releaseAsShown(app, uploaded.id)).status).toBe(409);
   });
 });
 
@@ -328,7 +328,7 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
     const uploaded = await slicerUpload();
     clock = '2026-12-17T10:20:00Z';
 
-    const res = await post(`/api/jobs/${uploaded.id}/release`, 'admin', 'de');
+    const res = await releaseAsShown(app, uploaded.id, 'admin', { 'Accept-Language': 'de' });
 
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
@@ -347,7 +347,7 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
     const uploaded = await slicerUpload();
     await setPlateType('textured_plate');
 
-    const res = await post(`/api/jobs/${uploaded.id}/release`);
+    const res = await releaseAsShown(app, uploaded.id);
 
     expect(res.status).toBe(200);
     const job = JobSchema.parse(await res.json());
@@ -362,7 +362,7 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
     expect(uploaded.preflight).toBe('passed');
     await setPlateType('cool_plate');
 
-    const res = await post(`/api/jobs/${uploaded.id}/release`);
+    const res = await releaseAsShown(app, uploaded.id);
 
     expect(res.status).toBe(409);
     expect(((await res.json()) as ErrorResponse).error.details).toEqual([
@@ -377,9 +377,10 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
   it('refuses a pass whose mapping changed, keeps it on hold with the new mapping, and releases it next time', async () => {
     queue.setPlateType('textured_plate');
     const uploaded = await slicerUpload();
+    // The job still shows slot 0 (no re-check ran): the release's own check maps to slot 2, not what was shown.
     spoolSlot = 2;
 
-    const refused = await post(`/api/jobs/${uploaded.id}/release`, 'admin', 'de');
+    const refused = await releaseAsShown(app, uploaded.id, 'admin', { 'Accept-Language': 'de' });
 
     expect(refused.status).toBe(409);
     const body = (await refused.json()) as ErrorResponse & { job: Job };
@@ -394,18 +395,18 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
     expect(held).toMatchObject({ on_hold: true, preflight: 'passed' });
     expect(held.preflight_result?.print_mapping).toEqual(SLOT_2);
 
-    const released = await post(`/api/jobs/${uploaded.id}/release`);
+    const released = await releaseAsShown(app, uploaded.id);
     expect(released.status).toBe(200);
     expect(JobSchema.parse(await released.json())).toMatchObject({ on_hold: false, preflight: 'passed' });
     expect(queue.job(uploaded.id).printMapping).toEqual(SLOT_2);
   });
 
   it('answers 404 for an unknown job, takes the panel by the same rules and keeps the slicer out', async () => {
-    expect((await post('/api/jobs/99/release')).status).toBe(404);
+    expect((await releaseAsShown(app, 99)).status).toBe(404);
 
     const uploaded = await slicerUpload();
     // The touch panel runs the queue at the printer: its release meets the queue's rules, not a refusal of its kind.
-    expect((await post(`/api/jobs/${uploaded.id}/release`, 'panel')).status).toBe(409);
-    expect((await post(`/api/jobs/${uploaded.id}/release`, 'slicer')).status).toBe(403);
+    expect((await releaseAsShown(app, uploaded.id, 'panel')).status).toBe(409);
+    expect((await releaseAsShown(app, uploaded.id, 'slicer')).status).toBe(403);
   });
 });

@@ -163,10 +163,13 @@ describe('the run-out prompt of a release', () => {
     expect((await release(first)).status).toBe(200);
     expect((await release(second)).status).toBe(200);
     expect(runoutLines()).toEqual([expect.objectContaining({ job: second.id, acknowledged: null })]);
-    // Without any body as well.
+    // Without any body it is refused for the missing value (to-do `release-seen-required`), never for the prompt.
     const third = await slicerUpload();
     const res = await app.request(`/api/jobs/${third.id}/release`, { method: 'POST', headers: as('admin') });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(400);
+    const body = ReleaseConflictSchema.parse(await res.json());
+    expect(body.runout).toBeUndefined();
+    expect(body.error.details?.map((d) => d.path)).toEqual(['preflight_fingerprint']);
   });
 
   it("asks nothing when the spool's weight is unknown or enough is left", async () => {

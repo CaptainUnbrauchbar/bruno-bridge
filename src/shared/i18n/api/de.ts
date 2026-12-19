@@ -529,5 +529,7 @@ export const de = {
     gcodeLine: 'Muss eine Zeile aus druckbaren ASCII-Zeichen sein, ohne Zeilenumbruch.',
     gcodeConfirm: 'Muss true sein: Frag die Person, bevor eine G-Code-Zeile gesendet wird.',
     fanSteps: 'Muss ein Vielfaches von 10 sein: Der Drucker stellt seine Lüfter in Schritten von 10 %.',
+    preflightFingerprintRequired:
+      'Fehlt: der preflight_fingerprint des Auftrags, wie er angezeigt wurde. Eine App oder ein Panel, die ihn nicht mitsenden, ist veraltet: Lade sie neu.',
   },
 } satisfies ApiMessages;

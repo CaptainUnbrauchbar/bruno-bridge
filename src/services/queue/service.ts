@@ -145,15 +145,16 @@ export type QueueService = {
   /**
    * Releases a queued job whose pre-flight passed. With `check` the pre-flight runs again first and its result is
    * kept whatever comes of the release: a job that is now blocked, or whose filament mapping changed, is refused
-   * (409) and keeps the new result. With `seen` (the job's `preflight_fingerprint` as a person was shown it) the
-   * fresh result must still stand for it (`compareSeen`), else the release is refused (409, `ReleaseChangedError`);
-   * without it only a mapping that changed with this very check is refused. `seen` comes only with `check`: what a
+   * (409) and keeps the new result. `seen` (the job's `preflight_fingerprint` as a person was shown it) comes with
+   * `check` and only with it (to-do `release-seen-required`): the fresh result must still stand for it
+   * (`compareSeen`), else the release is refused (409, `ReleaseChangedError`). No release with `check` goes by
+   * the kept mapping alone, and no unseen one goes through. What a
    * person saw is compared with a fresh result, never with none (the second form; an error at run time as well).
    * `options.runout` then asks for the run-out prompt (`RunoutUnacknowledgedError`), last of all.
    */
   release: {
-    (id: number, check?: PreflightCheck): JobRecord;
-    (id: number, check: PreflightCheck, seen: string | undefined, options?: ReleaseOptions): JobRecord;
+    (id: number): JobRecord;
+    (id: number, check: PreflightCheck, seen: string, options?: ReleaseOptions): JobRecord;
   };
   /**
    * Runs the release pre-flight of a queued job again and keeps its result: status, mapping (by the rules of
@@ -614,6 +615,9 @@ export function createQueueService({
       if (seen !== undefined && check === undefined) {
         throw new Error('A release with what the person saw needs a fresh pre-flight to compare it with');
       }
+      if (check !== undefined && seen === undefined) {
+        throw new Error('A release with a fresh pre-flight needs what the person saw to compare it with');
+      }
       // The fresh result is kept also when the release is refused: the refusal is thrown after the commit. Check,
       // comparison and release are one synchronous transaction: no re-check can come between them.
       const outcome = db.transaction(
@@ -626,18 +630,13 @@ export function createQueueService({
           if (!check) return { released: store(job, allowed(releaseRule(core(job)))), runout: [] };
           const checked = recheck(job, check);
           if (checked.preflight !== 'passed') return { blocked: checked };
-          // The person releases what they saw. Named (`seen`), the fresh result must still stand for it – and a job
-          // without a result had nothing to see –; unnamed, a mapping that changed with this check is shown first.
+          // The person releases what they saw (`seen`, always given with `check`): the fresh result must still stand
+          // for it – and a job without a result had nothing to see. A mapping that changed with this very check is
+          // another mapping than the one seen, so no comparison with the kept mapping is needed beside it.
           let changed: ReleaseChangedReason | 'current' = 'current';
           if (seen !== undefined) {
             changed =
               job.preflightResult === null ? 'not_checked' : compareSeen(seen, jobFingerprintSource(checked));
-          } else if (
-            job.printMapping !== null &&
-            checked.printMapping !== null &&
-            !samePrintMapping(job.printMapping, checked.printMapping)
-          ) {
-            changed = 'mapping_changed';
           }
           if (changed !== 'current') return { changed, job: checked };
           // The run-out prompt comes last, once everything else stands: what the person confirms is what is released.

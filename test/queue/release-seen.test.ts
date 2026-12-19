@@ -1,6 +1,7 @@
 // A release applies only to what the person saw (to-do `release-seen-mapping`): every job carries
 // `preflight_fingerprint`, and `POST /api/jobs/{id}/release` with it is refused (409, the job in the answer) when
 // the fresh pre-flight maps the filaments differently, finds another spool in a mapped slot or has a new warning.
+// The value is required (to-do `release-seen-required`): a release without it is refused with 400.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -117,7 +118,7 @@ async function getJob(id: number, language = 'en'): Promise<Job> {
   return JobSchema.parse(await res.json());
 }
 
-/** A release as a client sends it: with the value it was shown, or (`undefined`) without a body as before. */
+/** A release as a client sends it: with the value it was shown, or (`undefined`) without a body (refused, 400). */
 const release = (id: number, seen?: string, language = 'en') =>
   app.request(`/api/jobs/${id}/release`, {
     method: 'POST',
@@ -402,16 +403,44 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
     expect(job.preflight_fingerprint).toBe(uploaded.preflight_fingerprint);
   });
 
-  it('behaves as before without the value: a mapping rewritten by the re-check is released unseen', async () => {
-    // The gap this to-do closes once the panel and the app send the value.
+  it('refuses a release without the value with 400, before any check: never released unseen', async () => {
+    // The gap release-seen-mapping left open until the panel and the app sent the value (release-seen-required).
     const uploaded = await slicerUpload();
     spool.slot = 2;
     recheck();
+    const before = queue.job(uploaded.id);
+    clock = '2026-12-18T10:30:00Z';
 
-    const res = await release(uploaded.id);
+    for (const [language, text] of [
+      [
+        'en',
+        "Invalid input: preflight_fingerprint: Required: the job's preflight_fingerprint as it was shown. An app or panel that does not send it is out of date: reload it.",
+      ],
+      [
+        'de',
+        'Ungültige Eingabe: preflight_fingerprint: Fehlt: der preflight_fingerprint des Auftrags, wie er angezeigt wurde. Eine App oder ein Panel, die ihn nicht mitsenden, ist veraltet: Lade sie neu.',
+      ],
+    ] as const) {
+      const res = await release(uploaded.id, undefined, language);
+      expect(res.status, language).toBe(400);
+      const body = (await res.json()) as ErrorResponse;
+      expect(body.error).toMatchObject({ code: 'validation_error', message: text });
+      expect(body.error.details?.map((d) => d.path)).toEqual(['preflight_fingerprint']);
+    }
+    // No pre-flight ran for it (the result keeps its time) and the job is unchanged, on hold.
+    expect(queue.job(uploaded.id)).toEqual(before);
 
-    expect(res.status).toBe(200);
-    expect(queue.job(uploaded.id)).toMatchObject({ onHold: false, printMapping: SLOT_2 });
+    // A body without the value (another field only) is refused the same way.
+    const onlyPower = await app.request(`/api/jobs/${uploaded.id}/release`, {
+      method: 'POST',
+      headers: as('admin', { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ power_off_after: true }),
+    });
+    expect(onlyPower.status).toBe(400);
+    expect(((await onlyPower.json()) as ErrorResponse).error.details?.map((d) => d.path)).toEqual([
+      'preflight_fingerprint',
+    ]);
+    expect(queue.job(uploaded.id)).toEqual(before);
   });
 
   it.each(['release, re-check, release', 're-check, release, release'])(
@@ -477,7 +506,7 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
     ['a JSON Content-Type and a blank body', { 'Content-Type': 'application/json; charset=utf-8' }, ' \n '],
     ['another Content-Type and an empty body', { 'Content-Type': 'text/plain' }, ''],
     ['a form Content-Type and no body', { 'Content-Type': 'application/x-www-form-urlencoded' }, undefined],
-  ])('takes %s as no body, as before', async (_label, headers, body) => {
+  ])('takes %s as no body, refused for the missing value', async (_label, headers, body) => {
     const uploaded = await slicerUpload();
 
     const res = await app.request(`/api/jobs/${uploaded.id}/release`, {
@@ -486,8 +515,11 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
       ...(body === undefined ? {} : { body }),
     });
 
-    expect(res.status).toBe(200);
-    expect(queue.job(uploaded.id).onHold).toBe(false);
+    expect(res.status).toBe(400);
+    const error = ((await res.json()) as ErrorResponse).error;
+    expect(error.code).toBe('validation_error');
+    expect(error.details?.map((d) => d.path)).toEqual(['preflight_fingerprint']);
+    expect(queue.job(uploaded.id).onHold).toBe(true);
   });
 
   it('refuses a token that may not release before it reads a body, also one over the limit', async () => {
@@ -517,7 +549,7 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
     };
     expect(doc.components.schemas.ReleaseJobRequest?.additionalProperties).toBe(false);
     expect(doc.paths['/api/jobs/{id}/release']?.post.requestBody).toEqual({
-      required: false,
+      required: true,
       content: { 'application/json': { schema: { $ref: '#/components/schemas/ReleaseJobRequest' } } },
     });
   });
@@ -536,13 +568,89 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
     expect(queue.job(uploaded.id).onHold).toBe(true);
   });
 
-  it('never compares what a person saw with no fresh result', async () => {
+  it('never compares what a person saw with no fresh result, nor runs a fresh one without it', async () => {
     const uploaded = await slicerUpload();
     const release3 = queue.release as (id: number, check: undefined, seen: string) => unknown;
     expect(() => release3(uploaded.id, undefined, uploaded.preflight_fingerprint)).toThrow(
       /needs a fresh pre-flight/,
     );
-    expect(queue.job(uploaded.id).onHold).toBe(true);
+    const release2 = queue.release as (
+      id: number,
+      check: ReturnType<typeof releasePreflightCheck>,
+    ) => unknown;
+    const before = queue.job(uploaded.id);
+    expect(() => release2(uploaded.id, releasePreflightCheck(printer))).toThrow(/needs what the person saw/);
+    expect(queue.job(uploaded.id)).toEqual(before);
+  });
+});
+
+// The release compared the kept mapping with the fresh one before the value was required; that comparison is gone
+// (to-do `release-seen-required`). Every release it refused is still refused, by the value.
+describe('what the comparison of the kept mapping refused, the value refuses', () => {
+  it("refuses a mapping that changed with the release's own check, for a client showing the kept result", async () => {
+    const uploaded = await slicerUpload();
+    const kept = queue.job(uploaded.id).printMapping;
+    expect(kept).toEqual(SLOT_0);
+    // The value as shown stands for the kept mapping; the release's own check maps the filament to slot 2.
+    spool.slot = 2;
+
+    const refused = await release(uploaded.id, (await getJob(uploaded.id)).preflight_fingerprint);
+
+    expect(refused.status).toBe(409);
+    expect(ReleaseConflictSchema.parse(await refused.json()).error.message).toBe(
+      'The filaments would now come from other slots than the last pre-flight check showed. Check the job and release it again.',
+    );
+    expect(queue.job(uploaded.id)).toMatchObject({ onHold: true, printMapping: SLOT_2 });
+  });
+
+  it('refuses a job with a kept mapping but no stored result (not checked when shown)', async () => {
+    // A mapping kept without a result (`setPreflight`, as before the bridge kept results); the check moves it.
+    const { filename, filePath, plate, ...model } = queue.job((await slicerUpload()).id);
+    const metadata = Object.fromEntries(
+      Object.keys(EMPTY_JOB_METADATA).map((key) => [key, model[key as keyof typeof model]]),
+    ) as Partial<JobMetadata>;
+    const legacy = queue.add({ filename, filePath, plate, metadata });
+    queue.setPreflight(legacy.id, 'passed', SLOT_2);
+    expect(queue.job(legacy.id)).toMatchObject({ printMapping: SLOT_2, preflightResult: null });
+
+    const refused = await release(legacy.id, (await getJob(legacy.id)).preflight_fingerprint);
+
+    expect(refused.status).toBe(409);
+    expect(ReleaseConflictSchema.parse(await refused.json()).error.message).toBe(
+      'This job has not been checked yet. Look at its pre-flight check first, then release it.',
+    );
+    expect(queue.job(legacy.id)).toMatchObject({ onHold: true, printMapping: SLOT_0 });
+  });
+
+  it('answers every pair of different mappings as mapping_changed, as samePrintMapping told them apart', () => {
+    const mappings: PrintAmsMapping[] = [
+      SLOT_0,
+      SLOT_2,
+      { use_ams: false, ams_mapping: [-1], ams_mapping2: [{ ams_id: 255, slot_id: 0 }] },
+      { use_ams: true, ams_mapping: [0], ams_mapping2: [{ ams_id: 128, slot_id: 0 }] },
+    ];
+    for (const kept of mappings) {
+      for (const fresh of mappings) {
+        if (samePrintMapping(kept, fresh)) continue;
+        const shown = preflightFingerprint({ print_mapping: kept, warnings: [] });
+        expect(compareSeen(shown, { print_mapping: fresh, warnings: [] })).toBe('mapping_changed');
+      }
+    }
+  });
+
+  it('releases a job whose mapping moved and came back, as the person saw it (the old rule refused it)', async () => {
+    const uploaded = await slicerUpload();
+    const seen = uploaded.preflight_fingerprint;
+    // A re-check keeps slot 2, the spool goes back before the release: what is released is what was shown.
+    spool.slot = 2;
+    recheck();
+    expect(queue.job(uploaded.id).printMapping).toEqual(SLOT_2);
+    spool.slot = 0;
+
+    const res = await release(uploaded.id, seen);
+
+    expect(res.status).toBe(200);
+    expect(queue.job(uploaded.id)).toMatchObject({ onHold: false, printMapping: SLOT_0 });
   });
 });
 

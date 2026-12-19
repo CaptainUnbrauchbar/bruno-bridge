@@ -80,8 +80,8 @@ when they need it. Read the section of the area you change; keep it current in t
   in `0002_queue_metadata.sql`, the release mapping in `0003_job_print_mapping.sql` and the whole release
   pre-flight result in `0004_job_preflight_result.sql`, read tolerantly like the stored lists) – one transaction per
   change. `checkPreflight`, `recheckQueued` and a release run the release pre-flight inside that transaction, over
-  the live snapshot (`docs/QUEUE.md`, "When the release pre-flight runs"); a release given the job's
-  `preflight_fingerprint` compares it with that fresh result in the same transaction and is refused with 409
+  the live snapshot (`docs/QUEUE.md`, "When the release pre-flight runs"); a release names the job's
+  `preflight_fingerprint` (required, 400 without it), compares it with that fresh result in the same transaction and is refused with 409
   (`ReleaseChangedError`, the job in the answer as `job`) when the mapping differs, a mapped slot holds another
   spool, a warning is new or the job had no result when it was shown (`docs/QUEUE.md`,
   "A release applies to what the person saw"); last, a release with `acknowledge_runout: false` whose job is

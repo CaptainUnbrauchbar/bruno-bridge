@@ -322,8 +322,8 @@ export function jobRoutes({
       throw payloadTooLarge((m) => m.errors.bodyTooLarge);
     },
   });
-  // The body is documented as a component but read by the handler, not by the framework: its media-type gate and JSON
-  // validator would refuse an empty body with a Content-Type (415, 400), where a release without a body is as before.
+  // The body is documented as a component but read by the handler, not by the framework: its media-type gate would
+  // answer an empty body with 415, where every release without `preflight_fingerprint` gets the same 400.
   app.openAPIRegistry.registerComponent(
     'schemas',
     'ReleaseJobRequest',
@@ -343,10 +343,10 @@ export function jobRoutes({
         'on the bed, keeps its result (`preflight`, `preflight_result`) and releases the job only if it ' +
         'passed; the queue then starts it once the plate is clear. A blocked result is refused with 409 ' +
         '`conflict`, its blockers in `details` (`path`: `preflight.<code>`). With `preflight_fingerprint` in the ' +
-        'body (the job’s value as the person was shown it), a passed result is refused with 409 too when it maps ' +
-        'the filaments differently, finds another spool in a mapped slot, has a warning that was not shown, or ' +
-        'when the job had no result to show; without it, when its filament mapping ' +
-        'differs from the one kept before. Such a job stays on hold and the answer carries it as `job`, with ' +
+        'body (the job’s value as the person was shown it, required: 400 `validation_error` without it), a ' +
+        'passed result is refused with 409 too when it maps the filaments differently, finds another spool in a ' +
+        'mapped slot, has a warning that was not shown, or when the job had no result to show. ' +
+        'Such a job stays on hold and the answer carries it as `job`, with ' +
         'the new result and value, so that a person sees it first. Either way the job keeps the new result. ' +
         'Check and release are one step: no re-check comes between them. 409 also for a job that is not ' +
         '`QUEUED`. The run-out prompt comes last: with `acknowledge_runout: false` a job expected to empty a ' +
@@ -356,13 +356,18 @@ export function jobRoutes({
       request: {
         params: JobIdParams,
         body: {
-          required: false,
+          required: true,
           content: { 'application/json': { schema: { $ref: '#/components/schemas/ReleaseJobRequest' } } },
         },
       },
       responses: {
         200: jsonContent(JobSchema, 'Released job'),
-        400: errorResponses[400],
+        400: {
+          description:
+            'No `preflight_fingerprint` (a client that does not send what it showed), or an invalid body ' +
+            '(`validation_error`)',
+          content: errorContent,
+        },
         404: errorResponses[404],
         409: {
           description:
@@ -381,12 +386,15 @@ export function jobRoutes({
     }),
     async (c) => {
       const { id } = c.req.valid('param');
-      // No body, as before, or `{ preflight_fingerprint }`. An empty or blank body is no body, whatever its
-      // Content-Type says (a script's `curl -X POST -H 'Content-Type: application/json'`).
-      let seen: string | undefined;
+      // `{ preflight_fingerprint }` is required (to-do `release-seen-required`): no body, or an empty or blank one
+      // whatever its Content-Type says, is refused as `{}` is – 400, the missing field in `details`. (`seen` is
+      // always read from the body below; an empty value would only ever be refused as not current.)
+      let seen = '';
       let powerOffAfter: boolean | undefined;
       let acknowledged: boolean | undefined;
       const raw = (await c.req.text()).trim();
+      const none = raw === '' ? ReleaseJobRequestSchema.safeParse({}) : null;
+      if (none?.success === false) throw zodToAppError(none.error);
       if (raw !== '') {
         const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
         if (!contentType.includes('application/json')) {
