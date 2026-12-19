@@ -159,6 +159,7 @@ export function createApp(
       defaultLanguage: config.defaultLanguage,
       hms,
       cancel: runner ? (id) => runner.cancel(id) : undefined,
+      freshSpools: () => spools.fresh(),
     }),
   );
   app.route(

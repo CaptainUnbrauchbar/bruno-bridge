@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createFakeApp } from '../../src/adapters/app/fake.ts';
+import { createFakeApp, FAKE_APP_SPOOLS } from '../../src/adapters/app/fake.ts';
 import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { AppError, gatewayTimeout } from '../../src/lib/errors.ts';
@@ -121,6 +121,8 @@ async function setup(
     syncIntervalMinutes: 10,
     log: silentLogger,
     now: () => new Date('2026-12-18T12:00:00Z'),
+    // Every fresh read asks the fake app: a test edits it right after the refresh below.
+    freshMaxAgeMs: 0,
   });
   if (!options.appOff) await spools.refresh();
   const feed = fakeSource(options.slots === null ? null : { slots: options.slots ?? SLOTS, fresh: true });
@@ -940,19 +942,62 @@ describe('the copy behind the slots (to-do spool-copy-stale-weight)', () => {
     expect(copyLists).toEqual([]);
 
     await service.assign(at(0, 0), PETG);
-    await vi.waitFor(() => expect(copyLists.length).toBeGreaterThan(0));
-    copyLists.length = 0;
+    await vi.waitFor(() => expect(spools.state().refreshing).toBe(false));
+    // The fresh read after the assignment found the copy as it was: nothing to send again.
+    expect(copyLists).toEqual([]);
     // The periodic refresh brings a new weight: the list goes out with it.
     fake.controls.edit(PETG, { quantity: 500 });
     await spools.refresh({ after: true });
     expect(copyLists.map((list) => list.slots.find((s) => s.tray_id === 0)?.spool?.quantity_g)).toEqual([
       500,
     ]);
+    // A refresh that changes nothing sends nothing.
+    await spools.refresh();
+    expect(copyLists).toHaveLength(1);
 
     service.stop();
     copyLists.length = 0;
     await spools.refresh();
     expect(copyLists).toEqual([]);
+  });
+
+  it('answers the list from the copy at once and sends it again once a fresh read brings new data', async () => {
+    const { service, fake, spools, copyLists } = await setup();
+    service.start();
+    await service.assign(at(0, 0), PETG);
+    await vi.waitFor(() => expect(spools.state().refreshing).toBe(false));
+    expect(service.list()).toMatchObject({ spools_stale: false, spools_synced_at: '2026-12-18T12:00:00Z' });
+    // Weighed in the app: the panel opens the AMS view.
+    fake.controls.edit(PETG, { quantity: 427 });
+    service.freshen();
+    expect(quantityIn(service, 0)).toBe(930);
+    await vi.waitFor(() => expect(quantityIn(service, 0)).toBe(427));
+    expect(copyLists.at(-1)?.slots.find((s) => s.tray_id === 0)?.spool?.quantity_g).toBe(427);
+    service.stop();
+  });
+
+  it('writes a slot from the app’s current data of the spool, read just before', async () => {
+    const { service, fake, calls } = await setup();
+    // Changed in the app after the last refresh.
+    fake.controls.edit(PETG, { attributes: { ...FAKE_APP_SPOOLS[1]?.attributes, farbe_hex: '#00FF00' } });
+    await service.assign(at(0, 0), PETG);
+    expect(calls.at(-1)).toMatchObject({ setting: { tray_color: '00FF00FF' } });
+  });
+
+  it('says the spools are the last known state while the app cannot be reached', async () => {
+    const { service, fake, spools, copyLists } = await setup();
+    service.start();
+    await service.assign(at(0, 0), PETG);
+    await vi.waitFor(() => expect(spools.state().refreshing).toBe(false));
+    copyLists.length = 0;
+    fake.controls.setFailure('network');
+    service.freshen();
+    await vi.waitFor(() => expect(service.list().spools_stale).toBe(true));
+    expect(service.list().spools_synced_at).toBe('2026-12-18T12:00:00Z');
+    // The list went out again, saying so; the spool stays as the copy has it.
+    expect(copyLists.at(-1)).toMatchObject({ spools_stale: true });
+    expect(quantityIn(service, 0)).toBe(930);
+    service.stop();
   });
 
   it('keeps an assignment when the refresh after it fails, and keeps the copy', async () => {

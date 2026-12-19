@@ -102,12 +102,24 @@ export const SpoolSchema = z
   .meta({ id: 'Spool' });
 export type Spool = z.infer<typeof SpoolSchema>;
 
+/**
+ * Whether the spool data shown is the app's: the bridge reads it fresh from the app by the tag ID, and falls back to
+ * its copy only while the app cannot be reached.
+ */
+export const spoolsStaleField = () =>
+  z.boolean().meta({
+    description:
+      '`true`: the spool data comes from the bridge’s copy because the app cannot be reached (its last refresh ' +
+      'failed, none succeeded yet, or the access is off) – show it as the last known state, as of `synced_at`',
+  });
+
 export const SpoolListSchema = z
   .object({
     spools: z.array(SpoolSchema),
     synced_at: timestamp()
       .nullable()
       .meta({ description: 'Last successful refresh of the copy; `null`: never' }),
+    stale: spoolsStaleField(),
   })
   .meta({ id: 'SpoolList' });
 export type SpoolList = z.infer<typeof SpoolListSchema>;

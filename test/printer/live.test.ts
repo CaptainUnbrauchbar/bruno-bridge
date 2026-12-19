@@ -344,7 +344,7 @@ describe('the slots in the live feed', () => {
     const listeners = new Set<(event: SlotEvent, list: SlotList) => void>();
     const list = (): SlotList => {
       lists += 1;
-      return { slots: [], ...freshness };
+      return { slots: [], ...freshness, spools_stale: false, spools_synced_at: null };
     };
     const source: LiveSlotSource = {
       list,
@@ -369,7 +369,9 @@ describe('the slots in the live feed', () => {
           source: 'manual',
           reason: null,
         };
-        for (const listener of listeners) listener(event, { slots: [], ...freshness });
+        for (const listener of listeners) {
+          listener(event, { slots: [], ...freshness, spools_stale: false, spools_synced_at: null });
+        }
       },
     };
   }
