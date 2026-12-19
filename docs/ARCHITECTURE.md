@@ -743,6 +743,17 @@ when they need it. Read the section of the area you change; keep it current in t
   finger. A touch on the standby image counts as awake at once, so a helper that stopped in `standby` or `off`
   never keeps the plate gate from confirming. The tap guard forgets, at each press, the lifted pointers whose click
   can no longer come.
+  **A tag held to the NFC reader is activity like a touch** (owner finding of 2026-12-19: a tap did not reset the dim
+  timer): `tag_placed` with `already_on_reader` `false` and `back_on_reader` `false`, or the reader empty for 1.5 s
+  before it (`personTap` in the panel, the same rule in the helper's detector; the reader hangs at an angle, so a tag
+  is tapped, taken away and tapped again). The helper wakes the display at every such tap and restarts its timers
+  (`PERSON_EVENT_KINDS`: no 10-minute window, the standby limit stays), so a sleeping display shows the link sheet or
+  the load banner without a touch first; without the helper the page drops its own shield (not after the helper's
+  stream broke while the display may be dark). **No dimming while the link sheet is open or the load banner shows an
+  open window** (`displayHeld`, at most 5 minutes after the last touch or tag): the page posts `POST /kiosk/hold`
+  `{ "seconds": 30 }` to the kiosk proxy every 10 s, the proxy passes it on to the helper over `GET /kiosk/holds`
+  (SSE, nothing kept), and the helper keeps the display active that long and wakes it if it was not (`hold`);
+  without the helper the page restarts its own timer. An ended window's banner holds nothing.
   **Reload after a deploy** (to-do `panel-reload-after-deploy`): the bridge names the build of the panel it serves –
   the first 16 hex digits of a SHA-256 over `index.html` and every file of the route's allowlist, read once per process
   (`panelBuild` in `src/routes/panel.ts`), so it changes exactly when a release changes what the page loads, not at a

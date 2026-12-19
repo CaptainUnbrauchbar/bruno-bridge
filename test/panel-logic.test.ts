@@ -61,6 +61,12 @@ import {
   streamLossView,
   SELF_WAKE_ABSORB_MS,
   wokeByItself,
+  DISPLAY_HOLD_MAX_MS,
+  DISPLAY_HOLD_RENEW_MS,
+  DISPLAY_HOLD_SECONDS,
+  displayHeld,
+  NFC_RETAP_EMPTY_MS,
+  personTap,
   plateTypeName,
   preflightKey,
   preflightWarnings,
@@ -732,6 +738,56 @@ describe('confirming the plate on a hold', () => {
     expect(wokeByItself(undefined)).toBe(false);
     expect(SELF_WAKE_ABSORB_MS).toBe(1_500);
     expect(SELF_WAKE_ABSORB_MS).toBeGreaterThan(TAP_ABSORB_MS);
+  });
+
+  it("counts a tag a person held to the reader as activity, by the kiosk helper's rule", () => {
+    const placed = { kind: 'tag_placed', already_on_reader: false, back_on_reader: false, empty_ms: null };
+    expect(personTap(placed)).toBe(true);
+    // Tapped again after it was taken away: the reader was empty for 1.5 s or more.
+    expect(NFC_RETAP_EMPTY_MS).toBe(1_500);
+    expect(personTap({ ...placed, back_on_reader: true, empty_ms: 1_500 })).toBe(true);
+    expect(personTap({ ...placed, back_on_reader: true, empty_ms: 1_499 })).toBe(false);
+    expect(personTap({ ...placed, back_on_reader: true, empty_ms: null })).toBe(false);
+    // On the reader when it came up, a bridge that does not set the flags, and every other event: no activity.
+    expect(personTap({ ...placed, already_on_reader: true })).toBe(false);
+    expect(personTap({ ...placed, already_on_reader: true, back_on_reader: true, empty_ms: 5_000 })).toBe(
+      false,
+    );
+    expect(personTap({ kind: 'tag_placed' })).toBe(false);
+    for (const event of [
+      null,
+      undefined,
+      'tag_placed',
+      {},
+      { kind: 'tag_removed' },
+      { kind: 'write_finished' },
+    ]) {
+      expect(personTap(event)).toBe(false);
+    }
+  });
+
+  it('holds the display while the link sheet is open or a load window is, for at most 5 minutes after the last touch or tag', () => {
+    const now = 1_000_000;
+    const recent = { lastPersonMs: now - 10_000, nowMs: now };
+    expect(displayHeld({ sheetOpen: true, loadLive: false, ...recent })).toBe(true);
+    expect(displayHeld({ sheetOpen: false, loadLive: true, ...recent })).toBe(true);
+    expect(displayHeld({ sheetOpen: true, loadLive: true, ...recent })).toBe(true);
+    // Nothing open (an ended window's banner included): the display dims as usual.
+    expect(displayHeld({ sheetOpen: false, loadLive: false, ...recent })).toBe(false);
+    // Left alone: 5 minutes after the last touch or tag the display dims, the sheet still open.
+    expect(DISPLAY_HOLD_MAX_MS).toBe(300_000);
+    expect(displayHeld({ sheetOpen: true, loadLive: false, lastPersonMs: now - 299_999, nowMs: now })).toBe(
+      true,
+    );
+    expect(displayHeld({ sheetOpen: true, loadLive: true, lastPersonMs: now - 300_000, nowMs: now })).toBe(
+      false,
+    );
+    expect(displayHeld({ sheetOpen: true, loadLive: false, lastPersonMs: -Infinity, nowMs: now })).toBe(
+      false,
+    );
+    // Each hold lasts three renewals, within what the proxy takes (1 to 120 s).
+    expect(DISPLAY_HOLD_SECONDS * 1000).toBeGreaterThanOrEqual(DISPLAY_HOLD_RENEW_MS * 2);
+    expect(DISPLAY_HOLD_SECONDS).toBeLessThanOrEqual(120);
   });
 
   it('starts only at the open gate, never from a touch that wakes a covered or black display, and stops with the gate', () => {
