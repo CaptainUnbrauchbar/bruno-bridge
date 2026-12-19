@@ -370,6 +370,39 @@ export const TEXTS = {
     },
     pickerConfirm: 'Assign',
     pickerLinkConfirm: 'Link',
+    tagUnknown: 'unknown tag',
+    tagTitle: 'Which spool is this tag on?',
+    tagBlank: 'blank',
+    tagOpenSpool: (content) => (content ? `OpenSpool ${content}` : 'OpenSpool'),
+    tagOtherData: 'other data',
+    tagListHint: 'Spools without a tag, newest first.',
+    tagWriteBlank: 'The tag also gets material, colour and maker.',
+    tagWriteReplace: "The data on the tag is replaced with the spool's.",
+    tagWriteRefused: (reason) => `The tag cannot be written (${reason}); it is only linked.`,
+    tagRefusals: {
+      foreign: 'not an NTAG',
+      locked: 'locked',
+      read_only: 'read-only',
+      not_formatted: 'not formatted',
+      unsupported: 'unknown size',
+      too_small: 'too small',
+      unreadable: 'unreadable',
+    },
+    tagLoading: 'Loading spools',
+    tagEmpty: 'No spool without a tag',
+    tagEmptyHint: 'Create it in the app inventory, then place the tag again.',
+    tagReload: 'Reload the list',
+    tagLink: 'Link',
+    tagKeepOnReader: 'Leave the tag on the reader.',
+    tagWriteFailed: (reason) => (reason ? `Tag not written: ${reason}` : 'Tag not written.'),
+    tagNotWritten: (reason) => `Tag not written (${reason}).`,
+    tagLinkStands: 'The link stands: the bridge knows the spool by the tag ID.',
+    tagWriteRetry: 'Write again',
+    tagKnown: 'This tag already belongs to this spool.',
+    tagPushIn: (seconds) =>
+      seconds ? `Push the spool into a slot within ${seconds} s.` : 'Push the spool into a slot.',
+    tagNoWindow: 'No load window: place the tag again to load the spool.',
+    tagBackToList: '← List',
     backTo: (label) => `← ${label}`,
     progressAssign: 'writing',
     progressAssignHint: 'Write slot · printer confirms · K profile. Takes a few seconds.',
@@ -784,6 +817,39 @@ export const TEXTS = {
     },
     pickerConfirm: 'Zuordnen',
     pickerLinkConfirm: 'Verknüpfen',
+    tagUnknown: 'unbekannter Tag',
+    tagTitle: 'Auf welcher Spule klebt dieser Tag?',
+    tagBlank: 'leer',
+    tagOpenSpool: (content) => (content ? `OpenSpool ${content}` : 'OpenSpool'),
+    tagOtherData: 'andere Daten',
+    tagListHint: 'Spulen ohne Tag, neueste zuerst.',
+    tagWriteBlank: 'Der Tag bekommt auch Material, Farbe und Hersteller.',
+    tagWriteReplace: 'Die Daten auf dem Tag werden durch die der Spule ersetzt.',
+    tagWriteRefused: (reason) => `Der Tag ist nicht beschreibbar (${reason}); er wird nur verknüpft.`,
+    tagRefusals: {
+      foreign: 'kein NTAG',
+      locked: 'gesperrt',
+      read_only: 'schreibgeschützt',
+      not_formatted: 'nicht formatiert',
+      unsupported: 'unbekannte Größe',
+      too_small: 'zu klein',
+      unreadable: 'nicht lesbar',
+    },
+    tagLoading: 'Lade Spulen',
+    tagEmpty: 'Keine Spule ohne Tag',
+    tagEmptyHint: 'In der App im Inventar anlegen, dann den Tag erneut auflegen.',
+    tagReload: 'Liste neu laden',
+    tagLink: 'Verknüpfen',
+    tagKeepOnReader: 'Tag auf dem Leser lassen.',
+    tagWriteFailed: (reason) => (reason ? `Tag nicht beschrieben: ${reason}` : 'Tag nicht beschrieben.'),
+    tagNotWritten: (reason) => `Tag nicht beschrieben (${reason}).`,
+    tagLinkStands: 'Die Verknüpfung steht: Die Bridge erkennt die Spule an der Tag-ID.',
+    tagWriteRetry: 'Erneut schreiben',
+    tagKnown: 'Dieser Tag gehört schon zu dieser Spule.',
+    tagPushIn: (seconds) =>
+      seconds ? `Spule innerhalb von ${seconds} s in ein Fach schieben.` : 'Spule in ein Fach schieben.',
+    tagNoWindow: 'Kein Ladefenster: Tag erneut auflegen, um die Spule zu laden.',
+    tagBackToList: '← Liste',
     backTo: (label) => `← ${label}`,
     progressAssign: 'schreibt',
     progressAssignHint: 'Fach schreiben · Drucker bestätigt · K-Profil. Dauert ein paar Sekunden.',
@@ -946,8 +1012,8 @@ export function pickIdleTimeouts(search) {
 
 /**
  * One message of the live WebSocket: `snapshot`, `heartbeat`, `slots` (the spools in the slots, with the event that
- * changed them or `null`), `plug` (the printer's smart plug, as `GET /api/plug` answers), `ignored` for an unknown
- * type, `invalid` otherwise.
+ * changed them or `null`), `plug` (the printer's smart plug, as `GET /api/plug` answers), `nfc` and `spool_load`
+ * (the NFC reader and the load window: `{ event, state }`), `ignored` for an unknown type, `invalid` otherwise.
  */
 export function parseLiveMessage(text) {
   let message;
@@ -982,6 +1048,12 @@ export function parseLiveMessage(text) {
     return plug !== null && typeof plug === 'object' && !Array.isArray(plug)
       ? { type: 'plug', plug }
       : { type: 'invalid' };
+  }
+  if (message.type === 'nfc' || message.type === 'spool_load') {
+    const state = message.state;
+    if (state === null || typeof state !== 'object' || Array.isArray(state)) return { type: 'invalid' };
+    const event = message.event !== null && typeof message.event === 'object' ? message.event : null;
+    return { type: message.type, event, state };
   }
   return { type: 'ignored' };
 }
@@ -2695,6 +2767,184 @@ export function materialChips(candidates, reportedMaterial) {
 export function filterCandidates(candidates, material) {
   if (!Array.isArray(candidates)) return [];
   return material === null ? candidates : candidates.filter((candidate) => candidate.material === material);
+}
+
+// --- an unknown tag on the reader: the link sheet ------------------------------------------------------------------
+
+/**
+ * The UID of a tag a person placed that no spool has: the load window's `no_window` event with the reason
+ * `unknown_tag` (an NTAG; the bridge has already left out a tag found on the reader at its start or found again),
+ * or `null` for any other event.
+ */
+export function unknownTagUid(event) {
+  if (event?.kind !== 'no_window' || event.reason !== 'unknown_tag') return null;
+  return typeof event.uid === 'string' && /^[0-9A-F]+$/i.test(event.uid) ? event.uid.toUpperCase() : null;
+}
+
+/** A spool's `updated_at` as milliseconds, `0` without a readable one. */
+function updatedMs(spool) {
+  const ms = typeof spool?.updated_at === 'string' ? Date.parse(spool.updated_at) : NaN;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * The spools a tag no spool has may be linked to, as candidates of the picker (`{ spool, material, … }`, so the
+ * material chips and rows serve both): no tag UID yet, no Bambu spool ID (an original Bambu spool is known by that
+ * and carries tags of its own) and filament left (a used-up spool stays in the inventory as a record). Newest first
+ * by `updated_at`, so a spool just created in the app is on top; then by name.
+ */
+export function tagLinkCandidates(spools) {
+  if (!Array.isArray(spools)) return [];
+  const blank = (value) => value === null || value === undefined || String(value).trim() === '';
+  return spools
+    .filter(
+      (spool) =>
+        spool &&
+        Number.isInteger(spool.id) &&
+        blank(spool.nfc_uid) &&
+        blank(spool.bambu_tray_uuid) &&
+        typeof spool.quantity_g === 'number' &&
+        spool.quantity_g > 0,
+    )
+    .map((spool) => ({
+      spool,
+      material: normalMaterial(spool.material),
+      match: 2,
+      missing: [],
+      current: false,
+      heldBy: null,
+    }))
+    .sort(
+      (a, b) =>
+        updatedMs(b.spool) - updatedMs(a.spool) ||
+        String(a.spool.name).localeCompare(String(b.spool.name), undefined, {
+          sensitivity: 'base',
+          numeric: true,
+        }) ||
+        a.spool.id - b.spool.id,
+    );
+}
+
+/** The spool of the list that has this tag already (linked in the app meanwhile), or `null`. */
+export function spoolWithTag(spools, uid) {
+  if (!Array.isArray(spools) || typeof uid !== 'string') return null;
+  const wanted = uid.toUpperCase();
+  return (
+    spools.find((spool) => typeof spool?.nfc_uid === 'string' && spool.nfc_uid.toUpperCase() === wanted) ??
+    null
+  );
+}
+
+/**
+ * Nozzle temperatures by material family when the spool names none: the bridge's table
+ * (`DEFAULT_NOZZLE_TEMPERATURES` in src/services/slots/setting.ts), so the tag says what the slot gets.
+ */
+const TAG_NOZZLE_TEMPERATURES = {
+  PLA: [190, 230],
+  PETG: [220, 260],
+  ABS: [240, 270],
+  ASA: [240, 270],
+  TPU: [200, 250],
+  PA: [260, 290],
+  PC: [260, 290],
+};
+const TAG_FALLBACK_NOZZLE_TEMPERATURES = [190, 250];
+
+/**
+ * The OpenSpool record a linked tag gets, in the form `POST /api/nfc/write` takes it: the spool's material as the
+ * type (letters, digits, space, + and - only, at most 20; `PLA` without one), its colour (`FFFFFF` without one), its
+ * maker as the brand (printable ASCII, accents dropped, at most 40; `Generic` without one) and its nozzle range
+ * (both ends whole degrees, otherwise the default of the material family).
+ */
+export function openSpoolRecord(spool) {
+  const type =
+    normalMaterial(spool?.material)
+      .replace(/[^A-Z0-9+\- ]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 20)
+      .trim() || 'PLA';
+  const color = /^#?([0-9A-F]{6})$/i.exec(typeof spool?.color_hex === 'string' ? spool.color_hex.trim() : '');
+  const brand =
+    (typeof spool?.maker === 'string' ? spool.maker : '')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^\x20-\x7e]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 40)
+      .trim() || 'Generic';
+  const degrees = (value) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 500
+      ? Math.round(value)
+      : null;
+  const min = degrees(spool?.nozzle_temp_min);
+  const max = degrees(spool?.nozzle_temp_max);
+  const [minTemp, maxTemp] =
+    min !== null && max !== null && min <= max
+      ? [min, max]
+      : (TAG_NOZZLE_TEMPERATURES[materialFamily(type)] ?? TAG_FALLBACK_NOZZLE_TEMPERATURES);
+  return {
+    type,
+    color_hex: color ? color[1].toUpperCase() : 'FFFFFF',
+    brand,
+    min_temp: minTemp,
+    max_temp: maxTemp,
+  };
+}
+
+/** A UID in pairs: `04:83:47:A3:5E:6D:A7`. */
+export function formatUid(uid) {
+  return typeof uid === 'string' ? (uid.toUpperCase().match(/.{1,2}/g) ?? []).join(':') : '';
+}
+
+/**
+ * The facts of a tag for the sheet's head line: chip · UID · what it holds (`blank`, the OpenSpool material and
+ * brand, or other data), e.g. `NTAG215 · 04:83:47:A3:5E:6D:A7 · blank`. `tag` `null`: the UID alone.
+ */
+export function tagFacts(tag, uid, t) {
+  const chip = typeof tag?.chip === 'string' && /^ntag\d+$/.test(tag.chip) ? tag.chip.toUpperCase() : 'NTAG';
+  const content =
+    tag?.kind === 'empty'
+      ? t.tagBlank
+      : tag?.kind === 'openspool'
+        ? t.tagOpenSpool(
+            [tag.openspool?.type, tag.openspool?.brand]
+              .filter((part) => typeof part === 'string' && part.trim())
+              .join(' · '),
+          )
+        : tag?.kind === 'ntag_other_content'
+          ? t.tagOtherData
+          : null;
+  return [tag ? chip : null, formatUid(tag?.uid ?? uid), content].filter(Boolean).join(' · ');
+}
+
+/**
+ * What happens to the tag's own data when it is linked: `write` (it gets the spool's record: `blank` for an empty
+ * tag, `replace` for one with data), or `keep` with the `refusal` why the bridge cannot write it (a locked or
+ * unformatted tag keeps what it has; the link alone is enough, the bridge finds the spool by the UID).
+ */
+export function tagWritePlan(tag) {
+  if (tag && tag.writable === false) return { write: false, refusal: tag.refusal ?? 'unsupported' };
+  return { write: true, replace: tag?.kind === 'openspool' || tag?.kind === 'ntag_other_content' };
+}
+
+/**
+ * How the load window answered `POST /api/spool-load` after the link: `{ opened, seconds }` with the seconds the
+ * window waits (its own, else the configured length), or `{ opened: false, reason }`.
+ */
+export function loadWindowOutcome(result) {
+  if (result?.opened === true) {
+    const own = result.state?.window?.expires_in_seconds;
+    const seconds =
+      typeof own === 'number' && own > 0
+        ? own
+        : typeof result.state?.window_seconds === 'number'
+          ? result.state.window_seconds
+          : null;
+    return { opened: true, seconds };
+  }
+  return { opened: false, reason: typeof result?.reason === 'string' ? result.reason : null };
 }
 
 /**

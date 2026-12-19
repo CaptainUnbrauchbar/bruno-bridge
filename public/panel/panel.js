@@ -56,6 +56,7 @@ import {
   formatGrams,
   formatPercent,
   formatSeconds,
+  formatUid,
   HISTORY_LIMIT,
   HOLD_CANCEL_MS,
   holdProgress,
@@ -70,8 +71,10 @@ import {
   kProfileOutcome,
   layoutChanged,
   layoutKey,
+  loadWindowOutcome,
   materialChips,
   moveOptions,
+  openSpoolRecord,
   pageBuildFromHtml,
   parseLiveMessage,
   pickIdleTimeouts,
@@ -142,12 +145,17 @@ import {
   SPOOL_PAGE_LIMIT,
   spoolCandidates,
   spoolFill,
+  spoolWithTag,
+  tagFacts,
+  tagLinkCandidates,
+  tagWritePlan,
   SELF_WAKE_ABSORB_MS,
   startOutlook,
   summarizePreflightChecks,
   TAP_ABSORB_MS,
   TEXTS,
   unitLabel,
+  unknownTagUid,
   validBuild,
   WARM_BED_C,
   willStartAfterConfirm,
@@ -2003,25 +2011,15 @@ function renderPicker() {
   const chipRow = $('mk-chips');
   chipRow.replaceChildren();
   chipRow.hidden = chips.length < 2;
-  const addChip = (label, count, material) => {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'chip';
-    chip.setAttribute('aria-pressed', picker.material === material ? 'true' : 'false');
-    const name = document.createElement('span');
-    name.textContent = label;
-    const figure = document.createElement('span');
-    figure.className = 'chip-count';
-    figure.textContent = String(count);
-    chip.append(name, figure);
-    chip.addEventListener('click', () => {
-      if (!picker) return;
-      picker.material = material;
-      renderPicker();
-      $('mk-list').scrollTop = 0;
-    });
-    chipRow.append(chip);
-  };
+  const addChip = (label, count, material) =>
+    chipRow.append(
+      buildMaterialChip(label, count, picker.material === material, () => {
+        if (!picker) return;
+        picker.material = material;
+        renderPicker();
+        $('mk-list').scrollTop = 0;
+      }),
+    );
   addChip(t.pickerAll, candidates.length, null);
   for (const chip of chips) addChip(chip.material || t.unknownValue, chip.count, chip.material);
 
@@ -2043,26 +2041,55 @@ function renderPicker() {
     }
     list.append(empty);
   } else {
-    for (const candidate of shown) list.append(buildPickRow(candidate));
+    for (const candidate of shown) {
+      list.append(
+        buildPickRow(candidate, picker.selectedId, (row) => {
+          if (!picker) return;
+          picker.selectedId = candidate.spool.id;
+          markPickedRow(list, row);
+          renderPickerActions();
+        }),
+      );
+    }
   }
   renderPickerActions();
 }
 
-function buildPickRow(candidate) {
+/** A material chip of a pick list: the material and how many spools have it. */
+function buildMaterialChip(label, count, pressed, onClick) {
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'chip';
+  chip.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+  const name = document.createElement('span');
+  name.textContent = label;
+  const figure = document.createElement('span');
+  figure.className = 'chip-count';
+  figure.textContent = String(count);
+  chip.append(name, figure);
+  chip.addEventListener('click', onClick);
+  return chip;
+}
+
+/** Marks the row just tapped as the selected one of its list. */
+function markPickedRow(list, row) {
+  for (const other of list.querySelectorAll('.pick-row')) {
+    other.setAttribute('aria-pressed', other === row ? 'true' : 'false');
+  }
+}
+
+/** A spool of a pick list (`candidate` of `spoolCandidates` or `tagLinkCandidates`); a tap calls `onPick(row)`. */
+function buildPickRow(candidate, selectedId, onPick) {
   const { spool } = candidate;
   const row = document.createElement('button');
   row.type = 'button';
   row.className = 'pick-row';
   row.dataset.spoolId = String(spool.id);
-  row.setAttribute('aria-pressed', picker?.selectedId === spool.id ? 'true' : 'false');
+  row.setAttribute('aria-pressed', selectedId === spool.id ? 'true' : 'false');
   row.disabled = candidate.missing.length > 0;
   row.addEventListener('click', () => {
-    if (!picker || row.disabled) return;
-    picker.selectedId = spool.id;
-    for (const other of $('mk-list').querySelectorAll('.pick-row')) {
-      other.setAttribute('aria-pressed', other === row ? 'true' : 'false');
-    }
-    renderPickerActions();
+    if (row.disabled) return;
+    onPick(row);
   });
 
   const color = cssColor(spool.color_hex);
@@ -2128,6 +2155,383 @@ function renderPickerActions() {
     selected.missing.length > 0 ||
     actions.primary !== picker.mode ||
     !actions.enabled;
+}
+
+// --- an unknown tag on the reader: link it to a spool -------------------------------------------------------------
+//
+// A tag a person placed that no spool has (the load window's `no_window` event with `unknown_tag`) opens the link
+// sheet: the spools of the copy without a tag at once, newest first, and again after the copy was refreshed from the
+// app (`POST /api/app-access/refresh`), so that a spool created there a minute ago is listed. The panel creates
+// nothing: a spool comes from the app's inventory. The pick links the tag (`POST /api/spools/{id}/link`, never with
+// `replace`: the bridge refuses a spool that has another tag), writes the spool's OpenSpool record onto it (`POST
+// /api/nfc/write` with `expected_uid`, read back, never locked; a failed write leaves the link standing, since the
+// bridge finds the spool by the UID alone) and then opens the load window for it (`POST /api/spool-load`), so the
+// spool can be pushed into a slot at once.
+
+/** How long a write waits for the tag when it was lifted off the reader meanwhile. */
+const TAG_WRITE_TIMEOUT_S = 15;
+/** The NFC state of the last `nfc` message (the facts of the tag on the reader); `null` before one. */
+let latestNfc = null;
+/**
+ * The open link sheet, or `null`: `{ uid, tag, step, spools, loading, refreshing, error, material, selectedId,
+ * spool, message, load }`. `step`: `list`, `linking`, `writing`, `linked`, `write_failed` or `link_failed`.
+ */
+let tagSheet = null;
+
+const tagSheetBusy = () => tagSheet !== null && (tagSheet.step === 'linking' || tagSheet.step === 'writing');
+
+/** Another action under way keeps its sheet: the tag can be placed again afterwards. */
+function panelBusy() {
+  return (
+    busy.slot ||
+    busy.plateConfirm ||
+    busy.plateType ||
+    busy.plateDetect ||
+    busy.plug !== null ||
+    busy.job !== null
+  );
+}
+
+function onUnknownTag(uid) {
+  if (stopped || tagSheetBusy() || panelBusy()) return;
+  if (tagSheet?.step === 'list' && tagSheet.uid === uid) return;
+  closeModals();
+  tagSheet = {
+    uid,
+    tag: latestNfc?.tag?.uid === uid ? latestNfc.tag : null,
+    step: 'list',
+    spools: null,
+    loading: true,
+    refreshing: true,
+    error: null,
+    material: null,
+    selectedId: null,
+    spool: null,
+    message: null,
+    load: null,
+  };
+  renderAll();
+  renderTagSheet();
+  void loadTagSpools(tagSheet);
+}
+
+function closeTagSheet() {
+  if (tagSheetBusy()) return;
+  tagSheet = null;
+  renderTagSheet();
+}
+
+/** The spools of the copy, then once more after a refresh from the app; the copy alone when the app is away. */
+async function loadTagSpools(sheet) {
+  sheet.error = null;
+  sheet.loading = sheet.spools === null;
+  sheet.refreshing = true;
+  renderTagSheet();
+  if (!sheet.tag) {
+    try {
+      const state = await apiRequest('/api/nfc');
+      if (state?.tag?.uid === sheet.uid) sheet.tag = state.tag;
+    } catch {
+      // The facts of the tag are a help only; the UID is enough to link it.
+    }
+  }
+  if (tagSheet !== sheet) return;
+  await readTagSpools(sheet);
+  if (tagSheet !== sheet || sheet.step !== 'list') return;
+  try {
+    await apiPost('/api/app-access/refresh');
+  } catch (error) {
+    if (refusal(error)) return;
+    // The app is away: the copy as it is.
+  }
+  if (tagSheet !== sheet || sheet.step !== 'list') return;
+  sheet.refreshing = false;
+  await readTagSpools(sheet);
+}
+
+async function readTagSpools(sheet) {
+  try {
+    const answer = await apiRequest(`/api/spools?limit=${SPOOL_PAGE_LIMIT}`);
+    if (tagSheet !== sheet || sheet.step !== 'list') return;
+    sheet.spools = Array.isArray(answer?.spools) ? answer.spools : [];
+    sheet.error = null;
+    // Linked in the app meanwhile: no pick, the load window straight away.
+    const known = spoolWithTag(sheet.spools, sheet.uid);
+    if (known) {
+      sheet.spool = known;
+      sheet.step = 'linked';
+      sheet.message = t.tagKnown;
+      renderTagSheet();
+      void openTagLoadWindow(sheet);
+      return;
+    }
+    if (!tagLinkCandidates(sheet.spools).some((c) => c.spool.id === sheet.selectedId))
+      sheet.selectedId = null;
+  } catch (error) {
+    if (tagSheet !== sheet) return;
+    if (refusal(error)) return;
+    if (sheet.spools === null)
+      sheet.error = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
+  }
+  if (tagSheet !== sheet || sheet.step !== 'list') return;
+  sheet.loading = false;
+  renderTagSheet();
+}
+
+async function linkTag() {
+  const sheet = tagSheet;
+  if (!sheet || sheet.step !== 'list' || stopped) return;
+  const candidate = tagLinkCandidates(sheet.spools).find((c) => c.spool.id === sheet.selectedId);
+  if (!candidate) return;
+  sheet.spool = candidate.spool;
+  sheet.step = 'linking';
+  sheet.message = null;
+  renderTagSheet();
+  try {
+    const linked = await apiPost(`/api/spools/${candidate.spool.id}/link`, { nfc_uid: sheet.uid });
+    if (linked && typeof linked === 'object') sheet.spool = linked;
+  } catch (error) {
+    if (tagSheet !== sheet) return;
+    if (refusal(error)) return;
+    sheet.step = 'link_failed';
+    sheet.message = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
+    renderTagSheet();
+    return;
+  }
+  if (tagSheet !== sheet) return;
+  await writeTag(sheet);
+  if (tagSheet !== sheet) return;
+  await openTagLoadWindow(sheet);
+}
+
+/** Writes the linked spool's OpenSpool record onto the tag; a tag the bridge cannot write keeps what it has. */
+async function writeTag(sheet) {
+  const plan = tagWritePlan(sheet.tag);
+  if (!plan.write) {
+    sheet.step = 'linked';
+    sheet.message = t.tagNotWritten(t.tagRefusals[plan.refusal] ?? plan.refusal);
+    renderTagSheet();
+    return;
+  }
+  sheet.step = 'writing';
+  sheet.message = null;
+  renderTagSheet();
+  try {
+    await apiPost('/api/nfc/write', {
+      openspool: openSpoolRecord(sheet.spool),
+      expected_uid: sheet.uid,
+      timeout_seconds: TAG_WRITE_TIMEOUT_S,
+    });
+    if (tagSheet !== sheet) return;
+    sheet.step = 'linked';
+  } catch (error) {
+    if (tagSheet !== sheet) return;
+    if (refusal(error)) return;
+    sheet.step = 'write_failed';
+    sheet.message = t.tagWriteFailed(error instanceof RequestError ? error.apiMessage : null);
+  }
+  renderTagSheet();
+}
+
+async function retryTagWrite() {
+  const sheet = tagSheet;
+  if (!sheet || sheet.step !== 'write_failed' || stopped) return;
+  await writeTag(sheet);
+  // The tag is back on the reader: its load window now, if none opened after the link.
+  if (tagSheet === sheet && sheet.step === 'linked' && sheet.load?.opened !== true)
+    await openTagLoadWindow(sheet);
+}
+
+/** The load window for the tag on the reader, now that a spool has it. */
+async function openTagLoadWindow(sheet) {
+  try {
+    const result = await apiPost('/api/spool-load');
+    if (tagSheet !== sheet) return;
+    sheet.load = loadWindowOutcome(result);
+  } catch (error) {
+    if (tagSheet !== sheet) return;
+    if (refusal(error)) return;
+    sheet.load = { opened: false, reason: null };
+  }
+  renderTagSheet();
+}
+
+function backToTagList() {
+  const sheet = tagSheet;
+  if (!sheet || sheet.step !== 'link_failed') return;
+  sheet.step = 'list';
+  sheet.spool = null;
+  sheet.message = null;
+  sheet.selectedId = null;
+  void loadTagSpools(sheet);
+}
+
+const TAG_LEDS = {
+  list: ['tagUnknown', 's-wait', false],
+  linking: ['progressLink', 's-print', true],
+  writing: ['progressAssign', 's-print', true],
+  linked: ['resultLinked', 's-ready', false],
+  write_failed: ['resultLinked', 's-ready', false],
+  link_failed: ['resultFailed', 's-bad', false],
+};
+
+/** The whole link sheet; called on every change of its own (not on snapshots, so the list keeps its scroll). */
+function renderTagSheet() {
+  const modal = $('modal-tag');
+  const sheet = tagSheet;
+  if (!sheet) {
+    modal.hidden = true;
+    return;
+  }
+  modal.hidden = false;
+  const list = sheet.step === 'list';
+  $('mt-box').className = list ? 'card modal-box modal-wide picker-box' : 'card modal-box modal-slot-box';
+  $('mt-view-list').hidden = !list;
+  $('mt-view-work').hidden = list;
+  const [key, tone, live] = TAG_LEDS[sheet.step];
+  setLed($('mt-led'), t[key], tone, live);
+  $('mt-facts').textContent = list ? tagFacts(sheet.tag, sheet.uid, t) : formatUid(sheet.uid);
+  $('mt-title').textContent = list ? t.tagTitle : sheet.spool?.name || t.unknownValue;
+  if (list) renderTagList(sheet);
+  else renderTagWork(sheet);
+}
+
+function renderTagList(sheet) {
+  const plan = tagWritePlan(sheet.tag);
+  $('mt-hint').textContent = [
+    t.tagListHint,
+    plan.write
+      ? plan.replace
+        ? t.tagWriteReplace
+        : t.tagWriteBlank
+      : t.tagWriteRefused(t.tagRefusals[plan.refusal] ?? plan.refusal),
+  ].join(' ');
+
+  const candidates = tagLinkCandidates(sheet.spools);
+  const chips = materialChips(candidates, null);
+  if (sheet.material !== null && !chips.some((chip) => chip.material === sheet.material))
+    sheet.material = null;
+  const chipRow = $('mt-chips');
+  const listEl = $('mt-list');
+  chipRow.replaceChildren();
+  chipRow.hidden = chips.length < 2;
+  const addChip = (label, count, material) =>
+    chipRow.append(
+      buildMaterialChip(label, count, sheet.material === material, () => {
+        if (tagSheet !== sheet) return;
+        sheet.material = material;
+        renderTagSheet();
+        listEl.scrollTop = 0;
+      }),
+    );
+  addChip(t.pickerAll, candidates.length, null);
+  for (const chip of chips) addChip(chip.material || t.unknownValue, chip.count, chip.material);
+
+  listEl.replaceChildren();
+  const shown = filterCandidates(candidates, sheet.material);
+  if (shown.length === 0) {
+    const waiting = sheet.loading || (sheet.refreshing && !sheet.error);
+    const empty = document.createElement('div');
+    empty.className = 'picker-empty';
+    const line = document.createElement('span');
+    line.className = 'picker-empty-line';
+    line.textContent = waiting ? t.tagLoading : (sheet.error ?? t.tagEmpty);
+    empty.append(line);
+    if (!waiting) {
+      if (!sheet.error) {
+        const hint = document.createElement('span');
+        hint.className = 'picker-empty-hint';
+        hint.textContent = t.tagEmptyHint;
+        empty.append(hint);
+      }
+      const reload = document.createElement('button');
+      reload.type = 'button';
+      reload.className = 'btn btn-secondary modal-btn picker-empty-action';
+      reload.textContent = t.tagReload;
+      reload.addEventListener('click', () => {
+        if (tagSheet === sheet && sheet.step === 'list') void loadTagSpools(sheet);
+      });
+      empty.append(reload);
+    }
+    listEl.append(empty);
+  } else {
+    for (const candidate of shown) {
+      listEl.append(
+        buildPickRow(candidate, sheet.selectedId, (row) => {
+          if (tagSheet !== sheet) return;
+          sheet.selectedId = candidate.spool.id;
+          markPickedRow(listEl, row);
+          renderTagListActions(sheet);
+        }),
+      );
+    }
+  }
+  renderTagListActions(sheet);
+}
+
+function renderTagListActions(sheet) {
+  $('btn-tag-cancel').textContent = t.cancelAction;
+  const link = $('btn-tag-link');
+  link.textContent = t.tagLink;
+  link.disabled =
+    stopped || !tagLinkCandidates(sheet.spools).some((candidate) => candidate.spool.id === sheet.selectedId);
+}
+
+function renderTagWork(sheet) {
+  const working = sheet.step === 'linking' || sheet.step === 'writing';
+  const alert = $('mt-work-alert');
+  const loadLine = $('mt-work-load');
+  const hint = $('mt-work-hint');
+  const loadText = () =>
+    sheet.load === null
+      ? { text: t.tagKeepOnReader, tone: 'muted' }
+      : sheet.load.opened
+        ? { text: t.tagPushIn(sheet.load.seconds), tone: 'ok' }
+        : { text: t.tagNoWindow, tone: 'warn' };
+  let main = null;
+  let second = null;
+  let note = null;
+  if (working) {
+    main = { text: t.tagKeepOnReader, tone: 'muted' };
+  } else if (sheet.step === 'link_failed') {
+    main = { text: sheet.message ?? t.actionFailed, tone: 'bad' };
+  } else if (sheet.step === 'write_failed') {
+    main = { text: sheet.message ?? t.tagWriteFailed(null), tone: 'bad' };
+    second = loadText();
+    note = t.tagLinkStands;
+  } else {
+    main = loadText();
+    note = sheet.message;
+  }
+  alert.className = `modal-alert ${main.tone}`;
+  alert.textContent = main.text;
+  loadLine.hidden = second === null;
+  if (second) {
+    loadLine.className = `modal-alert ${second.tone}`;
+    loadLine.textContent = second.text;
+  }
+  hint.hidden = !note;
+  hint.textContent = note ?? '';
+
+  const back = $('btn-tag-work-back');
+  const mainBtn = $('btn-tag-work-main');
+  back.hidden = sheet.step !== 'write_failed' && sheet.step !== 'link_failed';
+  back.textContent = sheet.step === 'link_failed' ? t.tagBackToList : t.done;
+  mainBtn.textContent =
+    sheet.step === 'write_failed' ? t.tagWriteRetry : sheet.step === 'link_failed' ? t.close : t.done;
+  mainBtn.disabled = working;
+}
+
+function tagWorkMain() {
+  if (!tagSheet) return;
+  if (tagSheet.step === 'write_failed') void retryTagWrite();
+  else closeTagSheet();
+}
+
+function tagWorkBack() {
+  if (!tagSheet) return;
+  if (tagSheet.step === 'link_failed') backToTagList();
+  else closeTagSheet();
 }
 
 /** The job whose details are open, as the latest queue overview shows it, or `null`. */
@@ -2533,6 +2937,8 @@ function closeModals() {
   plugSheetOpen = false;
   plugFailure = null;
   $('modal-plug').hidden = true;
+  tagSheet = null;
+  $('modal-tag').hidden = true;
 }
 
 /** What the plug says of the printer's power now (`printerPower`). */
@@ -2762,6 +3168,16 @@ function applySlots(slots, event, freshness, spools) {
     slotNote = { key: slotKey(event.ams_id, event.tray_id), text: releaseReasonText(event.reason, t) };
   }
   if (!isSleeping()) renderAll();
+}
+
+/** An event of the load window: a tag no spool has opens the link sheet; a window that opens closes its list. */
+function applySpoolLoad(event) {
+  const uid = unknownTagUid(event);
+  if (uid !== null) {
+    onUnknownTag(uid);
+    return;
+  }
+  if (event?.kind === 'opened' && tagSheet?.step === 'list') closeTagSheet();
 }
 
 /** Replaces one slot of the list with the bridge's answer (the live message follows). */
@@ -3474,6 +3890,10 @@ $('btn-picker-confirm').addEventListener('click', () => confirmPicker());
 $('modal-picker').addEventListener('click', (event) => {
   if (event.target === $('modal-picker')) closePicker();
 });
+$('btn-tag-cancel').addEventListener('click', () => closeTagSheet());
+$('btn-tag-link').addEventListener('click', () => void linkTag());
+$('btn-tag-work-back').addEventListener('click', () => tagWorkBack());
+$('btn-tag-work-main').addEventListener('click', () => tagWorkMain());
 
 $('btn-view-queue').addEventListener('click', () => switchQueueView('queue'));
 $('btn-view-history').addEventListener('click', () => switchQueueView('history'));
@@ -3540,7 +3960,8 @@ document.addEventListener('keydown', (event) => {
     !busy.plateType &&
     !busy.plateDetect &&
     !busy.slot &&
-    busy.plug === null
+    busy.plug === null &&
+    !tagSheetBusy()
   ) {
     closeModals();
     renderAll();
@@ -3683,6 +4104,20 @@ async function connectFeed() {
     }
     if (message.type === 'plug') {
       applyPlug(message.plug);
+      return;
+    }
+    if (message.type === 'nfc') {
+      latestNfc = message.state;
+      // The facts of the tag the link sheet opened for, when they come after the load window's event.
+      const tag = latestNfc.tag;
+      if (tagSheet && !tagSheet.tag && tag?.uid === tagSheet.uid) {
+        tagSheet.tag = tag;
+        if (tagSheet.step === 'list') renderTagSheet();
+      }
+      return;
+    }
+    if (message.type === 'spool_load') {
+      applySpoolLoad(message.event);
       return;
     }
     if (message.type !== 'snapshot') return;

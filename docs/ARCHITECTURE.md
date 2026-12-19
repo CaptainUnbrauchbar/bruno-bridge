@@ -801,8 +801,26 @@ when they need it. Read the section of the area you change; keep it current in t
   only spools without a Bambu spool ID, and the bridge then assigns it by itself. The write shows `[writing]` until
   the answer, then the outcome with the K profile (`kProfileOutcome`: name, `printer default` with the reason, or a
   warning that it could not be selected). The list is rebuilt only on opening, loading and a chip, so a live update
-  keeps its scroll position. Creating a spool from the panel is the later to-do `panel-spool-dialogs`. Tried with
-  `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533. The smart plug (AP-44) has its own
+  keeps its scroll position. Tried with `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533.
+  **The link sheet for an unknown tag** (to-do `panel-spool-dialogs`, the owner's variant A of 2026-12-19): spools
+  are created only in the app's inventory, so the panel creates nothing and has no text input; it links a tag a
+  person placed that no spool has to a spool of the app without one. The load window's `no_window` event with
+  `unknown_tag` (live `spool_load` message, `unknownTagUid`) opens a centred sheet: `[unknown tag]` with the chip,
+  the UID and what the tag holds (`tagFacts`, from the live `nfc` messages or `GET /api/nfc`), the picker's chips
+  and rows over the spools without a tag UID, without a Bambu spool ID and with more than 0 g left, newest first
+  (`tagLinkCandidates`). It lists the copy at once and again after `POST /api/app-access/refresh`, so a spool just
+  created in the app shows; empty: "No spool without a tag", the hint to create it in the app inventory and place
+  the tag again, and "Reload the list". **Link** sends `POST /api/spools/{id}/link` with `nfc_uid` (never
+  `replace`: the panel never removes or replaces a link; a refusal is shown with **← List**), then always writes the
+  spool's OpenSpool record onto the tag (`openSpoolRecord`: material, colour, maker as printable ASCII, the nozzle
+  range or the family default of `src/services/slots/setting.ts`; `POST /api/nfc/write` with `expected_uid`, 15 s,
+  read back, never locked) – also over data of an earlier spool – and then opens the load window
+  (`POST /api/spool-load`): `[linked]` with "Push the spool into a slot within 60 s". A failed write leaves the link
+  standing (the bridge finds the spool by its UID alone): the sheet names the bridge's reason and offers **Write
+  again** (and opens the load window after it when none opened); a tag the bridge cannot write (`writable: false`:
+  locked, read-only, not formatted) is only linked, saying so. A spool that has the tag already after the refresh
+  (linked in the app meanwhile) goes straight to the load window. A window that opens for another tag closes the
+  list; another action under way (a slot write, the plate, the plug, a job action) keeps its sheet. The smart plug (AP-44) has its own
   routes and live message (below, "Smart plug"); the top bar's last button, at the very right, is the plug's (the owner's
   variant A of 2026-12-19): a grey button with a plug icon, the power it draws and a chevron (`plugReading`;
   `switching off` while a switch-off runs; `plug offline` muted, with a hairline, without the chevron and no tap;
@@ -1859,7 +1877,7 @@ when they need it. Read the section of the area you change; keep it current in t
     (`findByNfcUid`, also without the app) opens a window of mode `load` for that spool, whatever the chip. An
     unknown MIFARE Classic 1K with a 4-byte UID – the tag of an original Bambu spool (scope section 4 item 8) – opens
     one of mode `learn`: the panel asks to push the spool into the AMS. An unknown NTAG opens none (`no_window`,
-    `unknown_tag`: the panel's later dialog creates or links a spool), nor does another chip (`unsupported`) or a
+    `unknown_tag`: the panel's link sheet links a spool of the app without a tag), nor does another chip (`unsupported`) or a
     tag that could not be read (`unreadable`). **Only a tag a person placed is a scan:** one that lay on the reader
     when the reader came up – a start of the bridge, the reader plugged in again, PC/SC restarted
     (`already_on_reader` of `tag_placed`, see NFC, "Placed, or found") – opens nothing (`no_window`,
@@ -2105,9 +2123,9 @@ when they need it. Read the section of the area you change; keep it current in t
     `other_tag` the dialog must not just close: it shows `cancel_message` in its language (nothing was written;
     clear the reader, wait, scan again) and, while a tag lies on the reader, the button "load this spool"
     (`POST /api/spool-load`); `failed` with `failure.message`
-    in its language; `no_window` with `unknown_tag` → the dialog "new spool or link one" with the tag of
-    `GET /api/nfc` (`POST /api/spools` or `…/link` with `nfc_uid`, `POST /api/nfc/write`, then
-    `POST /api/spool-load` for the window without lifting the tag); `no_window` with `already_on_reader` – or, when
+    in its language; `no_window` with `unknown_tag` → the link sheet (the touch panel, above) with the tag of
+    `GET /api/nfc` (`…/link` with `nfc_uid`, `POST /api/nfc/write`, then `POST /api/spool-load` for the window
+    without lifting the tag); `no_window` with `already_on_reader` – or, when
     the panel loads, a `tag` in `GET /api/nfc` without an open window – → no dialog by itself, at most a quiet hint
     "a spool lies on the reader" with a button "load this spool" (`POST /api/spool-load`); `no_window` with
     `back_on_reader` → nothing to show for that tag and never an error of its own: the reader lost the tag for a
