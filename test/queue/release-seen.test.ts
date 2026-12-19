@@ -21,6 +21,7 @@ import { createPrinterService, type PrinterService } from '../../src/services/pr
 import { createJobFileStore, type JobFileStore } from '../../src/services/queue/files.ts';
 import { releasePreflightCheck } from '../../src/services/queue/intake.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
+import { offSpoolService, type SpoolService } from '../../src/services/spools/service.ts';
 import { EMPTY_JOB_METADATA, type JobMetadata } from '../../src/services/queue/store.ts';
 import type { FilamentMappingEntry, PreflightWarning, PrintAmsMapping } from '../../src/shared/preflight.ts';
 import { JobSchema, ReleaseConflictSchema, type Job } from '../../src/shared/queue.ts';
@@ -828,5 +829,32 @@ describe("the copy's weight of the spools in the release pre-flight (to-do prefl
     const body = ReleaseConflictSchema.parse(await refused.json());
     expect(body.job?.preflight_result?.warnings.map((w) => w.code)).toEqual(['low_filament']);
     expect(queue.job(other.id)).toMatchObject({ onHold: true });
+  });
+
+  it('reads the spools fresh from the app before the release, so a weighing since counts (owner, 2026-12-19)', async () => {
+    let reads = 0;
+    // The app says 12 g now; the copy said 400 g when the job was seen.
+    const spools: SpoolService = {
+      ...offSpoolService(10),
+      fresh: async () => {
+        reads += 1;
+        left = inSlot0(12);
+        return true;
+      },
+    };
+    app = testApp({}, undefined, printer, { queue, jobFiles, spools });
+    left = inSlot0(400);
+    const seen = await slicerUpload();
+
+    const refused = await release(seen.id, seen.preflight_fingerprint);
+
+    expect(reads).toBe(1);
+    expect(refused.status).toBe(409);
+    const body = ReleaseConflictSchema.parse(await refused.json());
+    expect(body.job?.preflight_result?.warnings.map((w) => w.code)).toEqual(['low_filament']);
+    // The re-check on demand reads them fresh as well.
+    const res = await app.request(`/api/jobs/${seen.id}/preflight`, { method: 'POST', headers: as('panel') });
+    expect(res.status).toBe(200);
+    expect(reads).toBe(2);
   });
 });

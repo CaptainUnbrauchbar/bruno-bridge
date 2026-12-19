@@ -5,7 +5,7 @@
 // A position is addressed by `ams_id` + `tray_id`: an AMS slot (`ams_id` 0–3, `tray_id` 0–3; an AMS HT 128–135 with
 // `tray_id` 0) or the external holder (`ams_id` 255, `tray_id` 254). Never one AMS assumed.
 import { z } from 'zod';
-import { SpoolSchema } from './spools.ts';
+import { SpoolSchema, spoolsStaleField } from './spools.ts';
 
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-18T14:03:00Z' });
 
@@ -217,6 +217,10 @@ export const SlotListSchema = z
       description: 'Every slot the printer reports, by `ams_id` and `tray_id`, then the external holder',
     }),
     ...SlotFreshnessSchema.shape,
+    spools_stale: spoolsStaleField(),
+    spools_synced_at: timestamp()
+      .nullable()
+      .meta({ description: 'When the spool data of `slots` was last taken from the app; `null`: never' }),
   })
   .meta({ id: 'SlotList' });
 export type SlotList = z.infer<typeof SlotListSchema>;

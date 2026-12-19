@@ -2120,6 +2120,45 @@ svg.i {
   color: var(--muted);
 }
 
+.picker-empty-action {
+  flex: none;
+  margin-top: 12px;
+  padding: 0 24px;
+}
+
+/* The link sheet for a tag no spool has: the pick list fills the sheet, the outcome is as tall as it needs */
+.tag-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.tag-view-list {
+  flex: 1;
+  gap: 10px;
+}
+
+.tag-view-list .picker-empty {
+  flex: 1;
+  justify-content: center;
+}
+
+.tag-code {
+  flex-wrap: nowrap;
+}
+
+.tag-code .led {
+  flex: none;
+}
+
+.tag-facts {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Standby lockscreen / wake shield: fills the viewport and absorbs the wake touch */
 .wake-shield {
   position: fixed;

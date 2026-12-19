@@ -257,6 +257,8 @@ async function setup(options: SetupOptions = {}) {
     source: 'fake',
     syncIntervalMinutes: 10,
     log: silentLogger,
+    // The fake timers move `Date`: the fresh reads' windows count on it.
+    monotonicMs: () => Date.now(),
   });
   await spools.refresh();
   const feed = fakeSource(
@@ -292,6 +294,7 @@ async function setup(options: SetupOptions = {}) {
       find: spools.find,
       findByNfcUid: spools.findByNfcUid,
       findByTrayUuid: spools.findByTrayUuid,
+      fresh: spools.fresh,
       link: async (id, input, linkOptions) => {
         if (appAnswers) await appAnswers;
         return spools.link(id, input, linkOptions);
@@ -474,6 +477,99 @@ describe('a known tag on the reader', () => {
     push(3);
     await load.idle();
     expect(win().status).toBe('assigned');
+  });
+});
+
+describe('the spool of a tag, read fresh from the app (owner, 2026-12-19)', () => {
+  /** The PETG Black's attributes without its tag. */
+  const petgUntagged = () => {
+    const { nfc_uid: _tag, ...attributes } = FAKE_APP_SPOOLS[1]?.attributes ?? {};
+    return attributes;
+  };
+
+  it('opens the window of a tag linked in the app since the last refresh, once the app answers', async () => {
+    const { nfc, kinds, win, fake } = await setup();
+    await vi.advanceTimersByTimeAsync(3000);
+    fake.controls.edit(GREY, { attributes: { ...FAKE_APP_SPOOLS[2]?.attributes, nfc_uid: GREY_TAG } });
+
+    nfc.place(tag(GREY_TAG));
+    // The copy does not know the tag yet.
+    expect(kinds()).toEqual(['no_window']);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(kinds()).toEqual(['no_window', 'opened']);
+    expect(win()).toMatchObject({ mode: 'load', status: 'waiting', uid: GREY_TAG, spool: { id: GREY } });
+  });
+
+  it('opens nothing for such a tag that left the reader before the app answered', async () => {
+    const { nfc, kinds, fake, load } = await setup();
+    await vi.advanceTimersByTimeAsync(3000);
+    fake.controls.edit(GREY, { attributes: { ...FAKE_APP_SPOOLS[2]?.attributes, nfc_uid: GREY_TAG } });
+
+    nfc.place(tag(GREY_TAG));
+    nfc.remove(GREY_TAG);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(kinds()).toEqual(['no_window']);
+    expect(load.state().window).toBeNull();
+  });
+
+  it('gives a waiting window the spool’s current data from the app', async () => {
+    const { nfc, win, fake } = await setup();
+    await vi.advanceTimersByTimeAsync(3000);
+    fake.controls.edit(PETG, { quantity: 427 });
+
+    nfc.place(tag(PETG_TAG));
+    expect(win().spool?.quantity_g).toBe(930);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(win()).toMatchObject({ status: 'waiting', spool: { id: PETG, quantity_g: 427 } });
+  });
+
+  it('sets the slot up for the spool the tag belongs to now', async () => {
+    const { nfc, load, push, writes, assignments, fake, win } = await setup();
+    nfc.place(tag(PETG_TAG));
+    await vi.advanceTimersByTimeAsync(3000);
+    // In the app the tag moved to the grey spool meanwhile.
+    fake.controls.edit(PETG, { attributes: petgUntagged() });
+    fake.controls.edit(GREY, { attributes: { ...FAKE_APP_SPOOLS[2]?.attributes, nfc_uid: PETG_TAG } });
+
+    push(3);
+    await load.idle();
+
+    expect(assignments()).toEqual([[0, 3, GREY, 'scan']]);
+    expect(writes.at(-1)?.setting.tray_type).toBe('PLA');
+    expect(win()).toMatchObject({ status: 'assigned', spool: { id: GREY } });
+  });
+
+  it('writes nothing when the app has the tag on no spool any more', async () => {
+    const { nfc, load, push, writes, assignments, fake, win } = await setup();
+    nfc.place(tag(PETG_TAG));
+    await vi.advanceTimersByTimeAsync(3000);
+    fake.controls.edit(PETG, { attributes: petgUntagged() });
+
+    push(3);
+    await load.idle();
+
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([]);
+    expect(win()).toMatchObject({
+      status: 'failed',
+      failure: { code: 'write_failed', error_code: 'not_found' },
+    });
+  });
+
+  it('sets the slot up from the copy while the app cannot be reached', async () => {
+    const { nfc, load, push, assignments, fake, win } = await setup();
+    nfc.place(tag(PETG_TAG));
+    await vi.advanceTimersByTimeAsync(3000);
+    fake.controls.setFailure('network');
+
+    push(3);
+    await load.idle();
+
+    expect(assignments()).toEqual([[0, 3, PETG, 'scan']]);
+    expect(win()).toMatchObject({ status: 'assigned', spool: { id: PETG } });
   });
 });
 
@@ -717,6 +813,8 @@ describe('cancelling', () => {
     printer.write = () => new Promise((resolve) => (release = resolve));
     nfc.place(tag(PETG_TAG));
     push(3);
+    // The set-up reads the spools fresh from the app first, then writes.
+    await vi.advanceTimersByTimeAsync(0);
 
     const error = await rejection(() => load.cancel());
     expect(error.status).toBe(409);
@@ -3152,6 +3250,8 @@ describe('stopping', () => {
     printer.write = () => new Promise((resolve) => (release = resolve));
     nfc.place(tag(PETG_TAG));
     push(3);
+    // The set-up reads the spools fresh from the app first, then writes.
+    await vi.advanceTimersByTimeAsync(0);
 
     const closed = load.close();
     release(written);

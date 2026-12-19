@@ -1,7 +1,7 @@
 // The spool service over the in-memory fake app: refreshing the copy, lookups and the search, creating and linking.
 
-import { describe, expect, it } from 'vitest';
-import { AppRequestError, type AppInventory } from '../../src/adapters/app/client.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { AppRequestError, type AppInventory, type CallOptions } from '../../src/adapters/app/client.ts';
 import { createFakeApp } from '../../src/adapters/app/fake.ts';
 import { openDatabase } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
@@ -9,18 +9,25 @@ import { AppError } from '../../src/lib/errors.ts';
 import { silentLogger, type Logger } from '../../src/lib/log.ts';
 import { isoNow } from '../../src/lib/time.ts';
 import { createSpoolCopyStore } from '../../src/services/spools/copy.ts';
-import { createSpoolService, SpoolConflictError } from '../../src/services/spools/service.ts';
+import {
+  createSpoolService,
+  SpoolConflictError,
+  type SpoolServiceOptions,
+} from '../../src/services/spools/service.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import { SpoolCreateSchema, SpoolLinkSchema } from '../../src/shared/spools.ts';
 import { capturingLogger } from '../helpers.ts';
 
 const UID = '04A1B2C3D4E5F6'; // the PETG Black of the fake app
+const PETG = 2;
 const NEW_UID = '04C0FFEE123456';
 const OTHER_UID = '04BADC0DE98765';
 const TRAY = '0123456789ABCDEF0123456789ABCDEF'; // the PLA Basic White
 const NEW_TRAY = 'FEDCBA9876543210FEDCBA9876543210';
 
-function setup(options: { app?: AppInventory | null; log?: Logger } = {}) {
+function setup(
+  options: { app?: AppInventory | null; log?: Logger; extra?: Partial<SpoolServiceOptions> } = {},
+) {
   const db = openDatabase(':memory:');
   migrate(db);
   const fake = createFakeApp({ now: () => new Date('2026-12-18T10:00:00Z') });
@@ -32,6 +39,7 @@ function setup(options: { app?: AppInventory | null; log?: Logger } = {}) {
     syncIntervalMinutes: 10,
     log: options.log ?? silentLogger,
     now: () => new Date('2026-12-18T12:00:00Z'),
+    ...options.extra,
   });
   return { db, spools, fake };
 }
@@ -301,6 +309,143 @@ describe('refresh', () => {
   });
 });
 
+describe('fresh reads by tag (owner, 2026-12-19)', () => {
+  /** A clock the test moves, for the fresh reads' windows. */
+  function clock() {
+    let ms = 1_000_000;
+    return { monotonicMs: () => ms, advance: (by: number) => (ms += by) };
+  }
+
+  /** The fake app, counting the list reads and keeping their call options; `hold` makes the next ones wait. */
+  function counted(fake: ReturnType<typeof createFakeApp>) {
+    const calls: (CallOptions | undefined)[] = [];
+    let gate: Promise<void> | null = null;
+    const app = wrapped(fake.inventory, {
+      listFilaments: async (callOptions) => {
+        calls.push(callOptions);
+        const list = await fake.inventory.listFilaments(callOptions);
+        if (gate) await gate;
+        return list;
+      },
+    });
+    return {
+      app,
+      calls,
+      hold(): () => void {
+        let release: () => void = () => undefined;
+        gate = new Promise<void>((resolve) => (release = resolve));
+        return () => {
+          gate = null;
+          release();
+        };
+      },
+    };
+  }
+
+  function freshSetup() {
+    const time = clock();
+    const fake = createFakeApp({ now: () => new Date('2026-12-18T10:00:00Z') });
+    const app = counted(fake);
+    const { spools } = setup({
+      app: app.app,
+      extra: { monotonicMs: time.monotonicMs, freshWaitMs: 50, freshMaxAgeMs: 2000, freshBackoffMs: 15_000 },
+    });
+    return { spools, fake, app, time };
+  }
+
+  it('takes a refresh that began a moment ago as fresh, without asking the app again', async () => {
+    const { spools, app } = freshSetup();
+    await spools.refresh();
+    expect(await spools.fresh()).toBe(true);
+    expect(app.calls).toHaveLength(1);
+  });
+
+  it('reads the app’s current data into the copy, with one attempt and a short time limit', async () => {
+    const { spools, fake, app, time } = freshSetup();
+    await spools.refresh();
+    fake.controls.edit(PETG, { quantity: 427 });
+    time.advance(2000);
+
+    expect(await spools.fresh()).toBe(true);
+
+    expect(spools.findByNfcUid(UID)?.quantity_g).toBe(427);
+    expect(spools.status()).toEqual({ stale: false, syncedAt: '2026-12-18T12:00:00Z' });
+    expect(app.calls).toHaveLength(2);
+    expect(app.calls[1]).toMatchObject({ timeoutMs: 50, retries: 0 });
+  });
+
+  it('serves every read of one moment with one request, and joins one under way', async () => {
+    const { spools, app, time } = freshSetup();
+    await spools.refresh();
+    time.advance(5000);
+    const reads = await Promise.all([spools.fresh(), spools.fresh(), spools.fresh()]);
+    expect(reads).toEqual([true, true, true]);
+    time.advance(500);
+    expect(await spools.fresh()).toBe(true);
+    expect(app.calls).toHaveLength(2);
+  });
+
+  it('answers from the copy when the app is slow, and takes its answer when it comes', async () => {
+    const { spools, fake, app, time } = freshSetup();
+    await spools.refresh();
+    let changes = 0;
+    spools.subscribe(() => (changes += 1));
+    fake.controls.edit(PETG, { quantity: 427 });
+    time.advance(5000);
+    const release = app.hold();
+
+    expect(await spools.fresh()).toBe(false);
+
+    expect(spools.findByNfcUid(UID)?.quantity_g).toBe(930);
+    expect(changes).toBe(0);
+    // A read meanwhile does not wait again for the refresh the app keeps waiting.
+    time.advance(100);
+    expect(await spools.fresh()).toBe(false);
+    expect(app.calls).toHaveLength(2);
+
+    release();
+    await vi.waitFor(() => expect(spools.findByNfcUid(UID)?.quantity_g).toBe(427));
+    expect(changes).toBe(1);
+  });
+
+  it('says the copy is stale while the app cannot be reached, and pauses asking it', async () => {
+    const { spools, fake, app, time } = freshSetup();
+    await spools.refresh();
+    let changes = 0;
+    spools.subscribe(() => (changes += 1));
+    expect(spools.search('', 50).stale).toBe(false);
+    fake.controls.setFailure('network');
+    time.advance(5000);
+
+    expect(await spools.fresh()).toBe(false);
+
+    expect(spools.status()).toEqual({ stale: true, syncedAt: '2026-12-18T12:00:00Z' });
+    expect(spools.search('', 50)).toMatchObject({ stale: true, synced_at: '2026-12-18T12:00:00Z' });
+    // The copy still answers, and whoever shows it hears that it is stale now.
+    expect(spools.findByNfcUid(UID)?.name).toBe('PETG Black');
+    expect(changes).toBe(1);
+    // Within the pause the copy answers at once.
+    time.advance(5000);
+    expect(await spools.fresh()).toBe(false);
+    expect(app.calls).toHaveLength(2);
+
+    fake.controls.setFailure(null);
+    time.advance(10_000);
+    expect(await spools.fresh()).toBe(true);
+    expect(app.calls).toHaveLength(3);
+    expect(spools.status().stale).toBe(false);
+    expect(changes).toBe(2);
+  });
+
+  it('is stale before the first refresh, and with the access off answers from the copy at once', async () => {
+    const { spools } = freshSetup();
+    expect(spools.status()).toEqual({ stale: true, syncedAt: null });
+    const off = setup({ app: null }).spools;
+    expect(await off.fresh()).toBe(false);
+    expect(off.status()).toEqual({ stale: true, syncedAt: null });
+  });
+});
+
 describe('lookups and search', () => {
   it('finds a spool by its tag UID in any case and by its Bambu spool ID', async () => {
     const { spools } = setup();
@@ -332,7 +477,11 @@ describe('lookups and search', () => {
     expect(spools.search('pla polymaker', 50).spools.map((s) => s.name)).toEqual(['PLA Matte Grey']);
     expect(spools.search('#1a1a', 50).spools.map((s) => s.name)).toEqual(['PETG Black']);
     expect(spools.search('', 1).spools).toHaveLength(1);
-    expect(spools.search('nylon', 50)).toEqual({ spools: [], synced_at: '2026-12-18T12:00:00Z' });
+    expect(spools.search('nylon', 50)).toEqual({
+      spools: [],
+      synced_at: '2026-12-18T12:00:00Z',
+      stale: false,
+    });
   });
 });
 

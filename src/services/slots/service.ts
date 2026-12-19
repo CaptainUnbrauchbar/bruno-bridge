@@ -22,9 +22,11 @@
 //   - Read-only (the replay of a recording): no watcher, and no assignment changes through the API (503).
 //   - Before a print starts, the control service selects the K profiles of the used slots again
 //     (`assignedProfiles`): every slot with a spool the bridge wrote, never one with an original Bambu spool.
-//   - The spool shown in a slot is the copy's: every assignment refreshes the copy (the spool may have been weighed
-//     or changed in the app since the last refresh), and every change of the copy sends the list again (event
-//     `null`), so that the panel shows the app's values without waiting for the next assignment.
+//   - The spool shown in a slot is the app's, read fresh by its tag ID (owner, 2026-12-19; `SpoolService.fresh`): an
+//     assignment reads the app first and writes the slot from what it says; the list answers from the copy at once
+//     (`spools_stale` says when that is all there is, the app being unreachable) and `freshen` – the panel opening
+//     the AMS view, a live client connecting – asks the app in the background. Every assignment does too, and every
+//     change of the copy sends the list again (event `null`), so the panel shows the app's values without waiting.
 
 import { conflict, notFound, unavailable } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
@@ -60,6 +62,11 @@ export type SlotListener = (event: SlotEvent | null, list: SlotList) => void;
 export interface SlotService {
   /** Every slot the printer reports and the external holder, with its assignment and spool. */
   list(): SlotList;
+  /**
+   * Asks the app for the spools' current data in the background (`SpoolService.fresh`), for a list about to be
+   * shown: a copy that changes sends the list again. Never waits and never throws; nothing in the replay.
+   */
+  freshen(): void;
   /**
    * Puts a spool of the copy into a slot (see the rules above). `source` says how a written slot's assignment is
    * kept: `manual` (the default) or `scan` (the load window after an NFC scan); a slot with an original Bambu spool
@@ -259,11 +266,14 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       trayId: EXTERNAL_TRAY_ID,
     });
     const ordered = [...addresses.values()].sort((a, b) => a.amsId - b.amsId || a.trayId - b.trayId);
+    const copy = spools.status();
     return {
       slots: ordered.map(({ amsId, trayId }) =>
         viewOf(amsId, trayId, findSlot(observed, { amsId, trayId }), rows.get(key(amsId, trayId)) ?? null),
       ),
       ...freshnessOf(observation),
+      spools_stale: copy.stale,
+      spools_synced_at: copy.syncedAt,
     };
   }
 
@@ -318,14 +328,14 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   }
 
   /**
-   * Refreshes the copy after an assignment, in the background: the spool may have been weighed or changed in the app
-   * since the last refresh, and the slot would show its old values until the next one (to-do
-   * `spool-copy-stale-weight`). The copy's change sends the list again. A refresh under way may have read its list
-   * before the change, so one more follows it; a failed one keeps the copy and is logged by the spool service.
+   * Reads the spools fresh from the app after an assignment, in the background: the spool may have been weighed or
+   * changed in the app since (to-do `spool-copy-stale-weight`). An assignment through `assign` has just read them,
+   * so this is the same read; one by the watcher asks anew. The copy's change sends the list again; a failure keeps
+   * the copy and is logged by the spool service.
    */
   function refreshSpools(): void {
     if (options.readOnly || !spools.state().configured) return;
-    spools.refresh({ after: true }).catch(() => undefined);
+    void spools.fresh();
   }
 
   function currentView(amsId: number, trayId: number): Slot {
@@ -381,9 +391,13 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   return {
     list,
 
+    freshen: refreshSpools,
+
     async assign({ ams_id: amsId, tray_id: trayId }, spoolId, { source: writtenAs = 'manual' } = {}) {
       requireWritable();
       validateSlotAddress({ amsId, trayId });
+      // The slot is written from the app's current data of the spool, the copy only while the app cannot be reached.
+      if (spools.state().configured) await spools.fresh();
       const observation = source.current();
       if (!observation?.fresh) {
         // Connected and reporting, but the slots have not been said since the connect: its own text.

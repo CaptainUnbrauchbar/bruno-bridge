@@ -129,7 +129,8 @@ export function spoolRoutes({ spools, outbox = null, defaultLanguage }: SpoolRou
       summary: 'Search the spool copy',
       description:
         'The spools of the copy whose name, material, colour, colour code or maker contain every word of `q`, ' +
-        "by name – for the panel's “link an existing spool” dialog. Answers from the copy, without the app.",
+        "by name – for the panel's “link an existing spool” dialog. Reads the spools fresh from the app first " +
+        '(a few seconds at most); while the app cannot be reached it answers from the copy, with `stale` `true`.',
       request: { query: SpoolSearchQuerySchema },
       responses: {
         200: jsonContent(SpoolListSchema, 'The spools found'),
@@ -137,8 +138,9 @@ export function spoolRoutes({ spools, outbox = null, defaultLanguage }: SpoolRou
         503: errorResponses[503],
       },
     }),
-    (c) => {
+    async (c) => {
       const { q, limit } = c.req.valid('query');
+      await spools.fresh();
       return c.json(spools.search(q, limit), 200);
     },
   );
@@ -151,7 +153,8 @@ export function spoolRoutes({ spools, outbox = null, defaultLanguage }: SpoolRou
       tags: ['Spools'],
       summary: 'The spool of a tag',
       description:
-        'The spool of the copy whose NFC tag has this UID. Answers from the copy, without the app.',
+        'The spool whose NFC tag has this UID: read fresh from the app first (a few seconds at most), from the ' +
+        'copy while the app cannot be reached.',
       request: { params: NfcUidParamSchema },
       responses: {
         200: jsonContent(SpoolSchema, 'The spool'),
@@ -160,7 +163,11 @@ export function spoolRoutes({ spools, outbox = null, defaultLanguage }: SpoolRou
         503: errorResponses[503],
       },
     }),
-    (c) => c.json(spools.byNfcUid(c.req.valid('param').uid), 200),
+    async (c) => {
+      const { uid } = c.req.valid('param');
+      await spools.fresh();
+      return c.json(spools.byNfcUid(uid), 200);
+    },
   );
 
   app.openapi(
@@ -171,8 +178,8 @@ export function spoolRoutes({ spools, outbox = null, defaultLanguage }: SpoolRou
       tags: ['Spools'],
       summary: 'The spool of an original Bambu spool',
       description:
-        'The spool of the copy with this Bambu spool ID (`tray_uuid` as the AMS reports it). Answers from the ' +
-        'copy, without the app.',
+        'The spool with this Bambu spool ID (`tray_uuid` as the AMS reports it): read fresh from the app first ' +
+        '(a few seconds at most), from the copy while the app cannot be reached.',
       request: { params: TrayUuidParamSchema },
       responses: {
         200: jsonContent(SpoolSchema, 'The spool'),
@@ -181,7 +188,11 @@ export function spoolRoutes({ spools, outbox = null, defaultLanguage }: SpoolRou
         503: errorResponses[503],
       },
     }),
-    (c) => c.json(spools.byTrayUuid(c.req.valid('param').uuid), 200),
+    async (c) => {
+      const { uuid } = c.req.valid('param');
+      await spools.fresh();
+      return c.json(spools.byTrayUuid(uuid), 200);
+    },
   );
 
   app.openapi(

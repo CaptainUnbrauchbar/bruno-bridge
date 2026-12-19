@@ -9,6 +9,14 @@
 //
 // Later work builds on the same client: the outbox of usage bookings and events (AP-27, AP-34) and the slot
 // assignment (AP-33), which reads spools of the copy through `find`/`findByTrayUuid`.
+//
+// **Fresh by tag (owner, 2026-12-19):** the app is the source of a spool's data, matched by its tag ID; the copy is
+// only the fallback while the app cannot be reached. Every read that acts on spool data – a slot assignment, the load
+// window's set-up, the release pre-flight, a lookup by tag – first asks for the app's current list (`fresh`): one
+// attempt with a short time limit (`SPOOL_FRESH_WAIT_MS`), shared by every caller within `SPOOL_FRESH_MAX_AGE_MS`,
+// written into the copy on success. Whoever cannot wait (a panel render, a live push) reads the copy at once and
+// starts `fresh` in the background: a copy that changed tells the listeners, which push it. `status().stale` says
+// that the copy speaks for the app no longer (its last refresh failed, none ever succeeded, or the access is off).
 
 import type { Database } from '../../db/database.ts';
 import {
@@ -98,6 +106,16 @@ export type SpoolService = {
    * told). Answers from the copy also while the access is off.
    */
   setQuantity(id: number, quantityG: number): void;
+  /**
+   * Brings the copy up to the app's state before a read that acts on spool data: joins a refresh under way, takes
+   * one that began within `SPOOL_FRESH_MAX_AGE_MS`, or asks the app once with a short time limit. Never throws and
+   * never waits longer than `SPOOL_FRESH_WAIT_MS`: a slow app goes on in the background, and the copy that changes
+   * then tells the listeners. Resolves `true` when the copy now holds the app's state, `false` when the read answers
+   * from the copy (the app unreachable, slow, refusing, or the access off).
+   */
+  fresh(): Promise<boolean>;
+  /** Whether the copy speaks for the app now (`SpoolCopyStatus`). */
+  status(): SpoolCopyStatus;
   /** The first refresh and the periodic ones. Never throws. */
   start(): void;
   /** Stops the periodic refresh and ends requests under way. */
@@ -124,6 +142,30 @@ export type SpoolServiceOptions = {
   syncIntervalMinutes: number;
   log: Logger;
   now?: () => Date;
+  /** A clock that never jumps, in milliseconds, for the waits of `fresh`. Default `performance.now()`. */
+  monotonicMs?: () => number;
+  /** Overrides of `SPOOL_FRESH_WAIT_MS`, `SPOOL_FRESH_MAX_AGE_MS` and `SPOOL_FRESH_BACKOFF_MS` (tests). */
+  freshWaitMs?: number;
+  freshMaxAgeMs?: number;
+  freshBackoffMs?: number;
+};
+
+/** How long a fresh read (`fresh`) waits for the app before it answers from the copy. */
+export const SPOOL_FRESH_WAIT_MS = 2500;
+/** A refresh that began this recently serves every fresh read meanwhile: one render or one release asks once. */
+export const SPOOL_FRESH_MAX_AGE_MS = 2000;
+/** After the app could not be reached, fresh reads answer from the copy at once for this long. */
+export const SPOOL_FRESH_BACKOFF_MS = 15_000;
+
+/** Whether the spool data is the app's, as the API says it beside the spools it shows. */
+export type SpoolCopyStatus = {
+  /**
+   * The data comes from the copy while the app cannot be reached: its last refresh failed, none ever succeeded, or
+   * the access is off.
+   */
+  stale: boolean;
+  /** When the copy last took the app's state; `null` never. */
+  syncedAt: string | null;
 };
 
 /** Failures of a request that never reached the app. */
@@ -159,6 +201,10 @@ const words = (query: string) =>
 export function createSpoolService(options: SpoolServiceOptions): SpoolService {
   const { db, app, source, syncIntervalMinutes, log } = options;
   const now = options.now ?? (() => new Date());
+  const nowMs = options.monotonicMs ?? (() => performance.now());
+  const freshWaitMs = options.freshWaitMs ?? SPOOL_FRESH_WAIT_MS;
+  const freshMaxAgeMs = options.freshMaxAgeMs ?? SPOOL_FRESH_MAX_AGE_MS;
+  const freshBackoffMs = options.freshBackoffMs ?? SPOOL_FRESH_BACKOFF_MS;
   const store = createSpoolCopyStore(db);
   const stop = new AbortController();
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -170,6 +216,12 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
   let failingSince: AppFailure | null = null;
   let refreshed = false;
   const listeners = new Set<() => void>();
+  /** When the refresh under way began (monotonic ms); `null` while none runs. */
+  let runningSinceMs: number | null = null;
+  /** When the last refresh began (monotonic ms) and whether it succeeded; `null` before the first ended. */
+  let lastAttempt: { atMs: number; ok: boolean | null } | null = null;
+  /** When a refresh last found the app unreachable (monotonic ms); `null` once one reached it again. */
+  let unreachedAtMs: number | null = null;
 
   /** Tells the listeners that the copy changed. A listener that fails is logged, never the caller's problem. */
   function notify(): void {
@@ -189,6 +241,20 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
 
   const callOptions = (language?: Language): CallOptions => ({ signal: stop.signal, language });
 
+  function status(): SpoolCopyStatus {
+    const sync = store.sync();
+    return {
+      stale: app === null || sync.lastSuccessAt === null || sync.lastError !== null,
+      syncedAt: sync.lastSuccessAt,
+    };
+  }
+
+  /** What the listeners show of the copy: its rows without the time of the refresh, and whether it is stale. */
+  function shown(): string {
+    const rows = store.all().map((row) => ({ ...row, synced_at: null }));
+    return JSON.stringify([status().stale, rows]);
+  }
+
   function noteOutcome(error: unknown | null): void {
     reachable = error === null ? true : !UNREACHED.has(failureOf(error));
   }
@@ -202,19 +268,28 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
     return [...byId.values()];
   }
 
-  async function runRefresh(): Promise<void> {
+  /**
+   * `quick`: one attempt with the short time limit of a fresh read (`fresh`), not the client's retries. The listeners
+   * hear of a refresh only when what they show changed: a spool's values, the spools there are, or whether the copy
+   * is stale – a fresh read before every render must not push the same list again and again.
+   */
+  async function runRefresh(quick: boolean): Promise<void> {
     const appInventory = client();
     const attemptAt = isoNow(now());
+    const before = shown();
     writesDuringRefresh = [];
     // A booking answered while the list is on its way is newer than the list: the copy keeps it.
     store.beginRefresh();
     try {
-      const { items, skipped } = await appInventory.listFilaments(callOptions());
+      const { items, skipped } = await appInventory.listFilaments(
+        quick ? { ...callOptions(), timeoutMs: freshWaitMs, retries: 0 } : callOptions(),
+      );
       noteOutcome(null);
+      unreachedAtMs = null;
       const syncedAt = isoNow(now());
       const { rows, duplicates } = rowsOf(mergeWrites(items, writesDuringRefresh), syncedAt);
       store.replaceAll(rows, attemptAt, syncedAt);
-      notify();
+      if (shown() !== before) notify();
       if (failingSince) log.info('The app is reachable again', { after: failingSince });
       failingSince = null;
       // The first refresh of the process is worth a line: it shows that the access works.
@@ -227,7 +302,10 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
     } catch (error) {
       noteOutcome(error);
       const failure = failureOf(error);
+      if (UNREACHED.has(failure)) unreachedAtMs = nowMs();
       store.recordFailure(attemptAt, failure);
+      // The copy speaks for the app no longer: whoever shows it says so.
+      if (shown() !== before) notify();
       // The first failure of a row is a warning; the same one again every few minutes is not news.
       if (failure !== failingSince && failure !== 'aborted') {
         log.warn('Refreshing the spool copy from the app failed; the copy stays as it is', {
@@ -245,7 +323,10 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
   /** The refresh that follows the one under way (`refresh({ after: true })`); `null` when none is asked for. */
   let following: Promise<void> | null = null;
 
-  function refresh({ after = false }: { after?: boolean } = {}): Promise<void> {
+  function refresh({
+    after = false,
+    quick = false,
+  }: { after?: boolean; quick?: boolean } = {}): Promise<void> {
     if (running && after) {
       following ??= running
         .catch(() => undefined)
@@ -258,11 +339,57 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       return following;
     }
     if (!running) {
-      running = runRefresh().finally(() => {
-        running = null;
-      });
+      const attempt: { atMs: number; ok: boolean | null } = { atMs: nowMs(), ok: null };
+      lastAttempt = attempt;
+      runningSinceMs = attempt.atMs;
+      running = runRefresh(quick)
+        .then(
+          () => {
+            attempt.ok = true;
+          },
+          (error: unknown) => {
+            attempt.ok = false;
+            throw error;
+          },
+        )
+        .finally(() => {
+          running = null;
+          runningSinceMs = null;
+        });
     }
     return running;
+  }
+
+  /** Resolves with whether `work` succeeded within `ms`; `false` once the time is up (the work goes on). */
+  function within(work: Promise<void>, ms: number): Promise<boolean> {
+    if (ms <= 0) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), ms);
+      timer.unref?.();
+      work.then(
+        () => {
+          clearTimeout(timer);
+          resolve(true);
+        },
+        () => {
+          clearTimeout(timer);
+          resolve(false);
+        },
+      );
+    });
+  }
+
+  function fresh(): Promise<boolean> {
+    if (!app || stop.signal.aborted) return Promise.resolve(false);
+    const at = nowMs();
+    // A refresh under way: what is left of its time. One the app has kept waiting longer is not waited for.
+    if (running && runningSinceMs !== null) return within(running, runningSinceMs + freshWaitMs - at);
+    // One that began a moment ago serves every read of the same render or release.
+    if (lastAttempt && at - lastAttempt.atMs < freshMaxAgeMs) return Promise.resolve(lastAttempt.ok === true);
+    // The app could not be reached a moment ago: the copy answers at once; the periodic refresh and the next
+    // fresh read after the pause try again.
+    if (unreachedAtMs !== null && at - unreachedAtMs < freshBackoffMs) return Promise.resolve(false);
+    return within(refresh({ quick: true }), freshWaitMs);
   }
 
   /** Puts the app's answer into the copy at once. */
@@ -390,7 +517,11 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       };
     },
 
-    refresh,
+    refresh: (refreshOptions) => refresh({ after: refreshOptions?.after ?? false }),
+
+    fresh,
+
+    status,
 
     subscribe(listener) {
       listeners.add(listener);
@@ -466,7 +597,8 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
         })
         .slice(0, limit)
         .map(spoolOf);
-      return { spools: hits, synced_at: store.sync().lastSuccessAt };
+      const copy = status();
+      return { spools: hits, synced_at: copy.syncedAt, stale: copy.stale };
     },
 
     async create(input, { language } = {}) {
@@ -598,6 +730,8 @@ export function offSpoolService(
     refresh: async () => {
       throw off();
     },
+    fresh: async () => false,
+    status: () => ({ stale: true, syncedAt: null }),
     subscribe: () => () => undefined,
     setQuantity: () => undefined,
     start: () => undefined,
