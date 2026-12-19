@@ -76,6 +76,7 @@ import {
   loadBannerWindow,
   loadCountdownHeld,
   loadSlotChoices,
+  loadWindowKey,
   materialChips,
   moveOptions,
   openSpoolRecord,
@@ -150,6 +151,7 @@ import {
   spoolCandidates,
   spoolFill,
   spoolWithTag,
+  staleLoadState,
   tagFacts,
   tagLinkCandidates,
   tagWritePlan,
@@ -316,10 +318,10 @@ let stopped = false;
 /** The load window's state of the last `spool_load` message or read; `null` before one. */
 let latestLoad = null;
 const loadBanner = {
-  /** The window the banner shows; `null` while hidden. */
-  shownId: null,
-  /** The window the person closed or cancelled: it does not come back. */
-  dismissedId: null,
+  /** The window the banner shows (`loadWindowKey`); `null` while hidden. */
+  shownKey: null,
+  /** The window the person closed or cancelled (`loadWindowKey`): it does not come back. */
+  dismissedKey: null,
   /** The slot choice by hand is open. */
   choosing: false,
   /** The refusal of the last action, shown in the banner until the next one. */
@@ -327,7 +329,7 @@ const loadBanner = {
   /** An action of the banner is under way. */
   busy: false,
   closeTimer: 0,
-  /** The window whose closing is timed. */
+  /** The window whose closing is timed (`loadWindowKey`). */
   closeFor: null,
   /** The seconds left as last seen (`loadCountdownHeld`). */
   track: null,
@@ -2610,24 +2612,28 @@ function tagWorkBack() {
 // One banner for every spool that is loaded (the owner's variant A of 2026-12-19): a known tag held to the reader,
 // or a tag just linked and written in the link sheet, opens the load window, and the banner below the workspace shows it – the
 // spool, the seconds left with a draining bar, "Choose slot" (`PUT /api/spool-load/slot`) and "Cancel" (`DELETE
-// /api/spool-load`), the reading and writing steps, and how it ended. It follows its own window by ID: a new window
-// replaces it, an ended one stays until "Close" (an assigned spool closes by itself after LOAD_BANNER_CLOSE_MS). The
+// /api/spool-load`), the reading and writing steps, and how it ended. It follows its own window by its ID and opening
+// time (`loadWindowKey`: the bridge counts the IDs from its start): a new window replaces it, an ended one stays until
+// "Close" (an assigned spool closes by itself after LOAD_BANNER_CLOSE_MS, once its tag is stored). The
 // workspace shrinks while it shows and the AMS rows give up their spare height, so no slot and no print control is
 // covered. While the window is open the state is read every second as well: the live feed sends it only at events,
-// and the seconds left stand still during a filament change.
+// and the seconds left stand still during a filament change; while the panel polls, with every snapshot. A state
+// that shows an ended window open again is an older answer and is left aside (`staleLoadState`).
 
 function applyLoadState(state) {
   if (!state || typeof state !== 'object') return;
+  // An answer that was under way while the live feed told the window's end (the slot choice's, a read) is older.
+  if (staleLoadState(latestLoad, state)) return;
   latestLoad = state;
   renderLoadBanner();
 }
 
 function shownLoadWindow() {
-  return loadBannerWindow(latestLoad, loadBanner.shownId, loadBanner.dismissedId);
+  return loadBannerWindow(latestLoad, loadBanner.shownKey, loadBanner.dismissedKey);
 }
 
-function dismissLoadBanner(id) {
-  loadBanner.dismissedId = id;
+function dismissLoadBanner(key) {
+  loadBanner.dismissedKey = key;
   renderLoadBanner();
 }
 
@@ -2671,18 +2677,19 @@ function renderLoadBanner() {
     stopLoadPoll();
     clearTimeout(loadBanner.closeTimer);
     loadBanner.closeFor = null;
-    loadBanner.shownId = null;
+    loadBanner.shownKey = null;
     loadBanner.choosing = false;
     return;
   }
-  if (w.id !== loadBanner.shownId) {
+  const key = loadWindowKey(w);
+  if (key !== loadBanner.shownKey) {
     loadBanner.choosing = false;
     loadBanner.error = null;
     loadBanner.track = null;
     clearTimeout(loadBanner.closeTimer);
     loadBanner.closeFor = null;
   }
-  loadBanner.shownId = w.id;
+  loadBanner.shownKey = key;
   const view = loadBannerView(w, latestLoad?.window_seconds, t, lang);
   if (!view.choose) loadBanner.choosing = false;
   const choosing = loadBanner.choosing;
@@ -2725,7 +2732,7 @@ function renderLoadBanner() {
   const slotsEl = $('lb-slots');
   slotsEl.hidden = !choosing;
   const choices = choosing ? loadSlotChoices(latestSlots, w, t) : [];
-  const slotsKey = choosing ? `${w.id}|${loadBanner.busy}|${JSON.stringify(choices)}` : '';
+  const slotsKey = choosing ? `${key}|${loadBanner.busy}|${JSON.stringify(choices)}` : '';
   if (slotsKey !== loadBanner.slotsKey) {
     loadBanner.slotsKey = slotsKey;
     slotsEl.replaceChildren(
@@ -2735,7 +2742,7 @@ function renderLoadBanner() {
         button.className = 'btn btn-secondary lb-slot';
         button.textContent = choice.code;
         button.disabled = !choice.enabled || loadBanner.busy || stopped;
-        button.addEventListener('click', () => void chooseLoadSlot(w.id, choice.amsId, choice.trayId));
+        button.addEventListener('click', () => void chooseLoadSlot(key, choice.amsId, choice.trayId));
         return button;
       }),
     );
@@ -2761,27 +2768,31 @@ function renderLoadBanner() {
   close.hidden = !view.close;
   close.textContent = t.close;
 
-  if (view.autoClose && loadBanner.closeFor !== w.id) {
-    loadBanner.closeFor = w.id;
+  if (view.autoClose && loadBanner.closeFor !== key) {
+    loadBanner.closeFor = key;
     clearTimeout(loadBanner.closeTimer);
     loadBanner.closeTimer = setTimeout(() => {
-      if (loadBanner.shownId === w.id) dismissLoadBanner(w.id);
+      if (loadBanner.shownKey === key) dismissLoadBanner(key);
     }, LOAD_BANNER_CLOSE_MS);
+  } else if (!view.autoClose && loadBanner.closeFor === key) {
+    // A note on the stored tag came after all: the banner stays until it is closed.
+    clearTimeout(loadBanner.closeTimer);
+    loadBanner.closeFor = null;
   }
   if (['waiting', 'reading', 'writing'].includes(view.status)) startLoadPoll();
   else stopLoadPoll();
 }
 
 /** Runs an action of the banner for its window; a refusal is shown in the banner. */
-async function loadBannerAction(id, run) {
-  if (loadBanner.busy || stopped || loadBanner.shownId !== id) return;
+async function loadBannerAction(key, run) {
+  if (loadBanner.busy || stopped || loadBanner.shownKey !== key) return;
   loadBanner.busy = true;
   loadBanner.error = null;
   renderLoadBanner();
   try {
     await run();
   } catch (error) {
-    if (!refusal(error) && loadBanner.shownId === id) {
+    if (!refusal(error) && loadBanner.shownKey === key) {
       loadBanner.error = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
     }
   } finally {
@@ -2791,16 +2802,16 @@ async function loadBannerAction(id, run) {
 }
 
 function cancelLoadWindow() {
-  const id = loadBanner.shownId;
-  if (id === null) return;
-  void loadBannerAction(id, async () => {
+  const key = loadBanner.shownKey;
+  if (key === null) return;
+  void loadBannerAction(key, async () => {
     await apiDelete('/api/spool-load');
-    dismissLoadBanner(id);
+    dismissLoadBanner(key);
   });
 }
 
-function chooseLoadSlot(id, amsId, trayId) {
-  void loadBannerAction(id, async () => {
+function chooseLoadSlot(key, amsId, trayId) {
+  void loadBannerAction(key, async () => {
     const state = await apiPut('/api/spool-load/slot', { ams_id: amsId, tray_id: trayId });
     loadBanner.choosing = false;
     applyLoadState(state);
@@ -2808,7 +2819,7 @@ function chooseLoadSlot(id, amsId, trayId) {
 }
 
 function toggleLoadSlotChoice() {
-  if (loadBanner.shownId === null || loadBanner.busy) return;
+  if (loadBanner.shownKey === null || loadBanner.busy) return;
   loadBanner.choosing = !loadBanner.choosing;
   loadBanner.error = null;
   renderLoadBanner();
@@ -4177,7 +4188,7 @@ $('btn-tag-work-back').addEventListener('click', () => tagWorkBack());
 $('btn-lb-choose').addEventListener('click', () => toggleLoadSlotChoice());
 $('btn-lb-cancel').addEventListener('click', () => cancelLoadWindow());
 $('btn-lb-close').addEventListener('click', () => {
-  if (loadBanner.shownId !== null) dismissLoadBanner(loadBanner.shownId);
+  if (loadBanner.shownKey !== null) dismissLoadBanner(loadBanner.shownKey);
 });
 $('btn-tag-work-main').addEventListener('click', () => tagWorkMain());
 
@@ -4317,6 +4328,8 @@ async function pollLoop(generation) {
       applySnapshot(snapshot);
       // Without the live feed no `plug` messages arrive: read the plug with each snapshot.
       void refreshPlug();
+      // Nor `spool_load` messages: read the load window too, so a scan shows its banner while the panel polls.
+      void pollLoad();
       // While polling: every BUILD_CHECK_MS, and at once when the bridge is back.
       maybeCheckBuild(wasDown);
     } catch (error) {
