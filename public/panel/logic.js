@@ -399,19 +399,37 @@ export const TEXTS = {
     tagHolding: 'Keep holding the tag …',
     tagAwaitingTap: 'waiting',
     tagWriteFailed: (reason) => (reason ? `Tag not written: ${reason}` : 'Tag not written.'),
-    tagNotWritten: (reason) => `Tag not written (${reason}).`,
     tagLinkStands: 'The link stands: the bridge knows the spool by the tag ID.',
     tagWriteRetry: 'Write again',
-    tagKnown: 'This tag already belongs to this spool.',
-    tagPushIn: (seconds) =>
-      seconds ? `Push the spool into a slot within ${seconds} s.` : 'Push the spool into a slot.',
-    tagNoWindow: 'No load window: hold the tag to the reader again to load the spool.',
     tagBackToList: '← List',
-    tagCancelLoad: 'Cancel',
-    tagLoadAssigned: (slot) => `Assigned to ${slot}.`,
-    tagLoadExpired: 'Time is up: hold the tag to the reader again to load the spool.',
-    tagLoadCancelled: 'Loading cancelled.',
-    tagLoadFailed: 'Loading failed.',
+    loadWaiting: 'waiting',
+    loadReading: 'reading',
+    loadWriting: 'writing',
+    loadAssigned: 'assigned',
+    loadUnknown: 'unknown',
+    loadExpired: 'expired',
+    loadCancelled: 'cancelled',
+    loadFailed: 'failed',
+    loadPush: 'Push the spool into a slot.',
+    loadPushBambu: 'Push the Bambu spool into an AMS slot.',
+    loadBambuSpool: 'Bambu spool',
+    loadLeft: (seconds) => `${seconds} s left`,
+    loadHeld: (seconds) => `${seconds} s left · on hold`,
+    loadCandidates: 'Several slots filled at once: choose one.',
+    loadChoose: 'Choose slot',
+    loadChooseHint: 'Which slot holds the spool?',
+    loadChooseBack: '← Back',
+    loadCancel: 'Cancel',
+    loadReadingLine: (slot) => `${slot} · The AMS reads the spool.`,
+    loadWritingLine: (slot) => `${slot} · Writing the slot and the K profile.`,
+    loadAssigningBambu: (slot) => `${slot} · Assigning the Bambu spool.`,
+    loadAssignedLine: (slot, k) => (k ? `Assigned to ${slot} · ${k}` : `Assigned to ${slot}`),
+    loadClosing: (seconds) => `Closes in ${seconds} s.`,
+    loadUnknownLine: (slot) => `${slot}: Bambu spool not in the inventory. Link it in the slot details.`,
+    loadExpiredLine: 'No spool pushed in. Hold the tag to the reader again to load it.',
+    loadCancelledLine: 'Loading cancelled.',
+    loadReplacedLine: 'Another tag was scanned.',
+    loadFailedLine: 'Loading failed.',
     backTo: (label) => `← ${label}`,
     progressAssign: 'writing',
     progressAssignHint: 'Write slot · printer confirms · K profile. Takes a few seconds.',
@@ -855,19 +873,37 @@ export const TEXTS = {
     tagHolding: 'Tag halten …',
     tagAwaitingTap: 'wartet',
     tagWriteFailed: (reason) => (reason ? `Tag nicht beschrieben: ${reason}` : 'Tag nicht beschrieben.'),
-    tagNotWritten: (reason) => `Tag nicht beschrieben (${reason}).`,
     tagLinkStands: 'Die Verknüpfung steht: Die Bridge erkennt die Spule an der Tag-ID.',
     tagWriteRetry: 'Erneut schreiben',
-    tagKnown: 'Dieser Tag gehört schon zu dieser Spule.',
-    tagPushIn: (seconds) =>
-      seconds ? `Spule innerhalb von ${seconds} s in ein Fach schieben.` : 'Spule in ein Fach schieben.',
-    tagNoWindow: 'Kein Ladefenster: Tag erneut an den Leser halten, um die Spule zu laden.',
     tagBackToList: '← Liste',
-    tagCancelLoad: 'Abbrechen',
-    tagLoadAssigned: (slot) => `${slot} zugeordnet.`,
-    tagLoadExpired: 'Zeit abgelaufen: Tag erneut an den Leser halten, um die Spule zu laden.',
-    tagLoadCancelled: 'Laden abgebrochen.',
-    tagLoadFailed: 'Laden fehlgeschlagen.',
+    loadWaiting: 'wartet',
+    loadReading: 'liest',
+    loadWriting: 'schreibt',
+    loadAssigned: 'zugeordnet',
+    loadUnknown: 'unbekannt',
+    loadExpired: 'abgelaufen',
+    loadCancelled: 'abgebrochen',
+    loadFailed: 'fehlgeschlagen',
+    loadPush: 'Spule in ein Fach schieben.',
+    loadPushBambu: 'Bambu-Spule in ein AMS-Fach schieben.',
+    loadBambuSpool: 'Bambu-Spule',
+    loadLeft: (seconds) => `noch ${seconds} s`,
+    loadHeld: (seconds) => `noch ${seconds} s · angehalten`,
+    loadCandidates: 'Mehrere Fächer gleichzeitig belegt: eines wählen.',
+    loadChoose: 'Fach wählen',
+    loadChooseHint: 'In welchem Fach steckt die Spule?',
+    loadChooseBack: '← Zurück',
+    loadCancel: 'Abbrechen',
+    loadReadingLine: (slot) => `${slot} · Das AMS liest die Spule.`,
+    loadWritingLine: (slot) => `${slot} · Fach und K-Profil werden geschrieben.`,
+    loadAssigningBambu: (slot) => `${slot} · Bambu-Spule wird zugeordnet.`,
+    loadAssignedLine: (slot, k) => (k ? `${slot} zugeordnet · ${k}` : `${slot} zugeordnet`),
+    loadClosing: (seconds) => `Schließt in ${seconds} s.`,
+    loadUnknownLine: (slot) => `${slot}: Bambu-Spule nicht im Inventar. In den Fachdetails verknüpfen.`,
+    loadExpiredLine: 'Keine Spule eingeschoben. Tag erneut an den Leser halten, um sie zu laden.',
+    loadCancelledLine: 'Laden abgebrochen.',
+    loadReplacedLine: 'Ein anderer Tag wurde gescannt.',
+    loadFailedLine: 'Laden fehlgeschlagen.',
     backTo: (label) => `← ${label}`,
     progressAssign: 'schreibt',
     progressAssignHint: 'Fach schreiben · Drucker bestätigt · K-Profil. Dauert ein paar Sekunden.',
@@ -2790,9 +2826,9 @@ export function filterCandidates(candidates, material) {
 // --- an unknown tag on the reader: the link sheet ------------------------------------------------------------------
 
 /**
- * The UID of a tag a person placed that no spool has: the load window's `no_window` event with the reason
- * `unknown_tag` (an NTAG; the bridge has already left out a tag found on the reader at its start or found again),
- * or `null` for any other event.
+ * The UID of a tag a person held to the reader that no spool has: the load window's `no_window` event with the
+ * reason `unknown_tag` (an NTAG, scanned or tapped again; the bridge has already left out a tag found on the reader
+ * at its start or lost by it for a moment), or `null` for any other event.
  */
 export function unknownTagUid(event) {
   if (event?.kind !== 'no_window' || event.reason !== 'unknown_tag') return null;
@@ -2947,41 +2983,175 @@ export function tagWritePlan(tag) {
   return { write: true, replace: tag?.kind === 'openspool' || tag?.kind === 'ntag_other_content' };
 }
 
+// --- the load window's banner ---------------------------------------------------------------------------------------
+
+/** How long the banner stays after its spool was assigned. */
+export const LOAD_BANNER_CLOSE_MS = 4_000;
+/** The seconds left that did not change for this long: the window's time stands still (a filament change). */
+export const LOAD_COUNTDOWN_HELD_MS = 2_500;
+
+/** The states of a load window that is open. */
+const LOAD_OPEN = ['waiting', 'reading', 'writing'];
+
 /**
- * How the load window answered `POST /api/spool-load` after the link: `{ opened, seconds, windowId }` with the
- * seconds the window waits (its own, else the configured length) and its ID, or `{ opened: false, reason }`.
+ * The window the banner shows, from a `spool_load` state: an open window always (a new scan or window replaces
+ * the banner), an ended one only when the banner was showing that very window (`shownId`), and never one the person
+ * closed (`dismissedId`). `null`: no banner.
  */
-export function loadWindowOutcome(result) {
-  if (result?.opened === true) {
-    const own = result.state?.window?.expires_in_seconds;
-    const seconds =
-      typeof own === 'number' && own > 0
-        ? own
-        : typeof result.state?.window_seconds === 'number'
-          ? result.state.window_seconds
-          : null;
-    const id = result.state?.window?.id;
-    return { opened: true, seconds, windowId: Number.isInteger(id) ? id : null };
-  }
-  return { opened: false, reason: typeof result?.reason === 'string' ? result.reason : null };
+export function loadBannerWindow(state, shownId, dismissedId) {
+  const w = state?.window;
+  if (!w || typeof w !== 'object' || !Number.isInteger(w.id) || w.id === dismissedId) return null;
+  if (LOAD_OPEN.includes(w.status)) return w;
+  return w.id === shownId ? w : null;
 }
 
-/** The states of a load window that has ended. */
-const LOAD_WINDOW_ENDED = ['assigned', 'unknown_spool', 'expired', 'cancelled', 'failed'];
+/**
+ * Whether the window's seconds left stand still: `track` `{ seconds, sinceMs }` is what the last look saw. Answers
+ * `{ track, held }` – held once the same seconds were seen for `LOAD_COUNTDOWN_HELD_MS` (the bridge stops the
+ * window's time while the AMS changes filament, and says so only by the seconds that stay).
+ */
+export function loadCountdownHeld(track, seconds, nowMs) {
+  if (!track || track.seconds !== seconds) return { track: { seconds, sinceMs: nowMs }, held: false };
+  return { track, held: nowMs - track.sinceMs >= LOAD_COUNTDOWN_HELD_MS };
+}
 
 /**
- * How the load window the link sheet opened has ended, from a `spool_load` state: `{ status, slot, failure }`
- * (`slot` `{ ams_id, tray_id }` or `null`, `failure` the localised `{ en, de }` text or `null`), or `null` while it
- * is open or when the state is about another window.
+ * What the banner shows for a load window (`window` of `GET /api/spool-load`): `{ id, status, led, uid, spool,
+ * countdown, line, hint, choose, cancel, close, autoClose }`. `spool`: `{ name, meta, colorHex, fill }`
+ * (material · colour · maker; in learn mode before the AMS named it "Bambu spool"); `countdown` while waiting:
+ * `{ text, seconds, percent }`; `line` `{ tone, text }` for a step or an outcome; the buttons the state offers;
+ * `autoClose` once assigned (closes after `LOAD_BANNER_CLOSE_MS`, unless there is a note on the stored tag).
  */
-export function loadWindowEnd(state, windowId) {
-  const w = state?.window;
-  if (!w || windowId === null || windowId === undefined || w.id !== windowId) return null;
-  if (!LOAD_WINDOW_ENDED.includes(w.status)) return null;
-  const slot =
-    w.slot && typeof w.slot.ams_id === 'number' && typeof w.slot.tray_id === 'number' ? w.slot : null;
-  const failure = w.failure?.message && typeof w.failure.message === 'object' ? w.failure.message : null;
-  return { status: w.status, slot, failure };
+export function loadBannerView(w, windowSeconds, t, lang) {
+  if (!w || typeof w !== 'object') return null;
+  const code = (slot) =>
+    slot && typeof slot.ams_id === 'number' && typeof slot.tray_id === 'number'
+      ? slotCode(slot.ams_id, slot.tray_id, t)
+      : t.unknownValue;
+  const local = (text) =>
+    text && typeof text === 'object' && typeof text[lang] === 'string' ? text[lang] : null;
+  const s = w.spool && typeof w.spool === 'object' ? w.spool : null;
+  const spool = s
+    ? {
+        name: s.name || t.unknownValue,
+        meta:
+          [s.material, s.color_name, s.maker]
+            .filter((part) => typeof part === 'string' && part.trim())
+            .join(' · ') || null,
+        colorHex: cssColor(s.color_hex),
+        fill: spoolFill(s, lang),
+      }
+    : { name: t.loadBambuSpool, meta: null, colorHex: null, fill: null };
+  const view = {
+    id: w.id,
+    status: w.status,
+    led: null,
+    uid: formatUid(w.uid),
+    spool,
+    countdown: null,
+    line: null,
+    hint: null,
+    choose: false,
+    cancel: false,
+    close: false,
+    autoClose: false,
+  };
+  const learn = w.mode === 'learn';
+  if (w.status === 'waiting') {
+    const seconds = typeof w.expires_in_seconds === 'number' ? Math.max(0, w.expires_in_seconds) : null;
+    const total = typeof windowSeconds === 'number' && windowSeconds > 0 ? windowSeconds : null;
+    view.led = { text: t.loadWaiting, tone: 's-wait', live: true };
+    view.countdown = {
+      text: learn ? t.loadPushBambu : t.loadPush,
+      seconds,
+      percent:
+        seconds === null || total === null
+          ? 0
+          : Math.max(0, Math.min(100, Math.round((seconds / total) * 100))),
+    };
+    if (Array.isArray(w.candidates) && w.candidates.length > 0)
+      view.line = { tone: 'warn', text: t.loadCandidates };
+    view.choose = true;
+    view.cancel = true;
+    return view;
+  }
+  if (w.status === 'reading') {
+    view.led = { text: t.loadReading, tone: 's-print', live: true };
+    view.line = { tone: 'muted', text: t.loadReadingLine(code(w.slot)) };
+    view.cancel = true;
+    return view;
+  }
+  if (w.status === 'writing') {
+    view.led = { text: t.loadWriting, tone: 's-print', live: true };
+    view.line = {
+      tone: 'muted',
+      text: learn || w.tray_uuid ? t.loadAssigningBambu(code(w.slot)) : t.loadWritingLine(code(w.slot)),
+    };
+    return view;
+  }
+  view.close = true;
+  if (w.status === 'assigned') {
+    const bambu = w.source === 'bambu';
+    const k = bambu ? t.loadBambuSpool : w.k_profile ? kProfileOutcome(w.k_profile, t).text : null;
+    view.led = { text: t.loadAssigned, tone: 's-ready', live: false };
+    view.line = { tone: 'ok', text: t.loadAssignedLine(code(w.slot), k) };
+    const note = local(w.teach?.message);
+    view.hint = note ?? t.loadClosing(Math.round(LOAD_BANNER_CLOSE_MS / 1000));
+    view.autoClose = note === null;
+    return view;
+  }
+  if (w.status === 'unknown_spool') {
+    view.led = { text: t.loadUnknown, tone: 's-wait', live: false };
+    view.line = { tone: 'warn', text: t.loadUnknownLine(code(w.slot)) };
+    return view;
+  }
+  if (w.status === 'expired') {
+    view.led = { text: t.loadExpired, tone: 's-wait', live: false };
+    view.line = { tone: 'warn', text: t.loadExpiredLine };
+    return view;
+  }
+  if (w.status === 'cancelled') {
+    view.led = { text: t.loadCancelled, tone: 's-wait', live: false };
+    view.line =
+      w.cancel_reason === 'other_tag'
+        ? { tone: 'warn', text: local(w.cancel_message) ?? t.loadCancelledLine }
+        : { tone: 'muted', text: w.cancel_reason === 'replaced' ? t.loadReplacedLine : t.loadCancelledLine };
+    return view;
+  }
+  view.led = { text: t.loadFailed, tone: 's-bad', live: false };
+  view.line = { tone: 'bad', text: local(w.failure?.message) ?? t.loadFailedLine };
+  return view;
+}
+
+/**
+ * The slots the banner's "Choose slot" offers, `{ amsId, trayId, code, enabled }`: the window's `candidates` when
+ * several slots were filled at once, otherwise every slot of `slots` (AMS slots in order, the external holder last).
+ * An AMS slot that is empty or feeds the printer is offered disabled (the bridge refuses it); the external holder,
+ * which reports no insertion, always.
+ */
+export function loadSlotChoices(slots, w, t) {
+  const list = Array.isArray(slots) ? slots.filter((s) => s && typeof s.ams_id === 'number') : [];
+  const candidates = Array.isArray(w?.candidates) ? w.candidates : [];
+  const wanted =
+    candidates.length > 0
+      ? candidates.map((c) => findSlot(list, c.ams_id, c.tray_id) ?? { ams_id: c.ams_id, tray_id: c.tray_id })
+      : list;
+  return wanted
+    .map((slot) => {
+      const external = slot.ams_id === EXTERNAL_AMS_ID;
+      return {
+        amsId: slot.ams_id,
+        trayId: slot.tray_id,
+        code: slotCode(slot.ams_id, slot.tray_id, t),
+        enabled: external || (slot.present !== false && slot.in_use !== true),
+      };
+    })
+    .sort(
+      (a, b) =>
+        Number(a.amsId === EXTERNAL_AMS_ID) - Number(b.amsId === EXTERNAL_AMS_ID) ||
+        a.amsId - b.amsId ||
+        a.trayId - b.trayId,
+    );
 }
 
 /**

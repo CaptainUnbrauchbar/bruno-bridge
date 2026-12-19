@@ -240,7 +240,7 @@ export const en = {
     writingNow: 'The slot is being set up right now; that cannot be cancelled. It takes a moment.',
     /** A waiting load window ended because another card showed on the reader (`cancel_reason` `other_tag`). */
     otherTagShowed:
-      'Another tag, or one that could not be read, showed on the NFC reader while the spool was awaited. So it is no longer certain which spool comes next, and nothing was written. Take everything off the reader, wait ten seconds and scan the spool again.',
+      'Another tag, or one that could not be read, showed on the NFC reader while the spool was awaited. So it is no longer certain which spool comes next, and nothing was written. Take any other tag off the reader, then scan the spool again: hold its tag to the reader.',
     learnNeedsInsertion:
       'This tag belongs to no spool yet. Push the spool into an AMS slot: the bridge learns the tag from what the AMS reads, so a slot cannot be chosen by hand for it.',
     /** Why a load window failed, by the code the API names (`failure.code`). */

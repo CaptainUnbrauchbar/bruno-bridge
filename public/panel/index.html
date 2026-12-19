@@ -281,6 +281,46 @@
           </section>
         </section>
       </main>
+
+      <!-- The load window after a scan, one banner for every spool (a known tag, or a tag just linked): below the
+           workspace, which shrinks while it shows, so every slot and the print controls stay in sight -->
+      <section class="load-banner" id="load-banner" role="status" aria-live="polite" hidden>
+        <div class="lb-left">
+          <span class="lb-head">
+            <span class="led" id="lb-led"></span>
+            <span class="mono muted lb-uid" id="lb-uid"></span>
+          </span>
+          <div class="lb-spool">
+            <span class="spool" id="lb-ring"></span>
+            <span class="lb-names">
+              <span class="lb-name" id="lb-name"></span>
+              <span class="lb-meta" id="lb-meta"></span>
+            </span>
+            <span class="lb-grams" id="lb-grams">
+              <span class="slot-pct mono" id="lb-grams-text"></span>
+              <span class="fill-bar" id="lb-fill"><i id="lb-fill-bar"></i></span>
+            </span>
+          </div>
+        </div>
+        <div class="lb-mid">
+          <div class="lb-count" id="lb-count" hidden>
+            <strong class="lb-push" id="lb-push"></strong>
+            <div class="lb-count-bar">
+              <span class="lb-track"><i id="lb-track"></i></span>
+              <span class="lb-secs mono" id="lb-secs"></span>
+            </div>
+          </div>
+          <span class="lb-choose-hint" id="lb-choose-hint" hidden></span>
+          <div class="lb-slots" id="lb-slots" role="group" hidden></div>
+          <p class="lb-line" id="lb-line" hidden></p>
+          <span class="lb-hint" id="lb-hint" hidden></span>
+        </div>
+        <div class="lb-actions">
+          <button class="btn btn-secondary lb-btn" id="btn-lb-choose" type="button" hidden></button>
+          <button class="btn btn-secondary lb-btn" id="btn-lb-cancel" type="button" hidden></button>
+          <button class="btn btn-secondary lb-btn" id="btn-lb-close" type="button" hidden></button>
+        </div>
+      </section>
     </div>
 
     <!-- Modal: Build plate type picker -->
@@ -463,8 +503,9 @@
       </div>
     </div>
 
-    <!-- Modal: a tag no spool has, placed on the reader: link it to a spool of the app that has no tag yet (no
-         typing: material chips and a touch-scrolled list), write the spool's record onto it, open the load window -->
+    <!-- Modal: a tag no spool has, held to the reader: link it to a spool of the app that has no tag yet (no
+         typing: material chips and a touch-scrolled list), write the spool's record onto it (the tag held to the
+         reader once more), then the load window and its banner -->
     <div
       class="modal-backdrop"
       id="modal-tag"
@@ -500,15 +541,8 @@
         <!-- Linking, writing, and how it ended -->
         <div class="tag-view" id="mt-view-work" hidden>
           <p class="modal-alert" id="mt-work-alert"></p>
-          <p class="modal-alert" id="mt-work-load" hidden></p>
           <p class="muted modal-hint" id="mt-work-hint" hidden></p>
           <div class="modal-actions">
-            <button
-              class="btn btn-secondary modal-btn"
-              id="btn-tag-work-cancel"
-              type="button"
-              hidden
-            ></button>
             <button class="btn btn-secondary modal-btn" id="btn-tag-work-back" type="button" hidden></button>
             <button
               class="btn btn-primary modal-btn modal-btn-primary"

@@ -804,7 +804,7 @@ when they need it. Read the section of the area you change; keep it current in t
   keeps its scroll position. Tried with `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533.
   **The link sheet for an unknown tag** (to-do `panel-spool-dialogs`, the owner's variant A of 2026-12-19): spools
   are created only in the app's inventory, so the panel creates nothing and has no text input; it links a tag a
-  person placed that no spool has to a spool of the app without one. The load window's `no_window` event with
+  person held to the reader that no spool has to a spool of the app without one. The load window's `no_window` event with
   `unknown_tag` (live `spool_load` message, `unknownTagUid`) opens a centred sheet: `[unknown tag]` with the chip,
   the UID and what the tag holds (`tagFacts`, from the live `nfc` messages or `GET /api/nfc`), the picker's chips
   and rows over the spools without a tag UID, without a Bambu spool ID and with more than 0 g left, newest first
@@ -818,14 +818,36 @@ when they need it. Read the section of the area you change; keep it current in t
   hangs at an angle, so no tag rests on it: the sheet asks "Hold the tag to the reader briefly" (with the UID, the
   60 s and **Cancel**, which cancels the write with `DELETE /api/nfc/write` and closes the sheet; the link stands),
   then "Keep holding the tag …" while the NFC state says `writing`. The bridge opens no load window for that tap
-  (`no_window`, `tag_write`). Once the write is through the sheet opens the load window (`POST /api/spool-load`
-  with `uid`: the tag has left the reader): `[linked]` with "Push the spool into a slot within 120 s" (the seconds the window answers) and **Cancel** next to **Done**, which ends the window (`DELETE /api/spool-load`) and closes the sheet; once the window ends (the live `spool_load` state of its ID) the sheet says how – assigned to a slot, time up, cancelled or the localised failure – and no longer offers to cancel. A failed or timed-out write leaves the link
+  (`no_window`, `tag_write`). Only once the write is through – written and read back – does the sheet close and
+  open the load window (`POST /api/spool-load` with `uid`: the tag has left the reader); the **load banner** shows
+  it as for any scanned spool (below). A failed or timed-out write stays in the sheet and leaves the link
   standing (the bridge finds the spool by its UID alone): the sheet names the bridge's reason and offers **Write
-  again** (asks for the tag once more, then opens the load window) and **Done** (goes on without the record: the
-  load window); a tag the bridge cannot write (`writable: false`:
-  locked, read-only, not formatted) is only linked, saying so. A spool that has the tag already after the refresh
-  (linked in the app meanwhile) goes straight to the load window. A window that opens for another tag closes the
-  list; another action under way (a slot write, the plate, the plug, a job action) keeps its sheet. The smart plug (AP-44) has its own
+  again** (asks for the tag once more) and **Done** (goes on without the record: the load window and its banner);
+  a tag the bridge cannot write (`writable: false`: locked, read-only, not formatted) is only linked – the list
+  says so before the pick – and goes straight to the load window. A spool that has the tag already after the
+  refresh (linked in the app meanwhile) closes the sheet and goes to the load window too. A window that opens for
+  another tag closes the list; another action under way (a slot write, the plate, the plug, a job action) keeps
+  its sheet.
+- **Load banner** (to-do `panel-spool-dialogs`, the owner's variant A of 2026-12-19): one banner for every spool
+  that is loaded – a known tag held to the reader, or a tag just linked and written in the link sheet – at the
+  bottom of the page, in the shell's flow: the workspace shrinks and the AMS rows give up their spare height
+  (`has-load-banner`), so every slot and every print control stays visible and nothing is covered. It follows its
+  own window by ID (`loadBannerWindow`: an open window always, an ended one only while it is the one shown, never
+  one closed by hand); a new window replaces it. Contents (`loadBannerView`): the LED with the status and the UID;
+  the spool (name, material · colour · maker, the grams with the fill bar; "Bambu spool" for a `learn` window
+  without one); while `waiting` "Push the spool into a slot." with a draining bar and "N s left" (the window's
+  own `expires_in_seconds`, read every second with `GET /api/spool-load` while the window is open, since the
+  feed sends the state only at events; seconds that stand still for 2.5 s – a filament change – say "on hold",
+  `loadCountdownHeld`), with `candidates` the hint to choose, **Choose slot** (a compact row of the slots,
+  `loadSlotChoices`: the candidates, or every slot with the external holder last, an empty or feeding AMS slot
+  disabled; `PUT /api/spool-load/slot`) and **Cancel** (`DELETE /api/spool-load`); `reading` and `writing` as one
+  line each ("A4 · The AMS reads the spool.", "… Writing the slot and the K profile.", for a Bambu spool
+  "Assigning the Bambu spool"); `assigned` with the slot and the K profile (`kProfileOutcome`) or "Bambu spool",
+  "Closes in 4 s." and **Close** (`LOAD_BANNER_CLOSE_MS`; a learned tag's `teach` note keeps it open);
+  `unknown_spool`, `expired` ("No spool pushed in. Hold the tag to the reader again to load it."), `cancelled`
+  (the bridge's `cancel_message` for `other_tag`, "Another tag was scanned." for `replaced`) and `failed` (the
+  bridge's localised `failure.message`), each with **Close**. Neither a write failure nor "Write again" ever
+  shows in the banner: those stay in the link sheet. Nothing in it expects the tag to stay at the reader. The smart plug (AP-44) has its own
   routes and live message (below, "Smart plug"); the top bar's last button, at the very right, is the plug's (the owner's
   variant A of 2026-12-19): a grey button with a plug icon, the power it draws and a chevron (`plugReading`;
   `switching off` while a switch-off runs; `plug offline` muted, with a hairline, without the chevron and no tap;
@@ -2164,7 +2186,7 @@ when they need it. Read the section of the area you change; keep it current in t
     `GET /api/slots`, and with `uid` as its `nfc_uid` **only when `tag_verified` is `true`** (otherwise the scanned
     tag may be another spool's: say so and store no tag); `expired`, `cancelled` – with `cancel_reason`
     `other_tag` the dialog must not just close: it shows `cancel_message` in its language (nothing was written;
-    clear the reader, wait, scan again) and, while a tag lies on the reader, the button "load this spool"
+    take any other tag off the reader, scan again) and, while a tag lies on the reader, the button "load this spool"
     (`POST /api/spool-load`); `failed` with `failure.message`
     in its language; `no_window` with `unknown_tag` → the link sheet (the touch panel, above) with the tag of
     `GET /api/nfc` (`…/link` with `nfc_uid`, `POST /api/nfc/write`, then `POST /api/spool-load` with `uid` for

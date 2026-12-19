@@ -71,8 +71,11 @@ import {
   kProfileOutcome,
   layoutChanged,
   layoutKey,
-  loadWindowEnd,
-  loadWindowOutcome,
+  LOAD_BANNER_CLOSE_MS,
+  loadBannerView,
+  loadBannerWindow,
+  loadCountdownHeld,
+  loadSlotChoices,
   materialChips,
   moveOptions,
   openSpoolRecord,
@@ -309,6 +312,31 @@ function setLed(element, text, tone, live = false) {
 // --- state ----------------------------------------------------------------------------------------------------
 
 let stopped = false;
+// The load window's banner (below, "the load window's banner").
+/** The load window's state of the last `spool_load` message or read; `null` before one. */
+let latestLoad = null;
+const loadBanner = {
+  /** The window the banner shows; `null` while hidden. */
+  shownId: null,
+  /** The window the person closed or cancelled: it does not come back. */
+  dismissedId: null,
+  /** The slot choice by hand is open. */
+  choosing: false,
+  /** The refusal of the last action, shown in the banner until the next one. */
+  error: null,
+  /** An action of the banner is under way. */
+  busy: false,
+  closeTimer: 0,
+  /** The window whose closing is timed. */
+  closeFor: null,
+  /** The seconds left as last seen (`loadCountdownHeld`). */
+  track: null,
+  pollTimer: 0,
+  polling: false,
+  /** What the slot buttons were built from, so a render each second leaves them alone. */
+  slotsKey: '',
+};
+const LOAD_POLL_MS = 1_000;
 let latestSnapshot = null;
 let latestQueue = null;
 let selectedAmsUnitId = null;
@@ -642,7 +670,17 @@ function currentLayout() {
   const slotOpen = !$('modal-slot').hidden;
   return layoutKey({
     top: topLayout(),
-    sheets: [...document.querySelectorAll('.modal-backdrop')].filter((m) => !m.hidden).map((m) => m.id),
+    sheets: [
+      ...[...document.querySelectorAll('.modal-backdrop')].filter((m) => !m.hidden).map((m) => m.id),
+      // The load banner comes and goes below the workspace, which shrinks for it; its buttons change with its state.
+      ...($('load-banner').hidden
+        ? []
+        : [
+            `load-banner:${['btn-lb-choose', 'btn-lb-cancel', 'btn-lb-close']
+              .map((id) => Number(!$(id).hidden))
+              .join('')}:${Number(loadBanner.choosing)}`,
+          ]),
+    ],
     jobId: jobOpen ? inspectedJobId : null,
     jobView: jobOpen
       ? (jobWork?.kind ??
@@ -2160,7 +2198,8 @@ function renderPickerActions() {
 
 // --- an unknown tag on the reader: link it to a spool -------------------------------------------------------------
 //
-// A tag a person placed that no spool has (the load window's `no_window` event with `unknown_tag`) opens the link
+// A tag a person held to the reader that no spool has (the load window's `no_window` event with `unknown_tag`; also
+// when it is tapped again after the sheet was closed) opens the link
 // sheet: the spools of the copy without a tag at once, newest first, and again after the copy was refreshed from the
 // app (`POST /api/app-access/refresh`), so that a spool created there a minute ago is listed. The panel creates
 // nothing: a spool comes from the app's inventory. The pick links the tag (`POST /api/spools/{id}/link`, never with
@@ -2168,10 +2207,10 @@ function renderPickerActions() {
 // /api/nfc/write` with `expected_uid`, read back, never locked). The reader at the printer hangs at an angle: no tag
 // rests on it, so the sheet asks for the tag to be held to the reader once more for the write ("Hold the tag to the
 // reader briefly", then "Keep holding the tag …" while the bridge writes it), and the bridge opens no load window
-// for that tap (`no_window`, `tag_write`). Only once the write is through does the sheet open the load window
-// (`POST /api/spool-load` with the UID: the tag has left the reader by then), so the spool can be pushed into a
-// slot at once. A failed or timed-out write leaves the link standing – the bridge finds the spool by the UID alone –
-// and offers to write again, or to go on without it.
+// for that tap (`no_window`, `tag_write`). Only once the write is through does the sheet close and open the load
+// window (`POST /api/spool-load` with the UID: the tag has left the reader by then); the load banner shows it as for
+// any scanned spool. A failed or timed-out write stays in the sheet and leaves the link standing – the bridge finds
+// the spool by the UID alone – with "Write again" (the tag once more) and "Done" (the load window without it).
 
 /** How long a write waits for the tag to be held to the reader (the route allows up to 120 s). */
 const TAG_WRITE_TIMEOUT_S = 60;
@@ -2185,7 +2224,7 @@ let tagSheet = null;
 
 const tagSheetBusy = () => tagSheet !== null && (tagSheet.step === 'linking' || tagSheet.step === 'writing');
 
-/** Another action under way keeps its sheet: the tag can be placed again afterwards. */
+/** Another action under way keeps its sheet: the tag can be held to the reader again afterwards. */
 function panelBusy() {
   return (
     busy.slot ||
@@ -2260,14 +2299,9 @@ async function readTagSpools(sheet) {
     if (tagSheet !== sheet || sheet.step !== 'list') return;
     sheet.spools = Array.isArray(answer?.spools) ? answer.spools : [];
     sheet.error = null;
-    // Linked in the app meanwhile: no pick, the load window straight away.
-    const known = spoolWithTag(sheet.spools, sheet.uid);
-    if (known) {
-      sheet.spool = known;
-      sheet.step = 'linked';
-      sheet.message = t.tagKnown;
-      renderTagSheet();
-      void openTagLoadWindow(sheet);
+    // Linked in the app meanwhile: no pick, the load window and its banner straight away.
+    if (spoolWithTag(sheet.spools, sheet.uid)) {
+      finishTagSheet(sheet);
       return;
     }
     if (!tagLinkCandidates(sheet.spools).some((c) => c.spool.id === sheet.selectedId))
@@ -2304,25 +2338,20 @@ async function linkTag() {
     return;
   }
   if (tagSheet !== sheet) return;
-  if (await writeTag(sheet)) await openTagLoadWindow(sheet);
+  if (await writeTag(sheet)) finishTagSheet(sheet);
 }
 
 /** The bridge is writing the tag right now: the tap came, and the tag must stay at the reader a moment. */
 const nfcWriting = () => latestNfc?.write?.status === 'writing';
 
 /**
- * Writes the linked spool's OpenSpool record onto the tag, which the person holds to the reader for it; a tag the
- * bridge cannot write keeps what it has. `true` once the tag is written, or cannot be; `false` when the write failed
- * or was cancelled (the sheet then closes).
+ * Writes the linked spool's OpenSpool record onto the tag, which the person holds to the reader for it, and reads it
+ * back: `true` once written, or for a tag the bridge cannot write (it keeps what it has; the sheet said so before
+ * the link). A failed write stays in the sheet with its retry: the link stands, the bridge finds the spool by the
+ * UID alone. A write the person cancelled closes the sheet.
  */
 async function writeTag(sheet) {
-  const plan = tagWritePlan(sheet.tag);
-  if (!plan.write) {
-    sheet.step = 'linked';
-    sheet.message = t.tagNotWritten(t.tagRefusals[plan.refusal] ?? plan.refusal);
-    renderTagSheet();
-    return true;
-  }
+  if (!tagWritePlan(sheet.tag).write) return true;
   sheet.step = 'writing';
   sheet.message = null;
   sheet.writeCancelling = false;
@@ -2334,10 +2363,7 @@ async function writeTag(sheet) {
       expected_uid: sheet.uid,
       timeout_seconds: TAG_WRITE_TIMEOUT_S,
     });
-    if (tagSheet !== sheet) return false;
-    sheet.step = 'linked';
-    renderTagSheet();
-    return true;
+    return tagSheet === sheet;
   } catch (error) {
     if (tagSheet !== sheet) return false;
     if (refusal(error)) return false;
@@ -2349,26 +2375,15 @@ async function writeTag(sheet) {
     }
     sheet.step = 'write_failed';
     sheet.message = t.tagWriteFailed(error instanceof RequestError ? error.apiMessage : null);
+    renderTagSheet();
+    return false;
   }
-  renderTagSheet();
-  return false;
 }
 
 async function retryTagWrite() {
   const sheet = tagSheet;
   if (!sheet || sheet.step !== 'write_failed' || stopped) return;
-  if (!(await writeTag(sheet))) return;
-  // Its load window now, unless one is open already.
-  if (tagSheet === sheet && (sheet.load?.opened !== true || sheet.load.ended)) await openTagLoadWindow(sheet);
-}
-
-/** Goes on without the record on the tag (the link stands): the load window for the tag. */
-async function skipTagWrite() {
-  const sheet = tagSheet;
-  if (!sheet || sheet.step !== 'write_failed' || stopped) return;
-  sheet.step = 'linked';
-  renderTagSheet();
-  await openTagLoadWindow(sheet);
+  if (await writeTag(sheet)) finishTagSheet(sheet);
 }
 
 /** The write waits for the tag: the person may give up on it (the link stands). */
@@ -2394,21 +2409,26 @@ async function cancelTagWrite() {
 }
 
 /**
- * The load window for the tag, now that a spool has it. The tag has left the reader by now: the bridge takes the
- * last tag it read by the UID.
+ * The tag has its spool: the sheet closes and the load window opens for the tag (`POST /api/spool-load` with its
+ * UID – it has left the reader by now – which also starts a waiting window's time anew); its banner shows as for
+ * any scanned spool.
  */
-async function openTagLoadWindow(sheet) {
-  try {
-    const result = await apiPost('/api/spool-load', { uid: sheet.uid });
-    if (tagSheet !== sheet) return;
-    sheet.load = loadWindowOutcome(result);
-    sheet.cancelError = null;
-  } catch (error) {
-    if (tagSheet !== sheet) return;
-    if (refusal(error)) return;
-    sheet.load = { opened: false, reason: null };
-  }
+function finishTagSheet(sheet) {
+  if (tagSheet !== sheet) return;
+  tagSheet = null;
   renderTagSheet();
+  void openLoadWindowFor(sheet.uid);
+}
+
+async function openLoadWindowFor(uid) {
+  try {
+    const result = await apiPost('/api/spool-load', { uid });
+    // The live feed brings the same state; this one counts when the feed is down.
+    if (result?.state) applyLoadState(result.state);
+  } catch (error) {
+    if (refusal(error)) return;
+    // No window (another tag was read since, a slot is being set up): holding the tag to the reader opens one.
+  }
 }
 
 function backToTagList() {
@@ -2425,7 +2445,6 @@ const TAG_LEDS = {
   list: ['tagUnknown', 's-wait', false],
   linking: ['progressLink', 's-print', true],
   writing: ['progressAssign', 's-print', true],
-  linked: ['resultLinked', 's-ready', false],
   write_failed: ['resultLinked', 's-ready', false],
   link_failed: ['resultFailed', 's-bad', false],
 };
@@ -2537,99 +2556,38 @@ function renderTagListActions(sheet) {
 function renderTagWork(sheet) {
   const working = sheet.step === 'linking' || sheet.step === 'writing';
   const alert = $('mt-work-alert');
-  const loadLine = $('mt-work-load');
   const hint = $('mt-work-hint');
-  const loadText = () =>
-    sheet.load === null
-      ? { text: t.tagPushIn(null), tone: 'muted' }
-      : sheet.load.ended
-        ? tagLoadEndText(sheet.load.ended)
-        : sheet.load.opened
-          ? { text: t.tagPushIn(sheet.load.seconds), tone: 'ok' }
-          : { text: t.tagNoWindow, tone: 'warn' };
-  let main = null;
-  let second = null;
+  // The write waits for the tap: the person may cancel it.
+  const awaitingTap = tagWriteCancellable(sheet);
+  let main;
   let note = null;
   if (sheet.step === 'linking') {
     main = { text: t.tagLinkingNow, tone: 'muted' };
   } else if (working) {
-    // The write waits for the tap, or the bridge writes the tag now.
-    main = nfcWriting() ? { text: t.tagHolding, tone: 'ok' } : { text: t.tagHoldToReader, tone: 'warn' };
-    if (!nfcWriting()) note = t.tagHoldWait(TAG_WRITE_TIMEOUT_S);
+    main = awaitingTap ? { text: t.tagHoldToReader, tone: 'warn' } : { text: t.tagHolding, tone: 'ok' };
+    if (awaitingTap) note = t.tagHoldWait(TAG_WRITE_TIMEOUT_S);
   } else if (sheet.step === 'link_failed') {
     main = { text: sheet.message ?? t.actionFailed, tone: 'bad' };
-  } else if (sheet.step === 'write_failed') {
-    main = { text: sheet.message ?? t.tagWriteFailed(null), tone: 'bad' };
-    if (sheet.load !== null) second = loadText();
-    note = t.tagLinkStands;
   } else {
-    main = loadText();
-    note = sheet.message;
-  }
-  alert.className = `modal-alert ${main.tone}`;
-  alert.textContent = main.text;
-  loadLine.hidden = second === null;
-  if (second) {
-    loadLine.className = `modal-alert ${second.tone}`;
-    loadLine.textContent = second.text;
+    main = { text: sheet.message ?? t.tagWriteFailed(null), tone: 'bad' };
+    note = t.tagLinkStands;
   }
   if (sheet.cancelError) note = sheet.cancelError;
+  alert.className = `modal-alert ${main.tone}`;
+  alert.textContent = main.text;
   hint.hidden = !note;
   hint.textContent = note ?? '';
 
-  const cancel = $('btn-tag-work-cancel');
-  cancel.hidden = !tagLoadCancellable(sheet) && !tagWriteCancellable(sheet);
-  cancel.textContent = t.tagCancelLoad;
-  cancel.disabled = stopped || sheet.cancelling === true || sheet.writeCancelling === true;
   const back = $('btn-tag-work-back');
   const mainBtn = $('btn-tag-work-main');
-  back.hidden = sheet.step !== 'write_failed' && sheet.step !== 'link_failed';
-  back.textContent = sheet.step === 'link_failed' ? t.tagBackToList : t.done;
+  back.hidden = !awaitingTap && sheet.step !== 'write_failed' && sheet.step !== 'link_failed';
+  back.textContent = awaitingTap ? t.cancelAction : sheet.step === 'link_failed' ? t.tagBackToList : t.done;
+  back.disabled = stopped || (awaitingTap && sheet.writeCancelling === true);
   mainBtn.textContent =
     sheet.step === 'write_failed' ? t.tagWriteRetry : sheet.step === 'link_failed' ? t.close : t.done;
   mainBtn.disabled = working;
   // Nothing to be done while the tag is linked or written: only Cancel while the write waits for the tap.
   mainBtn.hidden = working;
-}
-
-/** The line for a load window that has ended: assigned to a slot, expired, cancelled or failed. */
-function tagLoadEndText(end) {
-  if (end.status === 'assigned') {
-    const slot = end.slot ? slotCode(end.slot.ams_id, end.slot.tray_id, t) : t.unknownValue;
-    return { text: t.tagLoadAssigned(slot), tone: 'ok' };
-  }
-  if (end.status === 'expired') return { text: t.tagLoadExpired, tone: 'warn' };
-  if (end.status === 'cancelled') return { text: t.tagLoadCancelled, tone: 'muted' };
-  return { text: end.failure?.[lang] || t.tagLoadFailed, tone: 'bad' };
-}
-
-/** The load window the sheet opened still runs: it may be cancelled from the sheet. */
-function tagLoadCancellable(sheet) {
-  return (
-    (sheet.step === 'linked' || sheet.step === 'write_failed') &&
-    sheet.load?.opened === true &&
-    !sheet.load.ended
-  );
-}
-
-/** Cancels the load window the sheet opened (`DELETE /api/spool-load`) and closes the sheet. */
-async function cancelTagLoad() {
-  const sheet = tagSheet;
-  if (!sheet || !tagLoadCancellable(sheet) || sheet.cancelling || stopped) return;
-  sheet.cancelling = true;
-  sheet.cancelError = null;
-  renderTagSheet();
-  try {
-    await apiDelete('/api/spool-load');
-    if (tagSheet !== sheet) return;
-    tagSheet = null;
-  } catch (error) {
-    if (tagSheet !== sheet) return;
-    if (refusal(error)) return;
-    sheet.cancelling = false;
-    sheet.cancelError = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
-  }
-  renderTagSheet();
 }
 
 function tagWorkMain() {
@@ -2640,9 +2598,220 @@ function tagWorkMain() {
 
 function tagWorkBack() {
   if (!tagSheet) return;
-  if (tagSheet.step === 'link_failed') backToTagList();
-  else if (tagSheet.step === 'write_failed') void skipTagWrite();
+  if (tagWriteCancellable(tagSheet)) void cancelTagWrite();
+  else if (tagSheet.step === 'link_failed') backToTagList();
+  // Done without the record: the link stands, so the load window opens for the tag as after a write.
+  else if (tagSheet.step === 'write_failed') finishTagSheet(tagSheet);
   else closeTagSheet();
+}
+
+// --- the load window's banner --------------------------------------------------------------------------------------
+//
+// One banner for every spool that is loaded (the owner's variant A of 2026-12-19): a known tag held to the reader,
+// or a tag just linked and written in the link sheet, opens the load window, and the banner below the workspace shows it – the
+// spool, the seconds left with a draining bar, "Choose slot" (`PUT /api/spool-load/slot`) and "Cancel" (`DELETE
+// /api/spool-load`), the reading and writing steps, and how it ended. It follows its own window by ID: a new window
+// replaces it, an ended one stays until "Close" (an assigned spool closes by itself after LOAD_BANNER_CLOSE_MS). The
+// workspace shrinks while it shows and the AMS rows give up their spare height, so no slot and no print control is
+// covered. While the window is open the state is read every second as well: the live feed sends it only at events,
+// and the seconds left stand still during a filament change.
+
+function applyLoadState(state) {
+  if (!state || typeof state !== 'object') return;
+  latestLoad = state;
+  renderLoadBanner();
+}
+
+function shownLoadWindow() {
+  return loadBannerWindow(latestLoad, loadBanner.shownId, loadBanner.dismissedId);
+}
+
+function dismissLoadBanner(id) {
+  loadBanner.dismissedId = id;
+  renderLoadBanner();
+}
+
+function startLoadPoll() {
+  if (loadBanner.pollTimer) return;
+  loadBanner.pollTimer = setInterval(() => void pollLoad(), LOAD_POLL_MS);
+}
+
+function stopLoadPoll() {
+  clearInterval(loadBanner.pollTimer);
+  loadBanner.pollTimer = 0;
+}
+
+async function pollLoad() {
+  if (loadBanner.polling || stopped || isSleeping()) return;
+  loadBanner.polling = true;
+  try {
+    applyLoadState(await apiRequest('/api/spool-load'));
+  } catch (error) {
+    refusal(error);
+  } finally {
+    loadBanner.polling = false;
+  }
+}
+
+/** The banner's tone: green once assigned, amber for an end that needs a look, red for a failure. */
+function loadBannerTone(view) {
+  if (view.status === 'assigned') return ' is-done';
+  if (view.status === 'failed') return ' is-bad';
+  if (view.close) return ' is-warn';
+  return '';
+}
+
+function renderLoadBanner() {
+  const el = $('load-banner');
+  const shell = el.parentElement;
+  const w = shownLoadWindow();
+  if (!w) {
+    el.hidden = true;
+    shell.classList.remove('has-load-banner');
+    stopLoadPoll();
+    clearTimeout(loadBanner.closeTimer);
+    loadBanner.closeFor = null;
+    loadBanner.shownId = null;
+    loadBanner.choosing = false;
+    return;
+  }
+  if (w.id !== loadBanner.shownId) {
+    loadBanner.choosing = false;
+    loadBanner.error = null;
+    loadBanner.track = null;
+    clearTimeout(loadBanner.closeTimer);
+    loadBanner.closeFor = null;
+  }
+  loadBanner.shownId = w.id;
+  const view = loadBannerView(w, latestLoad?.window_seconds, t, lang);
+  if (!view.choose) loadBanner.choosing = false;
+  const choosing = loadBanner.choosing;
+  el.hidden = false;
+  el.className = `load-banner${loadBannerTone(view)}`;
+  shell.classList.add('has-load-banner');
+
+  setLed($('lb-led'), view.led.text, view.led.tone, view.led.live);
+  $('lb-uid').textContent = view.uid;
+  const ring = $('lb-ring');
+  const color = view.spool.colorHex;
+  ring.className = color ? `spool${isDarkColor(color) ? ' is-dark' : ''}` : 'spool empty';
+  if (color) ring.style.setProperty('--c', color);
+  else ring.style.removeProperty('--c');
+  $('lb-name').textContent = view.spool.name;
+  $('lb-meta').textContent = view.spool.meta ?? '';
+  $('lb-meta').hidden = view.spool.meta === null;
+  const fill = view.spool.fill;
+  $('lb-grams').hidden = !fill?.grams;
+  $('lb-grams-text').textContent = fill?.grams ?? '';
+  $('lb-grams-text').className = `slot-pct mono${fill?.low ? ' is-low' : ''}`;
+  $('lb-fill').hidden = fill?.percent === null || fill?.percent === undefined;
+  $('lb-fill').className = `fill-bar${fill?.low ? ' is-low' : ''}`;
+  $('lb-fill-bar').style.setProperty('--p', `${fill?.percent ?? 0}%`);
+
+  const count = view.countdown !== null && !choosing;
+  $('lb-count').hidden = !count;
+  if (view.countdown) {
+    const { track, held } = loadCountdownHeld(loadBanner.track, view.countdown.seconds, Date.now());
+    loadBanner.track = track;
+    const seconds = view.countdown.seconds ?? 0;
+    $('lb-push').textContent = view.countdown.text;
+    $('lb-secs').textContent = held ? t.loadHeld(seconds) : t.loadLeft(seconds);
+    $('lb-secs').className = `lb-secs mono${held ? ' is-held' : ''}`;
+    $('lb-track').style.setProperty('--p', `${view.countdown.percent}%`);
+  }
+
+  $('lb-choose-hint').hidden = !choosing;
+  $('lb-choose-hint').textContent = t.loadChooseHint;
+  const slotsEl = $('lb-slots');
+  slotsEl.hidden = !choosing;
+  const choices = choosing ? loadSlotChoices(latestSlots, w, t) : [];
+  const slotsKey = choosing ? `${w.id}|${loadBanner.busy}|${JSON.stringify(choices)}` : '';
+  if (slotsKey !== loadBanner.slotsKey) {
+    loadBanner.slotsKey = slotsKey;
+    slotsEl.replaceChildren(
+      ...choices.map((choice) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-secondary lb-slot';
+        button.textContent = choice.code;
+        button.disabled = !choice.enabled || loadBanner.busy || stopped;
+        button.addEventListener('click', () => void chooseLoadSlot(w.id, choice.amsId, choice.trayId));
+        return button;
+      }),
+    );
+  }
+
+  const line = loadBanner.error ? { tone: 'bad', text: loadBanner.error } : choosing ? null : view.line;
+  $('lb-line').hidden = line === null;
+  $('lb-line').className = `lb-line${line && line.tone !== 'muted' ? ` ${line.tone}` : ''}`;
+  $('lb-line').textContent = line?.text ?? '';
+  const hint = choosing ? null : view.hint;
+  $('lb-hint').hidden = !hint;
+  $('lb-hint').textContent = hint ?? '';
+
+  const choose = $('btn-lb-choose');
+  choose.hidden = !view.choose;
+  choose.textContent = choosing ? t.loadChooseBack : t.loadChoose;
+  choose.disabled = stopped || loadBanner.busy;
+  const cancel = $('btn-lb-cancel');
+  cancel.hidden = !view.cancel;
+  cancel.textContent = t.loadCancel;
+  cancel.disabled = stopped || loadBanner.busy;
+  const close = $('btn-lb-close');
+  close.hidden = !view.close;
+  close.textContent = t.close;
+
+  if (view.autoClose && loadBanner.closeFor !== w.id) {
+    loadBanner.closeFor = w.id;
+    clearTimeout(loadBanner.closeTimer);
+    loadBanner.closeTimer = setTimeout(() => {
+      if (loadBanner.shownId === w.id) dismissLoadBanner(w.id);
+    }, LOAD_BANNER_CLOSE_MS);
+  }
+  if (['waiting', 'reading', 'writing'].includes(view.status)) startLoadPoll();
+  else stopLoadPoll();
+}
+
+/** Runs an action of the banner for its window; a refusal is shown in the banner. */
+async function loadBannerAction(id, run) {
+  if (loadBanner.busy || stopped || loadBanner.shownId !== id) return;
+  loadBanner.busy = true;
+  loadBanner.error = null;
+  renderLoadBanner();
+  try {
+    await run();
+  } catch (error) {
+    if (!refusal(error) && loadBanner.shownId === id) {
+      loadBanner.error = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
+    }
+  } finally {
+    loadBanner.busy = false;
+    renderLoadBanner();
+  }
+}
+
+function cancelLoadWindow() {
+  const id = loadBanner.shownId;
+  if (id === null) return;
+  void loadBannerAction(id, async () => {
+    await apiDelete('/api/spool-load');
+    dismissLoadBanner(id);
+  });
+}
+
+function chooseLoadSlot(id, amsId, trayId) {
+  void loadBannerAction(id, async () => {
+    const state = await apiPut('/api/spool-load/slot', { ams_id: amsId, tray_id: trayId });
+    loadBanner.choosing = false;
+    applyLoadState(state);
+  });
+}
+
+function toggleLoadSlotChoice() {
+  if (loadBanner.shownId === null || loadBanner.busy) return;
+  loadBanner.choosing = !loadBanner.choosing;
+  loadBanner.error = null;
+  renderLoadBanner();
 }
 
 /** The job whose details are open, as the latest queue overview shows it, or `null`. */
@@ -3289,15 +3458,7 @@ function applySpoolLoad(event, state) {
     return;
   }
   if (event?.kind === 'opened' && tagSheet?.step === 'list') closeTagSheet();
-  // The window the link sheet opened has ended: the sheet says how, and no longer offers to cancel it.
-  const load = tagSheet?.load;
-  if (load?.opened && !load.ended) {
-    const end = loadWindowEnd(state, load.windowId);
-    if (end) {
-      load.ended = end;
-      renderTagSheet();
-    }
-  }
+  applyLoadState(state);
 }
 
 /** Replaces one slot of the list with the bridge's answer (the live message follows). */
@@ -4012,11 +4173,12 @@ $('modal-picker').addEventListener('click', (event) => {
 });
 $('btn-tag-cancel').addEventListener('click', () => closeTagSheet());
 $('btn-tag-link').addEventListener('click', () => void linkTag());
-$('btn-tag-work-cancel').addEventListener('click', () => {
-  if (tagSheet && tagWriteCancellable(tagSheet)) void cancelTagWrite();
-  else void cancelTagLoad();
-});
 $('btn-tag-work-back').addEventListener('click', () => tagWorkBack());
+$('btn-lb-choose').addEventListener('click', () => toggleLoadSlotChoice());
+$('btn-lb-cancel').addEventListener('click', () => cancelLoadWindow());
+$('btn-lb-close').addEventListener('click', () => {
+  if (loadBanner.shownId !== null) dismissLoadBanner(loadBanner.shownId);
+});
 $('btn-tag-work-main').addEventListener('click', () => tagWorkMain());
 
 $('btn-view-queue').addEventListener('click', () => switchQueueView('queue'));
