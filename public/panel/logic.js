@@ -3055,15 +3055,42 @@ export const LOAD_COUNTDOWN_HELD_MS = 2_500;
 const LOAD_OPEN = ['waiting', 'reading', 'writing'];
 
 /**
- * The window the banner shows, from a `spool_load` state: an open window always (a new scan or window replaces
- * the banner), an ended one only when the banner was showing that very window (`shownId`), and never one the person
- * closed (`dismissedId`). `null`: no banner.
+ * Which load window this is, as a key: its id with the time it opened. The bridge counts the ids from its start, so
+ * after a restart window 1 comes again – a key of the id alone would take it for the one closed before. `null`
+ * without a window or an id.
  */
-export function loadBannerWindow(state, shownId, dismissedId) {
+export function loadWindowKey(w) {
+  if (!w || typeof w !== 'object' || !Number.isInteger(w.id)) return null;
+  return `${w.id}@${typeof w.opened_at === 'string' ? w.opened_at : ''}`;
+}
+
+/**
+ * The window the banner shows, from a `spool_load` state: an open window always (a new scan or window replaces
+ * the banner), an ended one only when the banner was showing that very window (`shownKey`), and never one the
+ * person closed (`dismissedKey`); both are `loadWindowKey`s. `null`: no banner.
+ */
+export function loadBannerWindow(state, shownKey, dismissedKey) {
   const w = state?.window;
-  if (!w || typeof w !== 'object' || !Number.isInteger(w.id) || w.id === dismissedId) return null;
+  const key = loadWindowKey(w);
+  if (key === null || key === dismissedKey) return null;
   if (LOAD_OPEN.includes(w.status)) return w;
-  return w.id === shownId ? w : null;
+  return key === shownKey ? w : null;
+}
+
+/**
+ * Whether a `spool_load` state that arrives now is older than the one the panel holds (`current`): the same window
+ * still open while the panel saw it end already, or its tag still being stored after the outcome came. A window
+ * never opens again once it ended, so such a state is an answer that was under way before the end – the slot
+ * choice's or a read of the state, overtaken by the live feed – and is left aside.
+ */
+export function staleLoadState(current, next) {
+  const was = current?.window;
+  const now = next?.window;
+  const key = loadWindowKey(was);
+  if (key === null || key !== loadWindowKey(now) || LOAD_OPEN.includes(was.status)) return false;
+  if (LOAD_OPEN.includes(now.status)) return true;
+  const pending = (w) => w?.teach?.status === 'pending';
+  return Boolean(was.teach) && !pending(was) && pending(now);
 }
 
 /**
@@ -3081,7 +3108,8 @@ export function loadCountdownHeld(track, seconds, nowMs) {
  * countdown, line, hint, choose, cancel, close, autoClose }`. `spool`: `{ name, meta, colorHex, fill }`
  * (material · colour · maker; in learn mode before the AMS named it "Bambu spool"); `countdown` while waiting:
  * `{ text, seconds, percent }`; `line` `{ tone, text }` for a step or an outcome; the buttons the state offers;
- * `autoClose` once assigned (closes after `LOAD_BANNER_CLOSE_MS`, unless there is a note on the stored tag).
+ * `autoClose` once assigned (closes after `LOAD_BANNER_CLOSE_MS`, unless there is a note on the stored tag or the
+ * tag is still being stored: `teach` `pending`).
  */
 export function loadBannerView(w, windowSeconds, t, lang) {
   if (!w || typeof w !== 'object') return null;
@@ -3157,8 +3185,11 @@ export function loadBannerView(w, windowSeconds, t, lang) {
     view.led = { text: t.loadAssigned, tone: 's-ready', live: false };
     view.line = { tone: 'ok', text: t.loadAssignedLine(code(w.slot), k) };
     const note = local(w.teach?.message);
-    view.hint = note ?? t.loadClosing(Math.round(LOAD_BANNER_CLOSE_MS / 1000));
-    view.autoClose = note === null;
+    // The tag is still being stored in the app (`taught` follows, with a note when it did not work out): the banner
+    // waits for that outcome before it closes by itself.
+    const teaching = w.teach?.status === 'pending';
+    view.hint = note ?? (teaching ? null : t.loadClosing(Math.round(LOAD_BANNER_CLOSE_MS / 1000)));
+    view.autoClose = note === null && !teaching;
     return view;
   }
   if (w.status === 'unknown_spool') {

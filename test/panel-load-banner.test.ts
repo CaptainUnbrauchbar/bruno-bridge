@@ -9,6 +9,8 @@ import {
   loadBannerWindow,
   loadCountdownHeld,
   loadSlotChoices,
+  loadWindowKey,
+  staleLoadState,
   TEXTS,
 } from '../public/panel/logic.js';
 import { SPOOL_LOAD_STATUSES } from '../src/shared/spool-load.ts';
@@ -34,6 +36,7 @@ function win(extra: Record<string, unknown> = {}): Record<string, unknown> {
     status: 'waiting',
     uid: '04A1B2C3D4E5F6',
     spool: SPOOL,
+    opened_at: '2026-12-19T14:03:00Z',
     expires_in_seconds: 107,
     slot: null,
     candidates: [],
@@ -52,19 +55,70 @@ const state = (window: Record<string, unknown> | null) => ({ enabled: true, wind
 
 describe('the load banner of the touch panel', () => {
   it('shows every open window, an ended one only while it showed it, and never one that was closed', () => {
+    const seven = loadWindowKey(win());
+    expect(seven).toBe('7@2026-12-19T14:03:00Z');
     for (const status of ['waiting', 'reading', 'writing']) {
       expect(loadBannerWindow(state(win({ status })), null, null)?.id, status).toBe(7);
     }
     // A new window replaces the banner of the one before.
-    expect(loadBannerWindow(state(win({ id: 8 })), 7, null)?.id).toBe(8);
+    expect(loadBannerWindow(state(win({ id: 8 })), seven, null)?.id).toBe(8);
     for (const status of ['assigned', 'unknown_spool', 'expired', 'cancelled', 'failed']) {
-      expect(loadBannerWindow(state(win({ status })), 7, null)?.id, status).toBe(7);
+      expect(loadBannerWindow(state(win({ status })), seven, null)?.id, status).toBe(7);
       // An ended window from before (the page loaded after it) does not show by itself.
       expect(loadBannerWindow(state(win({ status })), null, null), status).toBeNull();
     }
-    expect(loadBannerWindow(state(win()), 7, 7)).toBeNull();
-    expect(loadBannerWindow(state(null), 7, null)).toBeNull();
+    expect(loadBannerWindow(state(win()), seven, seven)).toBeNull();
+    expect(loadBannerWindow(state(null), seven, null)).toBeNull();
     expect(loadBannerWindow(null, null, null)).toBeNull();
+    expect(loadWindowKey(null)).toBeNull();
+    expect(loadWindowKey({ id: 'x' })).toBeNull();
+  });
+
+  it('takes window 1 after a restart of the bridge for a new window, not for the one closed before', () => {
+    // The bridge counts its windows from its start: the window closed before the restart and the first one after it
+    // have the same ID, and only the time they opened tells them apart.
+    const before = win({ id: 1, status: 'cancelled', opened_at: '2026-12-19T14:03:00Z' });
+    const after = win({ id: 1, status: 'waiting', opened_at: '2026-12-19T15:20:11Z' });
+    expect(loadBannerWindow(state(after), null, loadWindowKey(before))?.opened_at).toBe(
+      '2026-12-19T15:20:11Z',
+    );
+    // Its ended state shows while the banner shows it, and not the window closed before.
+    const ended = { ...after, status: 'expired' };
+    expect(loadBannerWindow(state(ended), loadWindowKey(after), loadWindowKey(before))?.status).toBe(
+      'expired',
+    );
+    expect(loadBannerWindow(state(ended), loadWindowKey(before), null)).toBeNull();
+  });
+
+  it('leaves aside a state older than the end of its window it already showed', () => {
+    const assigned = state(win({ status: 'assigned', slot: { ams_id: 0, tray_id: 1 } }));
+    // The slot choice's answer, or a read of the state, that was under way while the live feed told the end.
+    for (const status of ['waiting', 'reading', 'writing']) {
+      expect(staleLoadState(assigned, state(win({ status }))), status).toBe(true);
+    }
+    // The end itself, and any other window, are taken: a new one, the same ID after a restart of the bridge.
+    expect(staleLoadState(assigned, assigned)).toBe(false);
+    expect(staleLoadState(assigned, state(win({ id: 8 })))).toBe(false);
+    expect(staleLoadState(assigned, state(win({ opened_at: '2026-12-19T15:20:11Z' })))).toBe(false);
+    expect(staleLoadState(assigned, state(null))).toBe(false);
+    // An open window goes forward and back (a spool pulled out again waits again): never stale.
+    expect(staleLoadState(state(win({ status: 'writing' })), state(win({ status: 'waiting' })))).toBe(false);
+    expect(staleLoadState(null, assigned)).toBe(false);
+    // The tag stored: an answer that still says it is being stored is older.
+    const pending = { status: 'pending', verified: true, message: null };
+    const linked = { status: 'linked', verified: true, message: null };
+    expect(
+      staleLoadState(
+        state(win({ status: 'assigned', teach: linked })),
+        state(win({ status: 'assigned', teach: pending })),
+      ),
+    ).toBe(true);
+    expect(
+      staleLoadState(
+        state(win({ status: 'assigned', teach: pending })),
+        state(win({ status: 'assigned', teach: linked })),
+      ),
+    ).toBe(false);
   });
 
   it('waits with the spool, the seconds left and a bar that drains, with Choose slot and Cancel', () => {
@@ -159,6 +213,33 @@ describe('the load banner of the touch panel', () => {
       'de',
     );
     expect(taught).toMatchObject({ hint: 'Anderer Tag', autoClose: false });
+    // While the tag is still being stored in the app the banner waits for the outcome: a note may come with it.
+    const teaching = loadBannerView(
+      win({
+        status: 'assigned',
+        mode: 'learn',
+        slot: { ams_id: 0, tray_id: 1 },
+        source: 'bambu',
+        teach: { status: 'pending', verified: true, message: null },
+      }),
+      120,
+      de,
+      'de',
+    );
+    expect(teaching).toMatchObject({ hint: null, autoClose: false, close: true });
+    const stored = loadBannerView(
+      win({
+        status: 'assigned',
+        mode: 'learn',
+        slot: { ams_id: 0, tray_id: 1 },
+        source: 'bambu',
+        teach: { status: 'linked', verified: true, message: null },
+      }),
+      120,
+      de,
+      'de',
+    );
+    expect(stored).toMatchObject({ hint: 'Schließt in 4 s.', autoClose: true });
   });
 
   it('says how a window ended otherwise, with Close', () => {

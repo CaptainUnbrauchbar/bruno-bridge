@@ -540,11 +540,13 @@ export function tagWritePlan(
 ): { write: true; replace: boolean } | { write: false; refusal: string };
 export const LOAD_BANNER_CLOSE_MS: number;
 export const LOAD_COUNTDOWN_HELD_MS: number;
+export function loadWindowKey(window: unknown): string | null;
 export function loadBannerWindow(
   state: Record<string, unknown> | null | undefined,
-  shownId: number | null,
-  dismissedId: number | null,
+  shownKey: string | null,
+  dismissedKey: string | null,
 ): Record<string, unknown> | null;
+export function staleLoadState(current: unknown, next: unknown): boolean;
 export function loadCountdownHeld(
   track: { seconds: number | null; sinceMs: number } | null,
   seconds: number | null,

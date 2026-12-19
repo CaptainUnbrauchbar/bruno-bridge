@@ -845,8 +845,13 @@ when they need it. Read the section of the area you change; keep it current in t
   that is loaded – a known tag held to the reader, or a tag just linked and written in the link sheet – at the
   bottom of the page, in the shell's flow: the workspace shrinks and the AMS rows give up their spare height
   (`has-load-banner`), so every slot and every print control stays visible and nothing is covered. It follows its
-  own window by ID (`loadBannerWindow`: an open window always, an ended one only while it is the one shown, never
-  one closed by hand); a new window replaces it. Contents (`loadBannerView`): the LED with the status and the UID;
+  own window by ID and opening time (`loadWindowKey`: the bridge counts the IDs from its start, so window 1 after a
+  restart is not the one closed before; `loadBannerWindow`: an open window always, an ended one only while it is the
+  one shown, never one closed by hand); a new window replaces it. A state that shows a window open again after its
+  end came is an answer that was under way (the slot choice's, a read) and is left aside (`staleLoadState`), so the
+  banner never steps back from "assigned" to "writing". While the panel polls (no live feed) it reads
+  `GET /api/spool-load` with every snapshot, so a scan still shows its banner; a tag no spool has opens the link sheet
+  only through the live feed's event. Contents (`loadBannerView`): the LED with the status and the UID;
   the spool (name, material · colour · maker, the grams with the fill bar; "Bambu spool" for a `learn` window
   without one); while `waiting` "Push the spool into a slot." with a draining bar and "N s left" (the window's
   own `expires_in_seconds`, read every second with `GET /api/spool-load` while the window is open, since the
@@ -856,7 +861,8 @@ when they need it. Read the section of the area you change; keep it current in t
   disabled; `PUT /api/spool-load/slot`) and **Cancel** (`DELETE /api/spool-load`); `reading` and `writing` as one
   line each ("A4 · The AMS reads the spool.", "… Writing the slot and the K profile.", for a Bambu spool
   "Assigning the Bambu spool"); `assigned` with the slot and the K profile (`kProfileOutcome`) or "Bambu spool",
-  "Closes in 4 s." and **Close** (`LOAD_BANNER_CLOSE_MS`; a learned tag's `teach` note keeps it open);
+  "Closes in 4 s." and **Close** (`LOAD_BANNER_CLOSE_MS`; a learned tag's `teach` note keeps it open, and while
+  its tag is still being stored, `teach` `pending`, it waits for that outcome without the hint);
   `unknown_spool`, `expired` ("No spool pushed in. Hold the tag to the reader again to load it."), `cancelled`
   (the bridge's `cancel_message` for `other_tag`, "Another tag was scanned." for `replaced`) and `failed` (the
   bridge's localised `failure.message`), each with **Close**. Neither a write failure nor "Write again" ever
