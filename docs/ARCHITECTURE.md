@@ -1466,6 +1466,16 @@ when they need it. Read the section of the area you change; keep it current in t
     first, 503 `unavailable` with "the app is too old to link spools: it needs version 1.8.1 or newer"
     (`spools.appOutdated`, a warning in the log) for the second. There is no fall-back to the whole item: nothing is
     changed.
+    **Two links for one spool at the same moment (to-do `spool-link-race-conditional-write`):** both would pass the
+    `already_linked` check on what they read, so each write carries **`if_current`**, the value it read of every
+    identity key it changes (`nfc_uid`, `bambu_tray_uuid`; `null` = the spool had none). The app writes only while
+    the spool still has them; of two links only the first writes. The other gets the app's 409 with the code
+    `precondition_failed` (told apart from the 409 of a taken tag by `appError.code`), takes the app's state into the
+    copy and is answered as **`already_linked`** (`spool` = what the spool has now; nothing was written, no partial
+    state). One exception: if the spool now has exactly the tag and spool ID that link wanted (the same scan twice,
+    or a retry whose first attempt got through) it is answered like a success. An app that does not know
+    `if_current` (before the release that added it) ignores the field and writes unconditionally, as before – the
+    link keeps working, only the race stays open there.
   - **API** (`src/routes/spools.ts`, `allow('admin', 'panel')`, not the slicer; schemas in `src/shared/spools.ts`):
     `GET /api/app-access` – `{ configured, source: app|fake|null, missing_variable, reachable, refreshing,
     last_attempt_at, last_success_at, spool_count, sync_interval_minutes, last_error: { code, message, at } | null }`

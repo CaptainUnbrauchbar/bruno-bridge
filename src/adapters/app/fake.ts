@@ -381,9 +381,26 @@ export function createFakeApp(
       check();
       if (!spoolFieldsRoute) throw noEndpoint();
       const item = found(id);
-      const sent = Object.entries(fields).filter(
+      const { if_current: condition, ...changes } = fields;
+      const sent = Object.entries(changes).filter(
         (entry): entry is [string, string | null] => entry[1] !== undefined,
       );
+      // The precondition, as the app checks it in the one UPDATE (nothing awaits between check and write here).
+      const stale: Record<string, string | null> = {};
+      for (const [key, expected] of Object.entries(condition ?? {})) {
+        if (expected === undefined) continue;
+        const value = item.attributes[key];
+        const actual = typeof value === 'string' ? value : null;
+        if (actual !== (expected === '' ? null : expected)) stale[key] = actual;
+      }
+      const [staleKey] = Object.keys(stale);
+      if (staleKey !== undefined) {
+        throw new AppRequestError('conflict', 409, {
+          code: 'precondition_failed',
+          message: `${staleKey} of item #${id} is not what was read.`,
+          details: [{ path: `if_current.${staleKey}`, message: 'Changed in the meantime.' }],
+        });
+      }
       if (item.item_type !== 'filament' && sent.length > 0) {
         const key = sent[0]?.[0] ?? 'nfc_uid';
         throw new AppRequestError('rejected', 400, {
