@@ -4,13 +4,16 @@
 // every event of it (`spool_load`).
 
 import { createRoute } from '@hono/zod-openapi';
+import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
-import { unavailable } from '../lib/errors.ts';
-import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
+import { AppError, payloadTooLarge, unavailable, validationError } from '../lib/errors.ts';
+import { createRouter, errorResponses, jsonBody, jsonContent, zodToAppError } from '../lib/openapi.ts';
 import { offSpoolLoadState, type SpoolLoadService } from '../services/spool-load/service.ts';
+import { normalizeUid } from '../shared/nfc.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 import {
   SpoolLoadCancelResultSchema,
+  SpoolLoadScanRequestSchema,
   SpoolLoadScanResultSchema,
   SpoolLoadSlotSchema,
   SpoolLoadStateSchema,
@@ -26,12 +29,22 @@ export type SpoolLoadRouteDeps = {
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
+/** The scan carries at most `{ "uid": "…" }`: its body is read whole, so it is kept small. */
+const SCAN_MAX_BODY_BYTES = 1024;
+
 export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
   const app = createRouter();
   const service = () => {
     if (!spoolLoad) throw unavailable((m) => m.spoolLoad.off);
     return spoolLoad;
   };
+  const scanner = allow(...SPOOL_LOAD_ROLES);
+  const scanLimit = bodyLimit({
+    maxSize: SCAN_MAX_BODY_BYTES,
+    onError: () => {
+      throw payloadTooLarge((m) => m.errors.bodyTooLarge);
+    },
+  });
 
   app.openapi(
     createRoute({
@@ -73,7 +86,7 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
     createRoute({
       method: 'post',
       path: '/api/spool-load',
-      ...allow(...SPOOL_LOAD_ROLES),
+      ...scanner,
       tags: ['Spool load'],
       summary: 'Open the load window for the tag on the reader',
       description:
@@ -82,16 +95,53 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         '(`no_window`, `unknown_tag`), so that the spool can be pushed in without lifting it off the reader first, ' +
         'to try again after a window expired or was cancelled because another tag showed (`other_tag`), and for ' +
         'a tag that lay on the reader when the reader came up or came back onto it (`no_window`, ' +
-        '`already_on_reader` or `back_on_reader`). `opened` says whether a window ' +
+        '`already_on_reader` or `back_on_reader`), and once a write the panel asked for is through (`no_window`, ' +
+        '`tag_write`). With `uid` the tag may have left the reader – at a reader nothing can rest on, a tag is ' +
+        'only held to it for a moment: it must be the last tag the reader read, within `window_seconds`. ' +
+        '`opened` says whether a window ' +
         'waits for the tag now, `reason` why not – `busy` while a slot is being read or set up, also for the tag ' +
-        'of that very window. 409 without a tag on the reader.',
+        'of that very window. 409 without a tag on the reader, or with `uid` when another tag lies on the reader ' +
+        'or was read since, or the tag was read longer ago.',
+      // The role check first, then the limit: `allow` brings its own middleware, which this list must keep.
+      middleware: [scanner.middleware, scanLimit] as const,
+      request: {
+        body: {
+          required: false,
+          content: { 'application/json': { schema: SpoolLoadScanRequestSchema } },
+        },
+      },
       responses: {
         200: jsonContent(SpoolLoadScanResultSchema, 'Whether a window is open for the tag, and the state'),
+        400: errorResponses[400],
         409: errorResponses[409],
+        413: { description: 'The body is larger than 1 KiB (`payload_too_large`)', content: errorContent },
+        415: {
+          description: 'A body that is not `application/json` (`validation_error`)',
+          content: errorContent,
+        },
         503: { description: 'No load window on this bridge (`unavailable`)', content: errorContent },
       },
     }),
-    (c) => c.json(service().rescan(), 200),
+    async (c) => {
+      let uid: string | undefined;
+      const raw = (await c.req.text()).trim();
+      if (raw !== '') {
+        const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
+        if (!contentType.includes('application/json')) {
+          throw new AppError('validation_error', 415, (m) => m.errors.unsupportedContentType);
+        }
+        let body: unknown;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          throw validationError((m) => m.errors.invalidJson);
+        }
+        const parsed = SpoolLoadScanRequestSchema.safeParse(body);
+        if (!parsed.success) throw zodToAppError(parsed.error);
+        if (parsed.data.uid !== undefined) uid = normalizeUid(parsed.data.uid);
+      }
+      return c.json(service().rescan(uid), 200);
+    },
   );
 
   app.openapi(

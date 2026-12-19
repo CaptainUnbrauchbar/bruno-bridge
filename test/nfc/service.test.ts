@@ -732,6 +732,29 @@ describe('a tag the reader loses for a moment', () => {
   });
 });
 
+describe('how long the reader was empty before a tag', () => {
+  it('comes with every placing: the gap after a removal, nothing at a start, none without a removal', async () => {
+    const { nfc, mock, placings, advance, liftAndPlace } = clocked({ tag: ntag() });
+    const empty: (number | null)[] = [];
+    nfc.subscribe((event) => {
+      if (event?.kind === 'tag_placed') empty.push(event.empty_ms);
+    });
+    await nfc.idle();
+
+    advance(60_000);
+    // The reader loses the tag for a moment; a person takes it away and holds it there again after 3 s and after
+    // 15 s; then the reader reports another card without a removal (the mock sends one at the same instant).
+    await liftAndPlace(200, ntag());
+    await liftAndPlace(3_000, ntag());
+    await liftAndPlace(15_000, ntag());
+    mock.placeTag(emulatedNtag({ uid: fromHex(OTHER_UID) }));
+    await nfc.idle();
+
+    expect(placings).toEqual(['already', 'back', 'back', 'placed', 'placed']);
+    expect(empty).toEqual([null, 200, 3_000, 15_000, 0]);
+  });
+});
+
 describe('the clock of the two rules', () => {
   it('does not take a tag that lay there for placed when the wall clock jumps forward', async () => {
     // The bridge starts after a power cut with the clock of the last shutdown; NTP sets it an hour ahead.

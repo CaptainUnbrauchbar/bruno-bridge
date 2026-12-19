@@ -38,6 +38,11 @@
 // reader. `back_on_reader` only names it; what follows is the listener's (the load window ends a window that waits
 // for another tag, ../spool-load/).
 //
+// How long the reader was empty – no card at all – right before a tag, `tag_placed` says in `empty_ms` (`null` when
+// it was not: one card followed another without a moment empty, or the reader had just come up). The rule above
+// does not look at it; a listener may tell a reader's own gap of moments from a tag a person took away and held to
+// it again within the 10 s (the load window does for a tag no spool has, ../spool-load/).
+//
 // A person who lifts a tag and puts it back within the 10 s is not told from the reader losing it: the tag counts
 // as never taken off – the safe side, and why the time is no shorter. The absence is the same for a tag that lay
 // there for an hour and one placed a moment ago: no reader has been seen to lose a card for longer than moments,
@@ -346,6 +351,8 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
   function beginSession(name: string, card: NfcCard, alreadyOnReader: boolean) {
     endSession();
     const insertedAtMs = monotonicMs();
+    const emptySinceMs = pileOf(name).emptySinceMs;
+    const emptyMs = emptySinceMs === null ? null : Math.max(0, Math.round(insertedAtMs - emptySinceMs));
     const pile = noteCard(name, insertedAtMs);
     const before = { empty: pile.known.size === 0 && pile.unread === null, unread: pile.unread };
     // Until it is read, a card on a reader that had held nothing is the card not read that lay first: if it is
@@ -382,6 +389,7 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
         writable: tag.writable,
         already_on_reader: alreadyOnReader,
         back_on_reader: backOnReader,
+        empty_ms: emptyMs,
       });
       publish({
         kind: 'tag_placed',
@@ -389,6 +397,7 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
         tag: structuredClone(tag),
         already_on_reader: alreadyOnReader,
         back_on_reader: backOnReader,
+        empty_ms: emptyMs,
       });
       await writeIfWaiting(s);
     });

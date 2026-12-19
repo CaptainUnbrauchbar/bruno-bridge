@@ -231,7 +231,9 @@ export const en = {
   spoolLoad: {
     off: 'Loading a scanned spool is not available on this bridge: it needs the NFC reader and the slot assignment.',
     noWindow: 'No scanned spool is waiting for a slot right now. Scan the spool first.',
-    noTag: 'No tag lies on the NFC reader. Place the tag of the spool on it.',
+    noTag: 'No tag is on the NFC reader. Hold the tag of the spool to it.',
+    tagNotLast:
+      'The NFC reader has read another tag since, or this one too long ago. Hold the tag of the spool to the reader again.',
     slotAlreadySet: 'The slot of this spool is already set. Wait until the bridge is done with it.',
     slotNotReady:
       'This slot is neither ready nor being read by the AMS right now, so the bridge cannot set it up. Choose it again once it is ready.',

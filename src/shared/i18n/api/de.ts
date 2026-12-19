@@ -248,7 +248,9 @@ export const de = {
   spoolLoad: {
     off: 'Das Laden einer gescannten Spule gibt es auf dieser Bridge nicht: Dafür braucht sie den NFC-Leser und die Zuordnung der Spulen zu den Fächern.',
     noWindow: 'Gerade wartet keine gescannte Spule auf ein Fach. Scanne die Spule zuerst.',
-    noTag: 'Auf dem NFC-Leser liegt kein Tag. Leg den Tag der Spule darauf.',
+    noTag: 'Am NFC-Leser ist kein Tag. Halte den Tag der Spule daran.',
+    tagNotLast:
+      'Der NFC-Leser hat seitdem einen anderen Tag gelesen, oder diesen vor zu langer Zeit. Halte den Tag der Spule noch einmal an den Leser.',
     slotAlreadySet: 'Das Fach dieser Spule steht schon fest. Warte, bis die Bridge damit fertig ist.',
     slotNotReady:
       'Dieses Fach ist gerade weder bereit noch wird es vom AMS gelesen, deshalb kann die Bridge es nicht einrichten. Wähl es noch einmal, sobald es bereit ist.',

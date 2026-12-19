@@ -94,6 +94,13 @@ export const LOAD_BUSY_POLL_MS = 1_000;
  * another one to the reader takes longer than this.
  */
 export const LOAD_OWN_TAG_BACK_MS = 2_000;
+/**
+ * For how long the reader must have been empty before a tag no spool has, which the reader has held within the 10 s
+ * (`back_on_reader` of the NFC service), counts as held to it again by a person: the link sheet opens for it again.
+ * The reader's own gaps are moments (a `card` right after a `card.off`; half a second for a refused connect, twice
+ * at most); a person who taps a tag, closes the sheet on the panel and taps the tag again takes longer than this.
+ */
+export const LOAD_RETAP_EMPTY_MS = 1_500;
 
 export const slotKey = (amsId: number, trayId: number) => `${amsId}/${trayId}`;
 
@@ -103,7 +110,7 @@ export type ScanResult =
   | {
       opens: null;
       uid: string | null;
-      reason: Exclude<SpoolLoadNoWindowReason, 'busy' | 'already_on_reader' | 'back_on_reader'>;
+      reason: Exclude<SpoolLoadNoWindowReason, 'busy' | 'already_on_reader' | 'back_on_reader' | 'tag_write'>;
     };
 
 /** What a tag placed on the reader opens. `lookup` finds the spool of the copy with a tag UID. */

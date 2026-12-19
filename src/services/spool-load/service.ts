@@ -20,6 +20,15 @@
 //     service), nor is one the reader has held and shows again (`back_on_reader`): it opens nothing (`no_window`
 //     with the same reason). A spool parked on the reader must never give its values to whatever is pushed in
 //     next. `rescan` is the deliberate way for such a tag.
+//   - But a tag no spool has that the reader has held and shows again after it was away for `LOAD_RETAP_EMPTY_MS`
+//     (1.5 s, `empty_ms` of the NFC service) is no gap of the reader: a person held it to the reader again – after
+//     closing the link sheet, say. With no window open it is `unknown_tag`, as at its first scan: the copy answers at
+//     once, and a tag the copy has on a spool that the app has taken off it since is `unknown_tag` once the app has
+//     answered. A tag the app has on a spool stays under the 10 s rule and opens nothing.
+//   - A tag held to the reader for a write request that waits for that very tag (`expected_uid`: the panel writes
+//     the spool's record after a link) is no scan either (`no_window`, `tag_write`): its window opens once the write
+//     is through, by `rescan` with the UID – one window, opened once, whether the reader counted the tap as placed
+//     or as back on it.
 //   - Never values the bridge is not sure of (owner, 2026-12-18): a waiting window is its tag's only as long as no
 //     other tag shows on the reader. The same tag scanned again starts its time anew; shown again without a scan
 //     (back on the reader, found when it came up) it changes nothing. Another tag that is scanned ends the window
@@ -76,7 +85,9 @@
 //     there and opens nothing.
 //   - `rescan` takes the tag that lies on the reader as placed just now: for the panel once it has created or linked
 //     a spool for a tag that opened no window, to try again after a window expired, and for a tag that lay on the
-//     reader when the reader came up.
+//     reader when the reader came up. With a UID it takes the last tag the reader read – within `windowMs`, no
+//     other card since – which may have left it: at a reader nothing can rest on, a tag is only held to it for a
+//     moment.
 //   - The spool of a tag is the app's, matched by the tag ID (owner, 2026-12-19; `SpoolService.fresh`). A scan is
 //     classified from the copy at once – a person waits for the window – and asks the app meanwhile: a tag the copy
 //     did not know yet (linked in the app since the last refresh) that opened no window opens it once the app knows
@@ -90,7 +101,7 @@ import { AppError, conflict, notFound, unavailable } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import { API_MESSAGES, type Msg } from '../../shared/i18n/api/index.ts';
-import type { NfcEvent, NfcState, NfcTag } from '../../shared/nfc.ts';
+import type { NfcEvent, NfcState, NfcTag, NfcWrite } from '../../shared/nfc.ts';
 import type { SlotEvent } from '../../shared/slots.ts';
 import type {
   LocalisedText,
@@ -121,6 +132,7 @@ import {
   LOAD_HOLD_LIMIT_MS,
   LOAD_LEVEL_TIMEOUT_MS,
   LOAD_OWN_TAG_BACK_MS,
+  LOAD_RETAP_EMPTY_MS,
   LOAD_SETTLE_MS,
   LOAD_WINDOW_MS,
   manualChoice,
@@ -141,9 +153,10 @@ export interface SpoolLoadService {
   subscribe(listener: SpoolLoadListener): () => void;
   /**
    * Takes the tag that lies on the reader as placed just now: opens its window, or starts the time of its waiting
-   * window anew. Refuses (409) without a tag on the reader.
+   * window anew. Refuses (409) without a tag on the reader. With `uid` the tag may have left the reader: the last
+   * tag the reader read, within `windowMs`; refused (409) when another tag lies there or was read since.
    */
-  rescan(): SpoolLoadScanResult;
+  rescan(uid?: string): SpoolLoadScanResult;
   /** Cancels the open window. Refuses (409) while its slot is being set up. */
   cancel(): { cancelled: boolean; state: SpoolLoadState };
   /** A slot chosen by hand for the waiting window; the external holder only goes this way. */
@@ -169,9 +182,9 @@ export interface SpoolLoadService {
   close(): Promise<void>;
 }
 
-/** What the window needs of the NFC service. */
+/** What the window needs of the NFC service: the tag on the reader, and the write request waiting for a tag. */
 export type SpoolLoadNfcSource = {
-  state(): Pick<NfcState, 'tag'>;
+  state(): Pick<NfcState, 'tag'> & { write?: Pick<NfcWrite, 'status' | 'expected_uid'> | null };
   subscribe(listener: (event: NfcEvent | null) => void): () => void;
 };
 
@@ -286,6 +299,11 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   let failing = false;
   /** The links of scanned tags to their spools in the app, one after the other; never rejects. */
   let linking: Promise<void> = Promise.resolve();
+  /**
+   * The last tag the reader read (any `tag_placed`, a card not read too), with when (monotonic ms) and a count of
+   * them: a tag that has left the reader is still known to be the last one there, while no other card showed.
+   */
+  let lastTag: { tag: NfcTag; atMs: number; seq: number } | null = null;
 
   const isOpen = (w: Window | null): w is Window => w !== null && OPEN.has(w.view.status);
 
@@ -582,26 +600,35 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   function noWindow(uid: string | null, reason: SpoolLoadNoWindowReason): void {
     if (reason === 'already_on_reader') log.info('A tag that lay on the reader opened no load window');
     else if (reason === 'back_on_reader') log.info('A tag back on the reader opened no load window');
+    else if (reason === 'tag_write') log.info('A tag held to the reader to be written opened no load window');
     else log.debug('A tag opened no load window', { reason });
     publish({ kind: 'no_window', at: isoNow(now()), window_id: null, uid, reason });
   }
 
+  /** The count of the last tag the reader read: whether another card showed since. */
+  const tagSeq = (): number | null => lastTag?.seq ?? null;
+
   /**
    * The app's answer to the fresh read a scan started (see the rules above): a tag that opened no window because the
-   * copy did not know it opens its window now that the app does – only while it still lies on the reader and no
-   * other window came since (`after`: the window as the scan left it) – and a waiting load window of the tag takes
-   * its spool's current data.
+   * copy did not know it opens its window now that the app does – only while no other card showed on the reader
+   * and no other window came since (`after`: the window as the scan left it, `seq`: the last tag then); the tag may
+   * have left the reader, as it does at once on a reader nothing rests on – and a waiting load window of the tag
+   * takes its spool's current data.
    */
-  function reconcile(tag: NfcTag, reason: SpoolLoadNoWindowReason | null, after: Window | null): void {
+  function reconcile(
+    tag: NfcTag,
+    reason: SpoolLoadNoWindowReason | null,
+    after: Window | null,
+    seq: number | null,
+  ): void {
     if (stopped || tag.uid === null) return;
     const spool = spools.findByNfcUid(tag.uid);
     if (!spool) return;
     const w = current;
     if (reason === 'unknown_tag') {
-      const lying = nfc.state().tag;
-      if (w !== after || isOpen(w) || !lying || lying.uid !== tag.uid) return;
+      if (w !== after || isOpen(w) || tagSeq() !== seq) return;
       log.info('A scanned tag the copy did not know belongs to a spool of the app', { spool_id: spool.id });
-      scanned(lying);
+      scanned(tag);
       return;
     }
     if (!isOpen(w) || w.view.status !== 'waiting' || w.view.mode !== 'load' || w.view.uid !== tag.uid) return;
@@ -616,9 +643,10 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     // The copy answered at once; the app's answer may differ (see the rules above).
     if (reason === null || reason === 'unknown_tag') {
       const after = current;
+      const seq = tagSeq();
       void spools
         .fresh()
-        .then(() => reconcile(tag, reason, after))
+        .then(() => reconcile(tag, reason, after, seq))
         .catch((err: unknown) => log.error('The load window could not take the app’s spools', { err }));
     }
     return reason;
@@ -659,18 +687,62 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   }
 
   /**
-   * A tag shows on the reader that nobody scanned: found when the reader came up, or one the reader has held and
-   * shows again. It opens nothing. While a window waits, any such tag but the window's own ends the window: the
-   * person may have picked that spool up again, and the reader cannot tell.
+   * A tag shows on the reader that nobody scanned: found when the reader came up, one the reader has held and shows
+   * again, or one held to it for a write that waits for it (`tag_write`). It opens nothing. While a window waits,
+   * any such tag but the window's own ends the window: the person may have picked that spool up again, and the
+   * reader cannot tell.
    */
-  function shown(tag: NfcTag, reason: 'already_on_reader' | 'back_on_reader'): void {
+  function shown(tag: NfcTag, reason: 'already_on_reader' | 'back_on_reader' | 'tag_write'): void {
+    endIfOtherTag(tag);
+    noWindow(tag.uid, reason);
+  }
+
+  function endIfOtherTag(tag: NfcTag): void {
     const w = current;
     // A card that was not read has no UID: it is not known to be the window's own either, unless that one has just
     // left the reader.
     if (isOpen(w) && w.view.status === 'waiting' && tag.uid !== w.view.uid && !isOwnTagUnread(w, tag.uid)) {
       endForOtherTag(w);
     }
-    noWindow(tag.uid, reason);
+  }
+
+  /**
+   * A tag the reader has held shows again (`back_on_reader`), as `shown` – but a tag no spool has that was away from
+   * the reader for `LOAD_RETAP_EMPTY_MS` or more was held to it again by a person, and no window is open: it is
+   * `unknown_tag` as at its first scan, so that the link sheet opens again. The copy answers at once; a tag the copy
+   * has on a spool asks the app too, and one the app has taken off its spool since is `unknown_tag` then. A tag the
+   * app has on a spool stays `back_on_reader`: the 10 s rule holds for it (see the rules above).
+   */
+  function cameBack(tag: NfcTag, emptyMs: number | null): void {
+    endIfOtherTag(tag);
+    const uid = tag.uid;
+    if (uid === null || emptyMs === null || emptyMs < LOAD_RETAP_EMPTY_MS || isOpen(current)) {
+      noWindow(uid, 'back_on_reader');
+      return;
+    }
+    const scan = classifyScan(tag, (u) => spools.findByNfcUid(u));
+    const unknown = scan.opens === null && scan.reason === 'unknown_tag';
+    if (unknown) log.info('A tag no spool has was held to the reader again');
+    noWindow(uid, unknown ? 'unknown_tag' : 'back_on_reader');
+    if (!unknown && scan.opens !== 'load') return;
+    const after = current;
+    const seq = tagSeq();
+    void spools
+      .fresh()
+      .then(() => {
+        // A tag the copy did not know that the app has on a spool opens nothing: it is back on the reader.
+        if (unknown || stopped || spools.findByNfcUid(uid)) return;
+        if (current !== after || isOpen(current) || tagSeq() !== seq) return;
+        log.info('A tag back on the reader is on no spool of the app any more');
+        noWindow(uid, 'unknown_tag');
+      })
+      .catch((err: unknown) => log.error('The load window could not take the app’s spools', { err }));
+  }
+
+  /** A write request waits for this very tag: it was held to the reader to be written (`POST /api/nfc/write`). */
+  function writeWaitsFor(tag: NfcTag): boolean {
+    const write = nfc.state().write;
+    return tag.uid !== null && write?.status === 'waiting' && write.expected_uid === tag.uid;
   }
 
   /** The window has its slot: wait for the AMS to read it. `watch`: what is known of the read already. */
@@ -1033,8 +1105,15 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       };
     },
 
-    rescan() {
-      const tag = nfc.state().tag;
+    rescan(uid) {
+      const lying = nfc.state().tag;
+      let tag = lying;
+      if (uid !== undefined) {
+        // The tag meant may have left the reader: the last one it read, while no other card showed since.
+        const last = lastTag;
+        if (!lying && last && nowMs() - last.atMs <= windowMs) tag = last.tag;
+        if (tag?.uid !== uid) throw conflict((m) => m.spoolLoad.tagNotLast);
+      }
       if (!tag) throw conflict((m) => m.spoolLoad.noTag);
       const reason = scanned(tag);
       return { opened: reason === null, reason, state: state() };
@@ -1108,11 +1187,14 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
             return;
           }
           if (event.kind !== 'tag_placed') return;
+          lastTag = { tag: event.tag, atMs: nowMs(), seq: (lastTag?.seq ?? 0) + 1 };
           try {
             // Found on a reader that came up, or one the reader has held: not placed by a person, so no scan,
-            // whatever lies there.
+            // whatever lies there – but for a tag no spool has that a person held to it again.
             if (event.already_on_reader) shown(event.tag, 'already_on_reader');
-            else if (event.back_on_reader) shown(event.tag, 'back_on_reader');
+            // Held to the reader to be written: the window opens once the write is through (`rescan` with the UID).
+            else if (writeWaitsFor(event.tag)) shown(event.tag, 'tag_write');
+            else if (event.back_on_reader) cameBack(event.tag, event.empty_ms);
             else scanned(event.tag);
           } catch (err) {
             log.error('The load window could not take a scan', { err });
