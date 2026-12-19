@@ -526,19 +526,43 @@ export function tagFacts(tag: PanelTag | null | undefined, uid: string, t: Recor
 export function tagWritePlan(
   tag: PanelTag | null | undefined,
 ): { write: true; replace: boolean } | { write: false; refusal: string };
-export function loadWindowOutcome(
-  result: Record<string, unknown> | null | undefined,
-):
-  | { opened: true; seconds: number | null; windowId: number | null }
-  | { opened: false; reason: string | null };
-export function loadWindowEnd(
+export const LOAD_BANNER_CLOSE_MS: number;
+export const LOAD_COUNTDOWN_HELD_MS: number;
+export function loadBannerWindow(
   state: Record<string, unknown> | null | undefined,
-  windowId: number | null | undefined,
-): {
-  status: 'assigned' | 'unknown_spool' | 'expired' | 'cancelled' | 'failed';
-  slot: { ams_id: number; tray_id: number } | null;
-  failure: { en: string; de: string } | null;
-} | null;
+  shownId: number | null,
+  dismissedId: number | null,
+): Record<string, unknown> | null;
+export function loadCountdownHeld(
+  track: { seconds: number | null; sinceMs: number } | null,
+  seconds: number | null,
+  nowMs: number,
+): { track: { seconds: number | null; sinceMs: number }; held: boolean };
+export type LoadBannerView = {
+  id: number;
+  status: string;
+  led: { text: string; tone: string; live: boolean } | null;
+  uid: string;
+  spool: { name: string; meta: string | null; colorHex: string | null; fill: SpoolFill | null };
+  countdown: { text: string; seconds: number | null; percent: number } | null;
+  line: { tone: 'ok' | 'warn' | 'bad' | 'muted'; text: string } | null;
+  hint: string | null;
+  choose: boolean;
+  cancel: boolean;
+  close: boolean;
+  autoClose: boolean;
+};
+export function loadBannerView(
+  window: Record<string, unknown> | null | undefined,
+  windowSeconds: number | null | undefined,
+  t: Record<string, unknown>,
+  lang: string,
+): LoadBannerView | null;
+export function loadSlotChoices(
+  slots: unknown,
+  window: Record<string, unknown> | null | undefined,
+  t: Record<string, unknown>,
+): { amsId: number; trayId: number; code: string; enabled: boolean }[];
 export function slotSpoolView(
   slot: PanelSlot | null | undefined,
   tray: Record<string, unknown> | null | undefined,
