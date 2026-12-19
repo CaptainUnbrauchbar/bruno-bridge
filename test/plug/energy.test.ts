@@ -7,6 +7,7 @@ import { createPrintHistory } from '../../src/services/history/service.ts';
 import {
   counterWh,
   createPrintEnergy,
+  plausible,
   takeCounter,
   type PrintEnergy,
 } from '../../src/services/plug/energy.ts';
@@ -276,6 +277,109 @@ describe('the energy of a print', () => {
     plug.counter(1.01);
     plug.counter(null);
     expect(endRecord(db, energy)).toMatchObject({ energy_wh: null, energy_method: null });
+  });
+
+  it('takes the power’s sum when the counter stays at 0 while the reports cover the print, logged once', () => {
+    const log = capturingLogger();
+    const db = openDatabase(':memory:');
+    migrate(db);
+    const plug = fakePlug();
+    const energy = createPrintEnergy({
+      db,
+      log: log.log,
+      plug,
+      eurPerKwh: 0.3,
+      monotonicMs: () => Date.now(),
+      localDay: utcDay,
+    });
+    energy.start();
+    vi.setSystemTime(new Date('2026-12-18T08:00:00Z'));
+    plug.counter(0);
+    plug.watts(150);
+    openRecord(db, 1, '2026-12-18T08:00:00Z');
+    energy.recordBegun(1, '2026-12-18T08:00:00Z');
+    // As seen live: the MQTT bridge reports `today_kwh` 0 every minute while the printer draws power.
+    for (let second = 10; second <= 60 * 60; second += 10) {
+      vi.advanceTimersByTime(10_000);
+      plug.watts(150);
+      if (second % 60 === 0) plug.counter(0);
+    }
+    // The open record shows the same as it will end with.
+    expect(energy.current(1)).toEqual({ wh: 150, method: 'power', power_wh: 150 });
+
+    expect(endRecord(db, energy)).toEqual({
+      energy_wh: 150,
+      energy_method: 'power',
+      energy_power_wh: 150,
+      price_per_kwh: 0.3,
+    });
+    const warnings = log.lines.filter(
+      (line) =>
+        line.msg === "The plug's energy counter disagreed with its power reports; the power's sum was noted",
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ level: 'warn', record: 1, counter_wh: 0, power_wh: 150 });
+  });
+
+  it('keeps a counter that agrees with the power’s sum, even off by the reports’ gaps', () => {
+    const log = capturingLogger();
+    const db = openDatabase(':memory:');
+    migrate(db);
+    const plug = fakePlug();
+    const energy = createPrintEnergy({
+      db,
+      log: log.log,
+      plug,
+      eurPerKwh: null,
+      monotonicMs: () => Date.now(),
+      localDay: utcDay,
+    });
+    energy.start();
+    plug.counter(0.8);
+    plug.watts(120);
+    openRecord(db);
+    energy.recordBegun(1, '2026-12-18T23:00:00Z');
+    // 60 min at 120 W, but three power reports in a row are lost every 4 minutes: the sum does not bridge their 40 s
+    // (a sixth of the print), so 120 Wh are counted and 100 Wh summed.
+    let kwh = 0.8;
+    for (let second = 10; second <= 60 * 60; second += 10) {
+      vi.advanceTimersByTime(10_000);
+      kwh += (120 / 1000) * (10 / 3600);
+      if (![60, 70, 80].includes(second % 240)) plug.watts(120);
+      if (second % 60 === 0) plug.counter(Math.round(kwh * 1000) / 1000);
+    }
+    const ended = endRecord(db, energy);
+    expect(ended).toMatchObject({ energy_wh: 120, energy_method: 'counter' });
+    expect(ended?.energy_power_wh).toBeCloseTo(100, 1);
+    expect(log.lines.some((line) => line.msg.startsWith("The plug's energy counter disagreed"))).toBe(false);
+  });
+
+  it('keeps the counter as before when the power reports do not cover the print, even a counter at 0', () => {
+    const { db, plug, energy } = setup();
+    plug.counter(0);
+    plug.watts(150);
+    openRecord(db);
+    energy.recordBegun(1, '2026-12-18T23:00:00Z');
+    // Power only in the first 20 of 60 minutes: a third of the print, too little to judge the counter.
+    for (let second = 10; second <= 60 * 60; second += 10) {
+      vi.advanceTimersByTime(10_000);
+      if (second <= 20 * 60) plug.watts(150);
+      if (second % 60 === 0) plug.counter(0);
+    }
+    expect(endRecord(db, energy)).toMatchObject({
+      energy_wh: 0,
+      energy_method: 'counter',
+      energy_power_wh: 50,
+    });
+  });
+
+  it('judges a counter only against a power’s sum large enough, within half to twice of it', () => {
+    expect(plausible(0, 4.9)).toBe(true);
+    expect(plausible(0, 5)).toBe(false);
+    expect(plausible(50, 100)).toBe(true);
+    expect(plausible(49.9, 100)).toBe(false);
+    expect(plausible(200, 100)).toBe(true);
+    expect(plausible(200.1, 100)).toBe(false);
   });
 
   it('never stands in the way of a record: a failure is logged', () => {
