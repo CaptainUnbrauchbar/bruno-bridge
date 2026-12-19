@@ -312,7 +312,8 @@ export const RunoutForecastSchema = z
       .meta({
         description:
           'What the jobs before it take from the same slot: the active job (its whole grams against the copy, ' +
-          'which books a print only when it ends; its unprinted part against the Bambu estimate) and every queued ' +
+          'which books a print only when it ends; its unprinted part against the Bambu estimate once it prints, ' +
+          'whole while it is uploaded or started) and every queued ' +
           'released job ahead of it in the queue (a job on hold ahead does not count)',
       }),
     estimated: z.boolean().meta({

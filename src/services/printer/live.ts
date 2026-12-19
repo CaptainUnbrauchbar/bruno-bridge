@@ -74,6 +74,8 @@ export const LIVE_DEFAULTS = {
 export const LIVE_CLOSE = {
   /** The bridge stops. */
   goingAway: 1001,
+  /** The bridge could not read what a new connection gets first: reconnect as after any close. */
+  internalError: 1011,
   /** Too many connections: try again later. */
   tryAgainLater: 1013,
 } as const;
@@ -146,7 +148,10 @@ export type LiveOpenOptions = {
 };
 
 export interface PrinterLive {
-  /** Registers a connection and sends it the snapshot; `null` when full or stopping (the route closes it then). */
+  /**
+   * Registers a connection and sends it the snapshot; `null` when full or stopping (the route closes it then). When
+   * what it gets first cannot be read, the connection is closed (1011) and gone at once, and the error is thrown.
+   */
   open(client: LiveClient, options?: LiveOpenOptions): LiveSession | null;
   /** Whether a new connection would be accepted. */
   accepting(): boolean;
@@ -511,16 +516,28 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       entries.add(entry);
       startTimers();
       log.debug('Live client connected', { clients: entries.size });
-      const snapshot = printer.snapshot(entry.language);
-      sendSnapshot(entry, snapshot, keyOf(snapshot));
-      if (entry.nfc && nfc && entries.has(entry)) deliver(entry, nfcText(null, nfc.state()));
-      if (entry.slots && slots && entries.has(entry)) {
-        const list = slots.list();
-        sendSlots(entry, list, slotsText(null, list));
-        slots.freshen?.();
-      }
-      if (entry.spoolLoad && spoolLoad && entries.has(entry)) {
-        deliver(entry, spoolLoadText(null, spoolLoad.state()));
+      try {
+        const snapshot = printer.snapshot(entry.language);
+        sendSnapshot(entry, snapshot, keyOf(snapshot));
+        if (entry.nfc && nfc && entries.has(entry)) deliver(entry, nfcText(null, nfc.state()));
+        if (entry.slots && slots && entries.has(entry)) {
+          const list = slots.list();
+          sendSlots(entry, list, slotsText(null, list));
+          slots.freshen?.();
+        }
+        if (entry.spoolLoad && spoolLoad && entries.has(entry)) {
+          deliver(entry, spoolLoadText(null, spoolLoad.state()));
+        }
+      } catch (err) {
+        // The route gets no session, so nothing would ever take the connection out of the list: without this it
+        // kept a place, and the client an open socket without a snapshot, until the heartbeat cut it off.
+        remove(entry);
+        try {
+          client.close(LIVE_CLOSE.internalError, 'The bridge could not read its state');
+        } catch {
+          // Already gone.
+        }
+        throw err;
       }
       if (entry.queue && entries.has(entry)) {
         const mark = readQueue();

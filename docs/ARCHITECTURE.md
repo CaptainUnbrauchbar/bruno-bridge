@@ -377,8 +377,9 @@ when they need it. Read the section of the area you change; keep it current in t
   a due client has and serialises it once for all of them; the texts follow the codes alone, so a change shows in
   every language at once. It pings every 30 s and cuts off a client
   that did not answer the previous ping or has over 1 MiB waiting to be sent; at most 16 connections (close 1013
-  for one that slips past the check of the handshake). At the stop it closes every connection with 1001, waits up
-  to 1 s for the answers and cuts off the rest.
+  for one that slips past the check of the handshake). A connection whose first messages cannot be read (the
+  snapshot or the slots throw) is closed with 1011 and taken out of the count at once, not left to the heartbeat.
+  At the stop it closes every connection with 1001, waits up to 1 s for the answers and cuts off the rest.
 - The printer's reason on a failed job (to-do `job-print-error-code`, migration `0017_job_print_error.sql`): a job's
   `print_error` answer – `{ code, hex, message, hms: [{ code, message }] }` or `null`, additive to `failure_reason`,
   on every job answer (`GET /api/queue`, `/api/jobs`, `/api/jobs/{id}` and the actions) – is the last non-zero
@@ -739,6 +740,17 @@ when they need it. Read the section of the area you change; keep it current in t
   finger. A touch on the standby image counts as awake at once, so a helper that stopped in `standby` or `off`
   never keeps the plate gate from confirming. The tap guard forgets, at each press, the lifted pointers whose click
   can no longer come.
+  **A tag held to the NFC reader is activity like a touch** (owner finding of 2026-12-19: a tap did not reset the dim
+  timer): `tag_placed` with `already_on_reader` `false` and `back_on_reader` `false`, or the reader empty for 1.5 s
+  before it (`personTap` in the panel, the same rule in the helper's detector; the reader hangs at an angle, so a tag
+  is tapped, taken away and tapped again). The helper wakes the display at every such tap and restarts its timers
+  (`PERSON_EVENT_KINDS`: no 10-minute window, the standby limit stays), so a sleeping display shows the link sheet or
+  the load banner without a touch first; without the helper the page drops its own shield (not after the helper's
+  stream broke while the display may be dark). **No dimming while the link sheet is open or the load banner shows an
+  open window** (`displayHeld`, at most 5 minutes after the last touch or tag): the page posts `POST /kiosk/hold`
+  `{ "seconds": 30 }` to the kiosk proxy every 10 s, the proxy passes it on to the helper over `GET /kiosk/holds`
+  (SSE, nothing kept), and the helper keeps the display active that long and wakes it if it was not (`hold`);
+  without the helper the page restarts its own timer. An ended window's banner holds nothing.
   **Reload after a deploy** (to-do `panel-reload-after-deploy`): the bridge names the build of the panel it serves –
   the first 16 hex digits of a SHA-256 over `index.html` and every file of the route's allowlist, read once per process
   (`panelBuild` in `src/routes/panel.ts`), so it changes exactly when a release changes what the page loads, not at a
@@ -807,8 +819,9 @@ when they need it. Read the section of the area you change; keep it current in t
   person held to the reader that no spool has to a spool of the app without one. The load window's `no_window` event with
   `unknown_tag` (live `spool_load` message, `unknownTagUid`) opens a centred sheet: `[unknown tag]` with the chip,
   the UID and what the tag holds (`tagFacts`, from the live `nfc` messages or `GET /api/nfc`), the picker's chips
-  and rows over the spools without a tag UID, without a Bambu spool ID and with more than 0 g left, newest first
-  (`tagLinkCandidates`). It lists the copy at once and again after `POST /api/app-access/refresh`, so a spool just
+  and rows over the spools without a tag UID, no original Bambu spool (maker "Bambu Lab" in any spelling, or a
+  Bambu spool ID: it has its own RFID tags) and with more than 0 g left, newest first (`tagLinkCandidates`,
+  `isBambuSpool`). It lists the copy at once and again after `POST /api/app-access/refresh`, so a spool just
   created in the app shows; empty: "No spool without a tag", the hint to create it in the app inventory and hold
   the tag to the reader again, and "Reload the list". **Link** sends `POST /api/spools/{id}/link` with `nfc_uid`
   (never `replace`: the panel never removes or replaces a link; a refusal is shown with **← List**), then always
@@ -1075,7 +1088,8 @@ when they need it. Read the section of the area you change; keep it current in t
      **Run-out forecast (to-do `release-runout-prompt`):** the same weights, and the same per-slot sums
      (`gramsByTarget`), carry the queue-wide case at a release: the job's grams plus those of the jobs before it on
      the slot (the active job whole against the copy, which books a print only at its end, its unprinted part against
-     the Bambu estimate; the released jobs ahead, not those on hold) against what is left. It is no part of the
+     the Bambu estimate once it prints – whole while it is uploaded or started, as the progress shown then is the
+     print's before; the released jobs ahead, not those on hold) against what is left. It is no part of the
      pre-flight result or its value and never blocks: it only lets a client ask the person before the release
      (`docs/QUEUE.md`, "The run-out prompt"). `low_filament` is its per-job case and stays as it is.
   6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
@@ -1421,13 +1435,14 @@ when they need it. Read the section of the area you change; keep it current in t
     - A tag counts as placed again only once **the reader was empty for the 10 s** before it: lift it, wait, hold
       it there – that also scans the parked tag itself.
     - **A card whose UID was not read** (a tag that answers no command, a card gone before it was read) that lay
-      first on the empty reader: if a person placed it, that scan goes on for a minute (`NFC_SCAN_FRESH_MS`, the
-      time a load window waits) and the next card counts as placed – "take it off and place it again" works at
-      once for a tag that was not read (seen with the tags of Bambu spools, see "Failed connect"), and the time of
-      the person's placing is kept through such tries, so the minute does not start anew. The tag read as that
+      first on the empty reader: if a person placed it, that scan goes on for 120 s (`NFC_SCAN_FRESH_MS`, the time
+      a load window waits: taken from `LOAD_WINDOW_MS`, so the two cannot drift apart) and the next card counts as
+      placed – "take it off and place it again" works at once for a tag that was not read (seen with the tags of
+      Bambu spools, see "Failed connect"), and the time of the person's placing is kept through such tries, so the
+      120 s do not start anew. The tag read as that
       scan is taken for that card, which is known from then on like any tag the reader has held: its mark must not
       outlive it, or a tag held to the reader 5 s after a long-resting one left would count as back only because
-      that one's first read had failed. After that minute, or if the card was found when the reader came up,
+      that one's first read had failed. After those 120 s, or if the card was found when the reader came up,
       nobody knows which tag lies there: **nothing counts as placed** – the next tag read may be that card –
       until the reader was empty for the 10 s. That holds on after a tag was read there (it counted as back, and
       may have been another one held on top) and after that card left: a reader that loses a card it could not
@@ -1608,7 +1623,9 @@ when they need it. Read the section of the area you change; keep it current in t
     failing 503 (`unavailable`), a link to an app older than v1.8.1 503 (`spools.appOutdated`), a time-out 504; the app's validation 400 with its fields as `app.<field>` in
     `details`; 409 as `SpoolConflict`: the usual error plus `spool`, with the reason in `details[0].path` –
     `spools.nfc_uid_taken`, `spools.tray_uuid_taken` (`spool` the one that has it, `null` if unknown),
-    `spools.already_linked` (`spool` the spool itself), `spools.conflict`. Texts in `en` and `de` (`spools` in the
+    `spools.already_linked` (`spool` the spool itself), `spools.bambu_spool` (an original Bambu spool – maker
+    "Bambu Lab" in any spelling (`isBambuMaker`) or a Bambu spool ID – gets no NFC tag; only a 4-byte UID, its own
+    RFID tag's, is taken as `nfc_uid`, as the load window learns it), `spools.conflict`. Texts in `en` and `de` (`spools` in the
     catalogs).
   - **Later:** the slot assignment (AP-33) reads spools of the copy with `find`/`findByTrayUuid` of the service
     (see "AMS slots and spool assignment"); the outbox
@@ -2001,11 +2018,12 @@ when they need it. Read the section of the area you change; keep it current in t
     `control_busy`. A spool pulled out again ends the hold (the window waits, and holds nothing); pushed in
     again, a new one begins; the scanned Bambu spool turning up in another slot than the one first filled keeps
     the time the window has. A set-up that was sent ends within the control's limits (10 s for the values, 5 s and
-    10 s for the K profile, 25 s together). So **a window holds the queue runner for 100 s at the very most –
-    20 s short of the 120 s a job whose file is on the stick waits for a busy control before it goes back on hold
-    with `start_refused` (`RUNNER_BUSY_LIMIT_MS`)**; a test holds the constants together. The limit is that short
-    on purpose: a window that fails early costs a second scan by the person who stands at the AMS anyway, while a
-    job sent back on hold stops the queue until somebody releases it.
+    10 s for the K profile, 25 s together), and before it the set-up and the slot assignment each read the spools
+    fresh from the app (2.5 s at most each, `SPOOL_FRESH_WAIT_MS`). So **a window holds the queue runner for 105 s
+    at the very most – 15 s short of the 120 s a job whose file is on the stick waits for a busy control before it
+    goes back on hold with `start_refused` (`RUNNER_BUSY_LIMIT_MS`)**; a test holds the constants together. The
+    limit is that short on purpose: a window that fails early costs a second scan by the person who stands at the
+    AMS anyway, while a job sent back on hold stops the queue until somebody releases it.
     **Not bounded by this:** a busy control before the window got its slot, or after it ended, adds to the
     runner's wait as it does between any two commands – and a filament change of the AMS (next point), during
     which the control refuses a start anyway.
@@ -2035,7 +2053,7 @@ when they need it. Read the section of the area you change; keep it current in t
     so a change that never ends, or a printer that falls silent in one, ends the window cleanly: `expired` while it
     still waits for an insertion, otherwise `failed` with `filament_change` (`printer_unreachable` or
     `awaiting_slots` when the slot source has no fresh report by then); nothing is written. The runner's hold of
-    100 s at the very most now counts the window's own time: during a change it may be held longer, but the
+    105 s at the very most now counts the window's own time: during a change it may be held longer, but the
     control refuses every start for the change anyway, so the runner waits (or its job goes back on hold) as it
     does without a window. No panel text for the waiting state yet (the window reads `reading` or `waiting`
     as before; its `expires_in_seconds` stands still).
@@ -2143,8 +2161,8 @@ when they need it. Read the section of the area you change; keep it current in t
     after the window has ended. What ends the two states without any further report: the hold limit (75 s from
     the slot on, for `reading` and the wait for a busy control in `writing`; within it 45 s for the AMS to measure
     a Bambu spool, after which the slot is set up as last read), the check for a fresh report right after the
-    wait, and the control's limits for a write that was sent (25 s) – 100 s at most, below the 120 s the runner
-    waits (see "Hold limit"). `machine.ts`, `decide` and the start's own checks are untouched.
+    wait, the two fresh reads of the spools (2.5 s each) and the control's limits for a write that was sent
+    (25 s) – 105 s at most, below the 120 s the runner waits (see "Hold limit"). `machine.ts`, `decide` and the start's own checks are untouched.
   - **API** (`allow('admin', 'panel')`, not the slicer): `GET /api/spool-load` – `{ enabled, window_seconds,
     window }`, the open window or the last one: `id`, `mode`, `status`, `uid`, `spool`, `opened_at`, `expires_at` and
     `expires_in_seconds` (while `waiting`), `slot`, `detection` (`automatic`, `manual`, `elsewhere`), `candidates`,
@@ -2218,9 +2236,13 @@ when they need it. Read the section of the area you change; keep it current in t
     spool with the slot's old manual values; while the simulated printer prints or feeds, no read and the values of
     before at once. The mock does not turn a Bambu spool to measure it: `remain` is there with the read. A tag
     scanned within 5 s of the start of the bridge counts as one that lay on the mock reader, and the same tag
-    posted again while it lies there (`POST /api/nfc/mock/tag` takes the tag before off at the same instant) or
-    within 10 s after `DELETE /api/nfc/mock/tag` as back on it: take it off for 10 s to scan it again, or use
-    `POST /api/spool-load`. The replay has no load window.
+    posted again while it lies there (`POST /api/nfc/mock/tag` takes the tag before off at the same instant, so the
+    reader was never empty) as back on it, which is no scan. Posted again 1.5 s or more after
+    `DELETE /api/nfc/mock/tag` (`LOAD_RETAP_EMPTY_MS`), it is a tag held to the reader again, as at the printer: the
+    reader still calls it back on it within the 10 s (`back_on_reader`, with `empty_ms`), and the load window counts
+    it as a scan – while no window is open, or while its own window waits (see "A tag held to the reader again");
+    after 10 s empty it is placed anew. `POST /api/spool-load` opens a window without the reader. The replay has no
+    load window.
   - **Untested at the hardware** (everything above ran against the mock and the recordings only): (1) the reports
     of a push with an empty extruder go 10 → 1 → … → 11 as in `slot-insert`, so that the slot is detected at the
     first report and written right after the read – scan a tagged third-party spool, push it into an empty slot,
@@ -2356,9 +2378,12 @@ when they need it. Read the section of the area you change; keep it current in t
     while nothing waits). The hourly check is the whole signal for a changed app: the app is always released first, so
     a newer bridge finds the channel with its first entry, and a rollback is found within the hour while entries wait,
     or else by the next delivery's `404`. **A successful spool request never opens the gate** – it proves that the app
-    is there and takes the token for its spools, not that it has the channel; for `unreachable`, `unauthorized` and
-    `forbidden` it lets `hello` be asked at once, which decides. A `hello` whose `now` is more than 5 minutes off the
-    bridge's clock is logged as a warning.
+    is there and takes the token for its spools, not that it has the channel. It lets `hello` be asked at once, which
+    decides, for `unreachable` only when the last `hello` got no answer (no connection, a time-out; not a `5xx`,
+    `408` or `429`, whose delay holds), and for `unauthorized` and `forbidden` only when the spool copy had its token
+    refused as well and now has it taken (the token was fixed; one taken for the spools all along says nothing of
+    the channel's, so the 15 min hold). A `hello` whose `now` is more than 5 minutes off the bridge's clock is logged
+    as a warning.
     **The `limits` of `hello`** (`resolveChannelLimits` in `src/shared/channel.ts`; `Outbox.limits()`): each of the five
     is taken on its own when it is an integer in the bridge's sane range – `events_per_call` and `bookings_per_call`
     1 to 50, `body_bytes` 1 KiB to 1 MiB, `progress_interval_seconds` 5 to 300, `progress_stale_seconds` 30 to 3600 – and
@@ -2388,9 +2413,13 @@ when they need it. Read the section of the area you change; keep it current in t
     booking. **`401` or `403` close the gate** (the token is wrong, or may not call the
     channel). An entry whose **time to live** runs out before it went out is marked `expired` and never sent, also
     while the gate is closed – a parked one too, at the next round, as it could not be sent again any more; so
-    `parked` counts the entries an admin can still send again. **When the app is reached again** – any request of the spool copy that succeeds
-    (`signalReachable` wraps the inventory in `src/index.ts`: the refresh every `APP_SYNC_MINUTES`, a create, a link)
-    – the waiting entries are due at once (through an open gate; see the gate for what it does there). The signal
+    `parked` counts the entries an admin can still send again. **When the app is reached again** – any request of
+    the spool copy that succeeds (`signalReachable` wraps the inventory in `src/index.ts`: the refresh every
+    `APP_SYNC_MINUTES`, a fresh read of the spools, a create, a link) after the outbox's own last request (a delivery
+    or `hello`) got no answer (no connection, a time-out) – the waiting entries are due at once (through an open
+    gate; see the gate for what it does there). While the app answers the outbox – a `5xx`, a `408` or `429`, a
+    refused token – a successful spool request changes nothing and the delays hold: the copy reads the spools fresh
+    with nearly every action of the panel, which must not send the outbox at the app every 2 s. The signal
     never changes the request's answer: should the outbox fail there, that is logged and the app's answer passed on (a
     create the app took must not look failed, or a person creates the spool twice). At the **stop** of the bridge the
     delivery or `hello` under way is cut off (an entry stays waiting) and nothing is asked any more; after a restart

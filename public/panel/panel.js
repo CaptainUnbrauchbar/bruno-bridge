@@ -32,6 +32,12 @@
 //         standby overlay (pure black, no static image) and pauses polling so Chromium uses minimal CPU/GPU while
 //         HDMI is disabled.
 //     When opened directly without the kiosk proxy, falls back to the client-side timer (`?dim=&off=`).
+//   - A tag held to the NFC reader (`personTap`) is activity like a touch: the kiosk helper wakes the display at every
+//     tap by the same rule, so a sleeping display shows the link sheet or the load banner without a touch first;
+//     without the helper the page drops its own shield and restarts its timer. While the link sheet is open or the
+//     load banner shows an open window (`displayHeld`, at most 5 minutes after the last touch or tag), the page holds
+//     the display awake: `POST /kiosk/hold` every DISPLAY_HOLD_RENEW_MS for DISPLAY_HOLD_SECONDS, which the proxy
+//     passes on to the helper; without the helper its own timer starts again.
 
 import {
   absorbUntil,
@@ -102,6 +108,10 @@ import {
   powerReasonText,
   printerPower,
   streamLossView,
+  DISPLAY_HOLD_RENEW_MS,
+  DISPLAY_HOLD_SECONDS,
+  displayHeld,
+  personTap,
   plateTypeName,
   preflightKey,
   preflightWarnings,
@@ -333,6 +343,8 @@ const loadBanner = {
   closeFor: null,
   /** The seconds left as last seen (`loadCountdownHeld`). */
   track: null,
+  /** The shown window is open (waiting, reading or writing): the display is held awake (`keepDisplayAwake`). */
+  live: false,
   pollTimer: 0,
   polling: false,
   /** What the slot buttons were built from, so a render each second leaves them alone. */
@@ -448,6 +460,10 @@ let kioskIdleManaged = false;
 let kioskHelperSeen = false;
 /** The kiosk display's power state from `bruno-kiosk-idle` (`active`, `dimmed`, `standby`, `off`). */
 let kioskPowerState = 'active';
+/** When a person last touched the page or held a tag to the reader (`Date.now()`); `-Infinity` before. */
+let lastPersonMs = -Infinity;
+/** When the page last sent a hold of the display (`POST /kiosk/hold`). */
+let lastHoldSentMs = -Infinity;
 const isSleeping = () => document.body.classList.contains('is-sleeping');
 
 // Preload optional standby image from the kiosk proxy (404 when not installed -> image stays hidden cleanly).
@@ -571,8 +587,59 @@ function scheduleWakeShield() {
 }
 
 function noteTouchActivity() {
+  lastPersonMs = Date.now();
   if (shieldActive || kioskIdleManaged) return;
   scheduleWakeShield();
+}
+
+/**
+ * A tag a person held to the reader: activity like a touch. The kiosk helper wakes the display by itself and tells
+ * the page (`applyKioskPowerState`). Without it the page reveals itself from its own shield – but not after the
+ * helper's stream broke while the display may be dark (`kioskStreamLost`: only a touch reveals the page then) – and
+ * restarts its own timer.
+ */
+function noteTagTap() {
+  lastPersonMs = Date.now();
+  if (kioskIdleManaged) return;
+  if (shieldActive) {
+    if (kioskHelperSeen) return;
+    const shield = $('wake-shield');
+    if (shield.classList.contains('is-waking')) return;
+    clearTimeout(wakeReleaseTimer);
+    shieldActive = false;
+    shield.hidden = true;
+    wakeUiFromSleep(SELF_WAKE_ABSORB_MS);
+  }
+  scheduleWakeShield();
+}
+
+/**
+ * Holds the display awake while the link sheet is open or the load banner shows an open window (`displayHeld`): at
+ * the kiosk a hold for the helper every DISPLAY_HOLD_RENEW_MS, which also wakes a display that sleeps; without the
+ * helper the page's own timer starts again.
+ */
+function keepDisplayAwake() {
+  const now = Date.now();
+  const held = displayHeld({
+    sheetOpen: tagSheet !== null,
+    loadLive: loadBanner.live,
+    lastPersonMs,
+    nowMs: now,
+  });
+  if (!held) return;
+  if (!kioskIdleManaged) {
+    if (!shieldActive) scheduleWakeShield();
+    return;
+  }
+  if (now - lastHoldSentMs < DISPLAY_HOLD_RENEW_MS) return;
+  lastHoldSentMs = now;
+  fetch('/kiosk/hold', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ seconds: DISPLAY_HOLD_SECONDS }),
+  }).catch(() => {
+    // The proxy is restarting: the next renewal tries again.
+  });
 }
 
 // --- swallowing taps: after a wake and after the layout changed ----------------------------------------------
@@ -750,6 +817,7 @@ $('wake-shield').addEventListener('click', (event) => {
 document.addEventListener('pointerdown', noteTouchActivity, { passive: true });
 scheduleWakeShield();
 connectKioskEvents();
+setInterval(keepDisplayAwake, DISPLAY_HOLD_RENEW_MS / 2);
 
 // --- banners & notices ----------------------------------------------------------------------------------------
 
@@ -2256,6 +2324,9 @@ function onUnknownTag(uid) {
     message: null,
     load: null,
   };
+  // Opened by a tag held to the reader: the display stays awake while the sheet is open.
+  lastPersonMs = Date.now();
+  keepDisplayAwake();
   renderAll();
   renderTagSheet();
   void loadTagSpools(tagSheet);
@@ -2672,6 +2743,7 @@ function renderLoadBanner() {
   const shell = el.parentElement;
   const w = shownLoadWindow();
   if (!w) {
+    loadBanner.live = false;
     el.hidden = true;
     shell.classList.remove('has-load-banner');
     stopLoadPoll();
@@ -2682,7 +2754,8 @@ function renderLoadBanner() {
     return;
   }
   const key = loadWindowKey(w);
-  if (key !== loadBanner.shownKey) {
+  const newWindow = key !== loadBanner.shownKey;
+  if (newWindow) {
     loadBanner.choosing = false;
     loadBanner.error = null;
     loadBanner.track = null;
@@ -2779,8 +2852,13 @@ function renderLoadBanner() {
     clearTimeout(loadBanner.closeTimer);
     loadBanner.closeFor = null;
   }
-  if (['waiting', 'reading', 'writing'].includes(view.status)) startLoadPoll();
+  const live = ['waiting', 'reading', 'writing'].includes(view.status);
+  if (live) startLoadPoll();
   else stopLoadPoll();
+  // A window that opens comes from a tag held to the reader (or the link sheet): the display stays awake while open.
+  if (live && (newWindow || !loadBanner.live)) lastPersonMs = Date.now();
+  loadBanner.live = live;
+  keepDisplayAwake();
 }
 
 /** Runs an action of the banner for its window; a refusal is shown in the banner. */
@@ -4407,6 +4485,7 @@ async function connectFeed() {
     }
     if (message.type === 'nfc') {
       latestNfc = message.state;
+      if (personTap(message.event)) noteTagTap();
       // The facts of the tag the link sheet opened for, when they come after the load window's event.
       const tag = latestNfc.tag;
       if (tagSheet && !tagSheet.tag && tag?.uid === tagSheet.uid) {

@@ -40,12 +40,21 @@ import { isoNow } from '../../lib/time.ts';
 import type { ApiMessages, Msg } from '../../shared/i18n/api/index.ts';
 import type { Language } from '../../shared/i18n/core.ts';
 import type { ErrorResponse } from '../../shared/schemas.ts';
-import type { AppFailure, Spool, SpoolCreate, SpoolLink, SpoolList } from '../../shared/spools.ts';
+import {
+  isBambuMaker,
+  isStickerUid,
+  type AppFailure,
+  type Spool,
+  type SpoolCreate,
+  type SpoolLink,
+  type SpoolList,
+} from '../../shared/spools.ts';
 import { createSpoolCopyStore } from './copy.ts';
 import { appItemCreateOf, copyRowOf, nfcUidOf, rowsOf, spoolOf, trayUuidOf } from './mapping.ts';
 
 /** Why a create or a link is refused with 409; the API names it in `details[0].path` as `spools.<reason>`. */
-export type SpoolConflictReason = 'nfc_uid_taken' | 'tray_uuid_taken' | 'already_linked' | 'conflict';
+export type SpoolConflictReason =
+  'nfc_uid_taken' | 'tray_uuid_taken' | 'already_linked' | 'bambu_spool' | 'conflict';
 
 /** A 409 that also names the spool concerned, as the routes' `SpoolConflict` answer. */
 export class SpoolConflictError extends AppError {
@@ -603,6 +612,15 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
 
     async create(input, { language } = {}) {
       const appInventory = client();
+      if (
+        input.nfc_uid !== undefined &&
+        isStickerUid(input.nfc_uid) &&
+        (isBambuMaker(input.maker) || input.bambu_tray_uuid !== undefined)
+      ) {
+        const name =
+          input.name ?? [input.material, input.variant, input.color_name].filter(Boolean).join(' ');
+        throw new SpoolConflictError('bambu_spool', (m) => m.spools.bambuNoTag(name), null);
+      }
       await refuseTaken(input, null);
       const item = await call(
         () => appInventory.createItem(appItemCreateOf(input), callOptions(language)),
@@ -632,6 +650,21 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
         nfc_uid: nfcUidOf(item.attributes.nfc_uid),
         bambu_tray_uuid: trayUuidOf(item.attributes.bambu_tray_uuid),
       };
+      // An original Bambu spool has its own RFID system: it never gets an NFC tag, only the UID of its own RFID tag
+      // (4 bytes, as the load window learns it).
+      const bambu =
+        isBambuMaker(typeof item.attributes.hersteller === 'string' ? item.attributes.hersteller : null) ||
+        current.bambu_tray_uuid !== null ||
+        input.bambu_tray_uuid !== undefined;
+      if (input.nfc_uid !== undefined && isStickerUid(input.nfc_uid) && bambu) {
+        const row = copyRowOf(item, isoNow(now()));
+        const name = item.name;
+        throw new SpoolConflictError(
+          'bambu_spool',
+          (m) => m.spools.bambuNoTag(name),
+          row ? spoolOf(row) : null,
+        );
+      }
       const replacing = (['nfc_uid', 'bambu_tray_uuid'] as const).some(
         (key) => input[key] !== undefined && current[key] !== null && current[key] !== input[key],
       );

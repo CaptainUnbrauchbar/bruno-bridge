@@ -13,12 +13,17 @@
 //     `standby`) only once the attempt to switch the display has ended. Until then the page stays behind its standby
 //     shield or black, so a touch on a display that is still dark only wakes it and never reaches a control – above
 //     all after a wake event, which no touch of the person announced.
-//   - Wake events (`createWakeEventDetector`): a print that finishes, fails or pauses, a tag a person placed on the
+//   - Wake events (`createWakeEventDetector`): a print that finishes, fails or pauses, a tag a person held to the
 //     NFC reader and a new job in the queue wake the display like a touch. Transitions only, never levels: the
 //     detector compares each message with the last one it knew, so a state that stays wakes nothing, and the first
 //     state it learns (helper start) is only a baseline. One wake per kind in 10 minutes (`wake(kind)`), and an event
-//     never clears the standby limit: a flaky or flapping source cannot keep the display on. The switches come from
-//     the environment (`parseWakeSwitches`).
+//     never clears the standby limit: a flaky or flapping source cannot keep the display on. A tag held to the reader
+//     is the exception to the 10 minutes (`PERSON_EVENT_KINDS`): someone stands at the panel, so every tap wakes the
+//     display and restarts its timers, as a touch does. The switches come from the environment
+//     (`parseWakeSwitches`).
+//   - Holds (`hold(ms)`, `parseHoldEvent`): while /panel shows something a person works with – the NFC link sheet,
+//     a load window that is open – it holds the display awake through the proxy (`POST /kiosk/hold`, passed on at
+//     `GET /kiosk/holds`), and the display does not dim meanwhile.
 //   - Parsers for /proc/bus/input/devices (matching the touch panel by name, never by-id), `ddcutil detect --terse`
 //     and `wlr-randr` (output enabled state and scale, so the daemon can restore the scale after a display hotplug).
 //
@@ -238,6 +243,9 @@ export function createIdleController({
   // One event wake per kind in this time: an event of a kind that woke the display less long ago neither wakes it
   // nor restarts its dim timer, so a flaky or flapping source cannot keep the display on.
   eventWindowMs = 600_000,
+  // The kinds a person causes at the display itself (a tag held to the reader): they wake it and restart its timers
+  // every time, as a touch does – no `eventWindowMs` –, but, being no touch, never clear the standby limit.
+  personKinds = PERSON_EVENT_KINDS,
   nowMs = Date.now,
 }) {
   let desired = 'active';
@@ -257,6 +265,9 @@ export function createIdleController({
   let standbyDeadline = null;
   // When an event of each kind last woke the display (`eventWindowMs`).
   const lastEventWake = new Map();
+  const personKindSet = new Set(personKinds);
+  // Until when /panel holds the display awake (`hold`): the dim timer of `active` runs no earlier.
+  let holdUntil = 0;
   let drainPromise = Promise.resolve();
   // The state last told to the page (`onStateChange`); `null` before the start.
   let announced = null;
@@ -289,6 +300,9 @@ export function createIdleController({
     }
   };
 
+  // The first idle step out of `active` comes after `seconds`, but not before a hold of /panel has ended.
+  const activeDelay = (seconds) => Math.max(seconds * 1000, holdUntil - nowMs());
+
   const scheduleNext = () => {
     clearPendingTimer();
     if (stopped) return;
@@ -296,7 +310,7 @@ export function createIdleController({
       timer = setTimer(() => {
         timer = null;
         transitionTo('dimmed');
-      }, dimSeconds * 1000);
+      }, activeDelay(dimSeconds));
     } else if (desired === 'dimmed' && offSeconds > 0) {
       timer = setTimer(() => {
         timer = null;
@@ -306,7 +320,7 @@ export function createIdleController({
       timer = setTimer(() => {
         timer = null;
         transitionTo(deepIdleState());
-      }, offSeconds * 1000);
+      }, activeDelay(offSeconds));
     } else if (desired === 'standby' && standbyMaxSeconds > 0) {
       standbyDeadline ??= nowMs() + standbyMaxSeconds * 1000;
       timer = setTimer(
@@ -406,6 +420,7 @@ export function createIdleController({
       standbyExpired = false;
       standbyDeadline = null;
       lastEventWake.clear();
+      holdUntil = 0;
       announced = null;
       announce(desired);
       scheduleNext();
@@ -416,21 +431,41 @@ export function createIdleController({
       wakeToActive(true);
     },
     /**
-     * Called for a wake event of `kind` (a print finished, failed or paused, a placed NFC tag, a new job; see
-     * `createWakeEventDetector`): wakes like a touch, from every state including `off` after the standby limit, and
-     * restarts the idle timers – but once per kind in `eventWindowMs` (10 min): an event of a kind that woke the
-     * display less long ago does nothing at all. It never clears the standby limit: a display that went `off` by it
-     * dims and goes `off` again, and the limit counts on from the first standby after the last touch. Returns
-     * whether it woke the display (or restarted its timers).
+     * Called for a wake event of `kind` (a print finished, failed or paused, a tag held to the NFC reader, a new job;
+     * see `createWakeEventDetector`): wakes like a touch, from every state including `off` after the standby limit,
+     * and restarts the idle timers – but once per kind in `eventWindowMs` (10 min): an event of a kind that woke the
+     * display less long ago does nothing at all. A kind of `personKinds` (a tag held to the reader) wakes and
+     * restarts the timers every time. It never clears the standby limit: a display that went `off` by it dims and
+     * goes `off` again, and the limit counts on from the first standby after the last touch. Returns whether it
+     * woke the display (or restarted its timers).
      */
     wake(kind = 'event') {
       if (stopped) return false;
+      if (personKindSet.has(kind)) {
+        wakeToActive(false);
+        return true;
+      }
       const at = nowMs();
       const last = lastEventWake.get(kind);
       if (last !== undefined && at - last < eventWindowMs) return false;
       lastEventWake.set(kind, at);
       wakeToActive(false);
       return true;
+    },
+    /**
+     * Called while /panel shows something a person works with (the NFC link sheet, an open load window; `POST
+     * /kiosk/hold` on the proxy): keeps the display `active` for `ms` from now at least – the dim timer runs no
+     * earlier, however short dimSeconds is – and wakes it like a touch when it is not active. The page renews the
+     * hold every few seconds while its sheet or banner is open and ends it itself (when it closes, and at the latest
+     * a few minutes after the last touch or tag); then the idle timers run as usual from the last hold. No touch: it
+     * never clears the standby limit. Returns whether it woke the display.
+     */
+    hold(ms) {
+      if (stopped || !(ms > 0)) return false;
+      holdUntil = Math.max(holdUntil, nowMs() + ms);
+      const woke = desired !== 'active';
+      wakeToActive(false);
+      return woke;
     },
     /**
      * Updates whether the printer is currently reachable. When already past stage 2 (`standby` or `off`), switches
@@ -506,6 +541,37 @@ export const WAKE_EVENT_SWITCHES = Object.freeze({
 /** Every wake event kind, in a fixed order (the keys of `WAKE_EVENT_SWITCHES`). */
 export const WAKE_EVENT_KINDS = Object.freeze(Object.keys(WAKE_EVENT_SWITCHES));
 
+/**
+ * The wake events a person causes at the display itself, a tag held to the reader: each one wakes the display and
+ * restarts its timers, as a touch does, with no 10-minute window (`createIdleController`'s `personKinds`).
+ */
+export const PERSON_EVENT_KINDS = Object.freeze(['nfc_tag']);
+
+/**
+ * For how long the reader must have been empty before a tag it has held within its 10 s (`back_on_reader`) for the
+ * tag to count as held to it by a person: the bridge's `LOAD_RETAP_EMPTY_MS` (src/services/spool-load/rules.ts) –
+ * the reader at the printer hangs at an angle, so every tag is tapped, taken away and tapped again.
+ */
+export const NFC_RETAP_EMPTY_MS = 1_500;
+
+/** The longest hold /panel may ask for (`POST /kiosk/hold`), in seconds. */
+export const HOLD_SECONDS_MAX = 120;
+
+/**
+ * The seconds of a hold from one line of the proxy's `GET /kiosk/holds` stream (`data: {"seconds":30}`): a whole
+ * number from 1 to HOLD_SECONDS_MAX, else `null` (a comment such as the keep-alive, a blank line, anything else).
+ */
+export function parseHoldEvent(line) {
+  const text = String(line ?? '');
+  if (!text.startsWith('data:')) return null;
+  try {
+    const seconds = JSON.parse(text.slice(5))?.seconds;
+    return Number.isInteger(seconds) && seconds >= 1 && seconds <= HOLD_SECONDS_MAX ? seconds : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The switch of the whole feature: off, no event wakes the display and the queue is never asked. */
 export const WAKE_ON_EVENTS_SWITCH = 'KIOSK_WAKE_ON_EVENTS';
 
@@ -553,9 +619,11 @@ const PRINT_STATE_EVENTS = new Map([
  *     `unknown`) teaches nothing, so a blip of the printer or a reconnect of the socket that brings back the same
  *     state wakes nothing, while a print that ended during the gap (printing before, finished after) wakes once. The
  *     first known state after the helper starts is only a baseline. An `nfc` message with the event `tag_placed`
- *     gives `nfc_tag` only for a tag a person placed – `already_on_reader` and `back_on_reader` both `false`: a tag
- *     that lay on the reader when it came up, or one the reader lost for a moment and found again, wakes nothing (the
- *     message right after a connection carries the event `null` and gives nothing).
+ *     gives `nfc_tag` only for a tag a person held to the reader – `already_on_reader` `false`, and `back_on_reader`
+ *     `false` or the reader empty for NFC_RETAP_EMPTY_MS (`empty_ms`) before it: a tag tapped again after it was
+ *     taken away, as the load window counts it. A tag that lay on the reader when it came up, or one the reader lost
+ *     for a moment and found again, wakes nothing (the message right after a connection carries the event `null` and
+ *     gives nothing).
  *   - `queue(body)` takes an answer of `GET /api/queue`: a job id above the highest one of the previous answer gives
  *     `new_job` (job ids only grow, so a deleted job, a restart or a failed request never looks like a new job; the
  *     first answer is only a baseline).
@@ -578,11 +646,13 @@ export function createWakeEventDetector({ enabled = WAKE_EVENT_KINDS } = {}) {
     },
     liveMessage(message) {
       if (message?.type === 'nfc') {
-        // Only a tag a person placed: not one that lay on the reader when it came up, nor one the reader found again.
+        // Only a tag a person held to the reader: not one that lay on it when it came up, nor one the reader found
+        // again after a moment – but one tapped again after it was taken away.
         const event = message.event;
+        const retapped = typeof event?.empty_ms === 'number' && event.empty_ms >= NFC_RETAP_EMPTY_MS;
         return event?.kind === 'tag_placed' &&
           event.already_on_reader === false &&
-          event.back_on_reader === false
+          (event.back_on_reader === false || (event.back_on_reader === true && retapped))
           ? pick('nfc_tag')
           : [];
       }

@@ -133,7 +133,8 @@ seen, and per slot the job maps a filament to adds up:
 - **the grams ahead of it** on the same slot: the active job (uploading, starting, printing, paused) – its whole
   grams against the copy's weight, which a print's usage booking changes only when it ends, and only its unprinted
   part (grams × (1 − progress)) against a Bambu spool's own estimate, which falls while it prints; with the progress
-  unknown its whole grams – and every released job ahead of it in the queue (`QUEUED`, not on hold, a smaller
+  unknown its whole grams, and so too while it is uploaded or started (the printer still shows the progress of the
+  print before, 100 % after a finish; only a printing or paused job has used filament) – and every released job ahead of it in the queue (`QUEUED`, not on hold, a smaller
   `queue_position`): the jobs confirmed to take filament before it (owner, 2026-12-19; a job on hold ahead does not
   count), by the slots of its last release
   pre-flight; a job never checked, or a filament not mapped, counts nothing. Jobs behind it and other slots never
@@ -415,7 +416,7 @@ the rules of the queue and of the control in order; it has none of its own about
   busy control the job goes back on hold with `start_refused`. A load window after an NFC scan that has its slot –
   the AMS reads the slot a spool was pushed into and, with an original Bambu spool, turns it to measure what is
   left, or the bridge sets the slot up – counts as a busy control for the runner as well
-  (`controlHeldByLoadWindow`, wired in `src/index.ts`), for 100 s at most, so that a job waiting for it does not
+  (`controlHeldByLoadWindow`, wired in `src/index.ts`), for 105 s at most, so that a job waiting for it does not
   run into the 2 minutes; the rules of the start are untouched.
 - **Fresh reports after a reconnect are no failure either:** the control refuses a start until the status reports
   of the current connection have carried what it reads – the slots, the feed, `gcode_state`, `ams_status`, the

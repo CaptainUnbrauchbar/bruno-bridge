@@ -13,7 +13,8 @@ import { createMockNfcHardware, MOCK_READERS } from '../../src/adapters/nfc/mock
 import { AppError } from '../../src/lib/errors.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { fromHex, openSpoolTagBytes } from '../../src/services/nfc/ndef.ts';
-import { createNfcService, type NfcService } from '../../src/services/nfc/service.ts';
+import { createNfcService, NFC_SCAN_FRESH_MS, type NfcService } from '../../src/services/nfc/service.ts';
+import { LOAD_WINDOW_MS } from '../../src/services/spool-load/rules.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import type { NfcEvent, NfcState, OpenSpoolRecord } from '../../src/shared/nfc.ts';
 
@@ -643,23 +644,28 @@ describe('a tag the reader loses for a moment', () => {
     expect(kindsPlaced).toEqual(['unreadable', 'empty']);
   });
 
-  it('takes a card left unread for more than a minute and found readable for one that lies there', async () => {
+  it('goes on with the scan of a card not read for as long as a load window waits', () => {
+    expect(NFC_SCAN_FRESH_MS).toBe(LOAD_WINDOW_MS);
+    expect(NFC_SCAN_FRESH_MS).toBe(120_000);
+  });
+
+  it('takes a card left unread for longer than a window waits and found readable for one that lies there', async () => {
     const waited = clocked();
     waited.advance(60_000);
     waited.mock.placeTag(silentTag());
     await waited.nfc.idle();
-    // The person walked away. A minute later the reader connects to the card after all.
-    waited.advance(60_000);
+    // The person walked away. Two minutes later the reader connects to the card after all.
+    waited.advance(NFC_SCAN_FRESH_MS);
     waited.mock.placeTag(ntag());
     await waited.nfc.idle();
     expect(waited.placings).toEqual(['placed', 'back']);
 
-    // Within the minute it is still the person's scan, read on another try.
+    // Within the two minutes it is still the person's scan, read on another try.
     const soon = clocked();
     soon.advance(60_000);
     soon.mock.placeTag(silentTag());
     await soon.nfc.idle();
-    soon.advance(59_999);
+    soon.advance(NFC_SCAN_FRESH_MS - 1);
     soon.mock.placeTag(ntag());
     await soon.nfc.idle();
     expect(soon.placings).toEqual(['placed', 'placed']);
@@ -690,8 +696,8 @@ describe('a tag the reader loses for a moment', () => {
     advance(60_000);
     mock.placeTag(silentTag());
     await nfc.idle();
-    // Two minutes later the reader reads a tag: that card at last, or another one held on top of it.
-    advance(120_000);
+    // Three minutes later the reader reads a tag: that card at last, or another one held on top of it.
+    advance(180_000);
     mock.placeTag(ntag());
     await nfc.idle();
     expect(placings).toEqual(['placed', 'back']);
@@ -704,14 +710,15 @@ describe('a tag the reader loses for a moment', () => {
     expect(placings.at(-1)).toBe('placed');
   });
 
-  it('keeps the time of the person’s scan through tries that read nothing: it ends after a minute', async () => {
+  it('keeps the time of the person’s scan through tries that read nothing: it ends after two minutes', async () => {
     const { nfc, mock, placings, advance } = clocked();
     advance(60_000);
     mock.placeTag(silentTag());
     await nfc.idle();
-    // The reader reports the silent card again and again; each time counts from the person's placing.
+    // The reader reports the silent card again and again; each time counts from the person's placing (50 s, 100 s,
+    // 150 s: the last one past the two minutes).
     for (let i = 0; i < 3; i++) {
-      advance(25_000);
+      advance(50_000);
       mock.placeTag(silentTag());
       await nfc.idle();
     }
