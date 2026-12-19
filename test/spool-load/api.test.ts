@@ -286,6 +286,38 @@ describe('a scanned spool into the slot it is pushed into, with mock hardware', 
     expect((await load()).window?.id).toBe(2);
   });
 
+  it('opens the window by the tag’s UID once the tag has left the reader: a tap', async () => {
+    const { app, scanPetg, json } = await setup();
+    const rescan = (body: unknown, headers: Record<string, string> = {}) =>
+      app.request('/api/spool-load', { method: 'POST', ...json('panel', body, headers) });
+    await scanPetg();
+    await app.request('/api/spool-load', { method: 'DELETE', headers: as('panel') });
+    await app.request('/api/nfc/mock/tag', { method: 'DELETE', headers: as('admin') });
+
+    const noTag = await app.request('/api/spool-load', { method: 'POST', headers: as('panel') });
+    expect(noTag.status).toBe(409);
+    const again = await rescan({ uid: PETG_TAG.toLowerCase() });
+    expect(again.status).toBe(200);
+    expect(SpoolLoadScanResultSchema.parse(await again.json())).toMatchObject({
+      opened: true,
+      state: { window: { id: 2, status: 'waiting', uid: PETG_TAG, spool: { id: PETG } } },
+    });
+
+    const other = await rescan({ uid: BAMBU_TAG }, { 'Accept-Language': 'de' });
+    expect(other.status).toBe(409);
+    expect(((await other.json()) as ErrorResponse).error.message).toContain('anderen Tag gelesen');
+    expect((await rescan({ uid: 'XYZ' })).status).toBe(400);
+    expect((await rescan({ uid: 42 })).status).toBe(400);
+    const text = await app.request('/api/spool-load', {
+      method: 'POST',
+      headers: as('panel', { 'Content-Type': 'text/plain' }),
+      body: PETG_TAG,
+    });
+    expect(text.status).toBe(415);
+    const big = await rescan({ uid: PETG_TAG, padding: 'x'.repeat(2_000) });
+    expect(big.status).toBe(413);
+  });
+
   it('answers 409 at once for a slot neither ready nor being read: the one the printer feeds from', async () => {
     const { app, load, scanPetg, json, slotList } = await setup({ printing: true });
     expect((await slotList())[0]).toMatchObject({ present: true, state: 27, in_use: true });

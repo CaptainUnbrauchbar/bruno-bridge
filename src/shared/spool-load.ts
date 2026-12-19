@@ -3,6 +3,7 @@
 // profile – or, for an original Bambu spool, assigns it by its spool ID and learns the scanned tag. Pure zod, no
 // Hono; the single source for the types and the OpenAPI document. The touch panel builds its dialog on this.
 import { z } from 'zod';
+import { uidInput } from './nfc.ts';
 import { KProfileResultSchema } from './slots.ts';
 import { SpoolSchema } from './spools.ts';
 
@@ -52,6 +53,7 @@ export const SPOOL_LOAD_NO_WINDOW_REASONS = [
   'unreadable',
   'already_on_reader',
   'back_on_reader',
+  'tag_write',
 ] as const;
 export type SpoolLoadNoWindowReason = (typeof SPOOL_LOAD_NO_WINDOW_REASONS)[number];
 
@@ -297,9 +299,13 @@ export const SpoolLoadEventSchema = z
           'the bridge, the reader plugged in again; `POST /api/spool-load` opens its window on purpose), ' +
           '`back_on_reader` (nobody placed the tag either: the reader lost it for a moment, it was lifted for ' +
           'less than 10 s, or it lay under a scanned tag that was taken away; no error to show for the tag ' +
-          'itself; `POST /api/spool-load`, or taking everything off the reader for 10 s, opens its window). A ' +
-          'window that waited for another tag was cancelled just before (`cancelled`, `cancel_reason` ' +
-          '`other_tag`) when the reason is `already_on_reader`, `back_on_reader` or `unreadable`',
+          'itself; `POST /api/spool-load`, or taking everything off the reader for 10 s, opens its window – a ' +
+          'tag no spool has that was away from the reader for 1.5 s or more is `unknown_tag` instead, as a ' +
+          'scan), `tag_write` (a write request waits for this very tag, `POST /api/nfc/write` with ' +
+          '`expected_uid`: it was held to the reader to be written, not to load its spool – `POST ' +
+          '/api/spool-load` with `uid` opens the window once the write is through). A window that waited for ' +
+          'another tag was cancelled just before (`cancelled`, `cancel_reason` `other_tag`) when the reason is ' +
+          '`already_on_reader`, `back_on_reader`, `tag_write` or `unreadable`',
       }),
   })
   .meta({ id: 'SpoolLoadEvent' });
@@ -312,6 +318,19 @@ export const SpoolLoadCancelResultSchema = z
   })
   .meta({ id: 'SpoolLoadCancelResult' });
 export type SpoolLoadCancelResult = z.infer<typeof SpoolLoadCancelResultSchema>;
+
+export const SpoolLoadScanRequestSchema = z
+  .object({
+    uid: uidInput()
+      .optional()
+      .meta({
+        description:
+          'The tag meant: it may have left the reader, if it is the last tag the reader read, within the time a ' +
+          'window waits (`window_seconds`); refused (409) when another tag lies on the reader or was read since',
+      }),
+  })
+  .meta({ id: 'SpoolLoadScanRequest' });
+export type SpoolLoadScanRequest = z.infer<typeof SpoolLoadScanRequestSchema>;
 
 export const SpoolLoadScanResultSchema = z
   .object({

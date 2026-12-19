@@ -2164,13 +2164,17 @@ function renderPickerActions() {
 // sheet: the spools of the copy without a tag at once, newest first, and again after the copy was refreshed from the
 // app (`POST /api/app-access/refresh`), so that a spool created there a minute ago is listed. The panel creates
 // nothing: a spool comes from the app's inventory. The pick links the tag (`POST /api/spools/{id}/link`, never with
-// `replace`: the bridge refuses a spool that has another tag), writes the spool's OpenSpool record onto it (`POST
-// /api/nfc/write` with `expected_uid`, read back, never locked; a failed write leaves the link standing, since the
-// bridge finds the spool by the UID alone) and then opens the load window for it (`POST /api/spool-load`), so the
-// spool can be pushed into a slot at once.
+// `replace`: the bridge refuses a spool that has another tag) and writes the spool's OpenSpool record onto it (`POST
+// /api/nfc/write` with `expected_uid`, read back, never locked). The reader at the printer hangs at an angle: no tag
+// rests on it, so the sheet asks for the tag to be held to the reader once more for the write ("Hold the tag to the
+// reader briefly", then "Keep holding the tag …" while the bridge writes it), and the bridge opens no load window
+// for that tap (`no_window`, `tag_write`). Only once the write is through does the sheet open the load window
+// (`POST /api/spool-load` with the UID: the tag has left the reader by then), so the spool can be pushed into a
+// slot at once. A failed or timed-out write leaves the link standing – the bridge finds the spool by the UID alone –
+// and offers to write again, or to go on without it.
 
-/** How long a write waits for the tag when it was lifted off the reader meanwhile. */
-const TAG_WRITE_TIMEOUT_S = 15;
+/** How long a write waits for the tag to be held to the reader (the route allows up to 120 s). */
+const TAG_WRITE_TIMEOUT_S = 60;
 /** The NFC state of the last `nfc` message (the facts of the tag on the reader); `null` before one. */
 let latestNfc = null;
 /**
@@ -2300,22 +2304,29 @@ async function linkTag() {
     return;
   }
   if (tagSheet !== sheet) return;
-  await writeTag(sheet);
-  if (tagSheet !== sheet) return;
-  await openTagLoadWindow(sheet);
+  if (await writeTag(sheet)) await openTagLoadWindow(sheet);
 }
 
-/** Writes the linked spool's OpenSpool record onto the tag; a tag the bridge cannot write keeps what it has. */
+/** The bridge is writing the tag right now: the tap came, and the tag must stay at the reader a moment. */
+const nfcWriting = () => latestNfc?.write?.status === 'writing';
+
+/**
+ * Writes the linked spool's OpenSpool record onto the tag, which the person holds to the reader for it; a tag the
+ * bridge cannot write keeps what it has. `true` once the tag is written, or cannot be; `false` when the write failed
+ * or was cancelled (the sheet then closes).
+ */
 async function writeTag(sheet) {
   const plan = tagWritePlan(sheet.tag);
   if (!plan.write) {
     sheet.step = 'linked';
     sheet.message = t.tagNotWritten(t.tagRefusals[plan.refusal] ?? plan.refusal);
     renderTagSheet();
-    return;
+    return true;
   }
   sheet.step = 'writing';
   sheet.message = null;
+  sheet.writeCancelling = false;
+  sheet.cancelError = null;
   renderTagSheet();
   try {
     await apiPost('/api/nfc/write', {
@@ -2323,31 +2334,72 @@ async function writeTag(sheet) {
       expected_uid: sheet.uid,
       timeout_seconds: TAG_WRITE_TIMEOUT_S,
     });
-    if (tagSheet !== sheet) return;
+    if (tagSheet !== sheet) return false;
     sheet.step = 'linked';
+    renderTagSheet();
+    return true;
   } catch (error) {
-    if (tagSheet !== sheet) return;
-    if (refusal(error)) return;
+    if (tagSheet !== sheet) return false;
+    if (refusal(error)) return false;
+    if (sheet.writeCancelling) {
+      // Cancelled by the person: the link stands, nothing else happens.
+      tagSheet = null;
+      renderTagSheet();
+      return false;
+    }
     sheet.step = 'write_failed';
     sheet.message = t.tagWriteFailed(error instanceof RequestError ? error.apiMessage : null);
   }
   renderTagSheet();
+  return false;
 }
 
 async function retryTagWrite() {
   const sheet = tagSheet;
   if (!sheet || sheet.step !== 'write_failed' || stopped) return;
-  await writeTag(sheet);
-  // The tag is back on the reader: its load window now, if none opened after the link or it has ended.
-  if (tagSheet === sheet && sheet.step === 'linked' && (sheet.load?.opened !== true || sheet.load.ended)) {
-    await openTagLoadWindow(sheet);
-  }
+  if (!(await writeTag(sheet))) return;
+  // Its load window now, unless one is open already.
+  if (tagSheet === sheet && (sheet.load?.opened !== true || sheet.load.ended)) await openTagLoadWindow(sheet);
 }
 
-/** The load window for the tag on the reader, now that a spool has it. */
+/** Goes on without the record on the tag (the link stands): the load window for the tag. */
+async function skipTagWrite() {
+  const sheet = tagSheet;
+  if (!sheet || sheet.step !== 'write_failed' || stopped) return;
+  sheet.step = 'linked';
+  renderTagSheet();
+  await openTagLoadWindow(sheet);
+}
+
+/** The write waits for the tag: the person may give up on it (the link stands). */
+const tagWriteCancellable = (sheet) => sheet.step === 'writing' && !nfcWriting();
+
+/** Cancels the write that waits for the tag (`DELETE /api/nfc/write`); its answer closes the sheet. */
+async function cancelTagWrite() {
+  const sheet = tagSheet;
+  if (!sheet || !tagWriteCancellable(sheet) || sheet.writeCancelling || stopped) return;
+  sheet.writeCancelling = true;
+  sheet.cancelError = null;
+  renderTagSheet();
+  try {
+    await apiDelete('/api/nfc/write');
+  } catch (error) {
+    if (tagSheet !== sheet) return;
+    if (refusal(error)) return;
+    // Being written already: the write goes on.
+    sheet.writeCancelling = false;
+    sheet.cancelError = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
+  }
+  renderTagSheet();
+}
+
+/**
+ * The load window for the tag, now that a spool has it. The tag has left the reader by now: the bridge takes the
+ * last tag it read by the UID.
+ */
 async function openTagLoadWindow(sheet) {
   try {
-    const result = await apiPost('/api/spool-load');
+    const result = await apiPost('/api/spool-load', { uid: sheet.uid });
     if (tagSheet !== sheet) return;
     sheet.load = loadWindowOutcome(result);
     sheet.cancelError = null;
@@ -2391,7 +2443,9 @@ function renderTagSheet() {
   $('mt-box').className = list ? 'card modal-box modal-wide picker-box' : 'card modal-box modal-slot-box';
   $('mt-view-list').hidden = !list;
   $('mt-view-work').hidden = list;
-  const [key, tone, live] = TAG_LEDS[sheet.step];
+  // The write waits for the tap: no writing yet.
+  const [key, tone, live] =
+    sheet.step === 'writing' && !nfcWriting() ? ['tagAwaitingTap', 's-wait', false] : TAG_LEDS[sheet.step];
   setLed($('mt-led'), t[key], tone, live);
   $('mt-facts').textContent = list ? tagFacts(sheet.tag, sheet.uid, t) : formatUid(sheet.uid);
   $('mt-title').textContent = list ? t.tagTitle : sheet.spool?.name || t.unknownValue;
@@ -2487,7 +2541,7 @@ function renderTagWork(sheet) {
   const hint = $('mt-work-hint');
   const loadText = () =>
     sheet.load === null
-      ? { text: t.tagKeepOnReader, tone: 'muted' }
+      ? { text: t.tagPushIn(null), tone: 'muted' }
       : sheet.load.ended
         ? tagLoadEndText(sheet.load.ended)
         : sheet.load.opened
@@ -2496,13 +2550,17 @@ function renderTagWork(sheet) {
   let main = null;
   let second = null;
   let note = null;
-  if (working) {
-    main = { text: t.tagKeepOnReader, tone: 'muted' };
+  if (sheet.step === 'linking') {
+    main = { text: t.tagLinkingNow, tone: 'muted' };
+  } else if (working) {
+    // The write waits for the tap, or the bridge writes the tag now.
+    main = nfcWriting() ? { text: t.tagHolding, tone: 'ok' } : { text: t.tagHoldToReader, tone: 'warn' };
+    if (!nfcWriting()) note = t.tagHoldWait(TAG_WRITE_TIMEOUT_S);
   } else if (sheet.step === 'link_failed') {
     main = { text: sheet.message ?? t.actionFailed, tone: 'bad' };
   } else if (sheet.step === 'write_failed') {
     main = { text: sheet.message ?? t.tagWriteFailed(null), tone: 'bad' };
-    second = loadText();
+    if (sheet.load !== null) second = loadText();
     note = t.tagLinkStands;
   } else {
     main = loadText();
@@ -2520,9 +2578,9 @@ function renderTagWork(sheet) {
   hint.textContent = note ?? '';
 
   const cancel = $('btn-tag-work-cancel');
-  cancel.hidden = !tagLoadCancellable(sheet);
+  cancel.hidden = !tagLoadCancellable(sheet) && !tagWriteCancellable(sheet);
   cancel.textContent = t.tagCancelLoad;
-  cancel.disabled = stopped || sheet.cancelling === true;
+  cancel.disabled = stopped || sheet.cancelling === true || sheet.writeCancelling === true;
   const back = $('btn-tag-work-back');
   const mainBtn = $('btn-tag-work-main');
   back.hidden = sheet.step !== 'write_failed' && sheet.step !== 'link_failed';
@@ -2530,6 +2588,8 @@ function renderTagWork(sheet) {
   mainBtn.textContent =
     sheet.step === 'write_failed' ? t.tagWriteRetry : sheet.step === 'link_failed' ? t.close : t.done;
   mainBtn.disabled = working;
+  // Nothing to be done while the tag is linked or written: only Cancel while the write waits for the tap.
+  mainBtn.hidden = working;
 }
 
 /** The line for a load window that has ended: assigned to a slot, expired, cancelled or failed. */
@@ -2581,6 +2641,7 @@ function tagWorkMain() {
 function tagWorkBack() {
   if (!tagSheet) return;
   if (tagSheet.step === 'link_failed') backToTagList();
+  else if (tagSheet.step === 'write_failed') void skipTagWrite();
   else closeTagSheet();
 }
 
@@ -3951,7 +4012,10 @@ $('modal-picker').addEventListener('click', (event) => {
 });
 $('btn-tag-cancel').addEventListener('click', () => closeTagSheet());
 $('btn-tag-link').addEventListener('click', () => void linkTag());
-$('btn-tag-work-cancel').addEventListener('click', () => void cancelTagLoad());
+$('btn-tag-work-cancel').addEventListener('click', () => {
+  if (tagSheet && tagWriteCancellable(tagSheet)) void cancelTagWrite();
+  else void cancelTagLoad();
+});
 $('btn-tag-work-back').addEventListener('click', () => tagWorkBack());
 $('btn-tag-work-main').addEventListener('click', () => tagWorkMain());
 
@@ -4174,6 +4238,8 @@ async function connectFeed() {
         tagSheet.tag = tag;
         if (tagSheet.step === 'list') renderTagSheet();
       }
+      // The write the sheet waits for: the tap came, and the bridge writes the tag now (or is done).
+      if (tagSheet?.step === 'writing') renderTagSheet();
       return;
     }
     if (message.type === 'spool_load') {

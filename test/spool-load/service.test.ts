@@ -38,11 +38,12 @@ import {
   LOAD_CHANGE_WAIT_MAX_MS,
   LOAD_HOLD_LIMIT_MS,
   LOAD_LEVEL_TIMEOUT_MS,
+  LOAD_RETAP_EMPTY_MS,
   LOAD_WINDOW_MS,
 } from '../../src/services/spool-load/rules.ts';
 import { createSpoolService } from '../../src/services/spools/service.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
-import type { NfcEvent, NfcTag } from '../../src/shared/nfc.ts';
+import type { NfcEvent, NfcTag, NfcWrite } from '../../src/shared/nfc.ts';
 import type { SlotEvent } from '../../src/shared/slots.ts';
 import {
   SpoolLoadStateSchema,
@@ -142,10 +143,11 @@ function fakeSource(initial: SlotObservation | null) {
 function fakeNfc() {
   const listeners = new Set<(event: NfcEvent | null) => void>();
   let onReader: NfcTag | null = null;
+  let write: Pick<NfcWrite, 'status' | 'expected_uid'> | null = null;
   return {
     listeners,
     source: {
-      state: () => ({ tag: onReader }),
+      state: () => ({ tag: onReader, write }),
       subscribe(listener: (event: NfcEvent | null) => void) {
         listeners.add(listener);
         return () => void listeners.delete(listener);
@@ -161,6 +163,7 @@ function fakeNfc() {
           tag: placed,
           already_on_reader: false,
           back_on_reader: false,
+          empty_ms: null,
         });
       }
     },
@@ -174,11 +177,15 @@ function fakeNfc() {
           tag: lying,
           already_on_reader: true,
           back_on_reader: false,
+          empty_ms: null,
         });
       }
     },
-    /** The reader lost the tag for a moment and found it again. */
-    comeBackWith(back: NfcTag) {
+    /**
+     * The reader has held the tag within the 10 s and shows it again, after it was empty for `emptyMs`: by default
+     * a moment, as when it lost the tag; a person who held it to the reader again takes longer.
+     */
+    comeBackWith(back: NfcTag, emptyMs: number | null = 200) {
       onReader = back;
       for (const listener of [...listeners]) {
         listener({
@@ -187,8 +194,13 @@ function fakeNfc() {
           tag: back,
           already_on_reader: false,
           back_on_reader: true,
+          empty_ms: emptyMs,
         });
       }
+    },
+    /** A write request waits for a tag (`expectedUid`), or has ended (`null`). */
+    writeWaits(expectedUid: string | null) {
+      write = expectedUid === null ? null : { status: 'waiting', expected_uid: expectedUid };
     },
     /** The card leaves the reader; `null` for one whose UID was not read. */
     remove(uid: string | null) {
@@ -525,8 +537,8 @@ describe('the spool of a tag, read fresh from the app (owner, 2026-12-19)', () =
     expect(win()).toMatchObject({ mode: 'load', status: 'waiting', uid: GREY_TAG, spool: { id: GREY } });
   });
 
-  it('opens nothing for such a tag that left the reader before the app answered', async () => {
-    const { nfc, kinds, fake, load } = await setup();
+  it('opens it also for such a tag that left the reader before the app answered: a tap', async () => {
+    const { nfc, kinds, fake, win } = await setup();
     await vi.advanceTimersByTimeAsync(3000);
     fake.controls.edit(GREY, { attributes: { ...FAKE_APP_SPOOLS[2]?.attributes, nfc_uid: GREY_TAG } });
 
@@ -534,7 +546,21 @@ describe('the spool of a tag, read fresh from the app (owner, 2026-12-19)', () =
     nfc.remove(GREY_TAG);
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(kinds()).toEqual(['no_window']);
+    expect(kinds()).toEqual(['no_window', 'opened']);
+    expect(win()).toMatchObject({ status: 'waiting', uid: GREY_TAG, spool: { id: GREY } });
+  });
+
+  it('opens nothing for such a tag when another card showed before the app answered', async () => {
+    const { nfc, kinds, fake, load } = await setup();
+    await vi.advanceTimersByTimeAsync(3000);
+    fake.controls.edit(GREY, { attributes: { ...FAKE_APP_SPOOLS[2]?.attributes, nfc_uid: GREY_TAG } });
+
+    nfc.place(tag(GREY_TAG));
+    nfc.remove(GREY_TAG);
+    nfc.place(tag('04FFFFFFFFFFFF'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(kinds()).toEqual(['no_window', 'no_window']);
     expect(load.state().window).toBeNull();
   });
 
@@ -624,7 +650,7 @@ describe('the tag that lies on the reader, taken as placed just now', () => {
     const { nfc, load, win, kinds } = await setup();
     const none = await rejection(() => load.rescan());
     expect(none.status).toBe(409);
-    expect(none.message).toContain('No tag lies on the NFC reader');
+    expect(none.message).toContain('No tag is on the NFC reader');
 
     nfc.place(tag(PETG_TAG));
     await vi.advanceTimersByTimeAsync(60_000);
@@ -667,6 +693,212 @@ describe('the tag that lies on the reader, taken as placed just now', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await load.idle();
     expect(win().status).toBe('assigned');
+  });
+});
+
+describe('a reader nothing rests on: a tag held to it again, and one held to it to be written', () => {
+  const BLANK = '04FFFFFFFFFFFF';
+  const blank = () => tag(BLANK, { kind: 'empty' });
+  const said = (events: { event: SpoolLoadEvent }[]) =>
+    events.map((e) => [e.event.kind, e.event.uid, e.event.reason]);
+  /** The PETG Black's attributes without its tag. */
+  const petgUntagged = () => {
+    const { nfc_uid: _tag, ...attributes } = FAKE_APP_SPOOLS[1]?.attributes ?? {};
+    return attributes;
+  };
+
+  it('opens the link sheet again for a tag no spool has that was away for 1.5 s, not after a gap of the reader', async () => {
+    expect(LOAD_RETAP_EMPTY_MS).toBe(1_500);
+    const { nfc, events, load } = await setup();
+    nfc.place(blank());
+    nfc.remove(BLANK);
+
+    // The person closed the link sheet and holds the tag to the reader again, within the 10 s.
+    nfc.comeBackWith(blank(), 4_000);
+    nfc.remove(BLANK);
+    nfc.comeBackWith(blank(), LOAD_RETAP_EMPTY_MS);
+    // The reader lost it for a moment, or reported it again without a removal: no news.
+    nfc.comeBackWith(blank(), LOAD_RETAP_EMPTY_MS - 1);
+    nfc.comeBackWith(blank(), null);
+    // An unknown Bambu tag held to it again opens no window to learn it: that takes a scan.
+    nfc.comeBackWith(bambuTag(), 4_000);
+
+    expect(said(events)).toEqual([
+      ['no_window', BLANK, 'unknown_tag'],
+      ['no_window', BLANK, 'unknown_tag'],
+      ['no_window', BLANK, 'unknown_tag'],
+      ['no_window', BLANK, 'back_on_reader'],
+      ['no_window', BLANK, 'back_on_reader'],
+      ['no_window', BAMBU_TAG, 'back_on_reader'],
+    ]);
+    expect(load.state().window).toBeNull();
+  });
+
+  it('keeps a tag the app has on a spool under the 10 s rule: no window, no link sheet', async () => {
+    const { nfc, events, load } = await setup();
+    nfc.comeBackWith(tag(PETG_TAG), 4_000);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(said(events)).toEqual([['no_window', PETG_TAG, 'back_on_reader']]);
+    expect(load.state().window).toBeNull();
+  });
+
+  it('lets the app decide: a tag it has taken off its spool is unknown, one it has linked since opens nothing', async () => {
+    const { nfc, events, fake, load } = await setup();
+    await vi.advanceTimersByTimeAsync(3000);
+    fake.controls.edit(PETG, { attributes: petgUntagged() });
+
+    // The copy still has the tag on the PETG spool; the app has taken it off since.
+    nfc.comeBackWith(tag(PETG_TAG), 4_000);
+    expect(said(events)).toEqual([['no_window', PETG_TAG, 'back_on_reader']]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(said(events).at(-1)).toEqual(['no_window', PETG_TAG, 'unknown_tag']);
+
+    expect(load.state().window).toBeNull();
+
+    // The copy does not know the grey tag, which the app has linked since: the copy answers at once, and the
+    // app's answer opens no window for a tag back on the reader.
+    const linked = await setup();
+    await vi.advanceTimersByTimeAsync(3000);
+    linked.fake.controls.edit(GREY, {
+      attributes: { ...FAKE_APP_SPOOLS[2]?.attributes, nfc_uid: GREY_TAG },
+    });
+    linked.nfc.comeBackWith(tag(GREY_TAG), 4_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(said(linked.events)).toEqual([['no_window', GREY_TAG, 'unknown_tag']]);
+    expect(linked.spools.findByNfcUid(GREY_TAG)?.id).toBe(GREY);
+    expect(linked.load.state().window).toBeNull();
+  });
+
+  it('says nothing more once another card showed before the app answered', async () => {
+    const { nfc, events, fake } = await setup();
+    await vi.advanceTimersByTimeAsync(3000);
+    fake.controls.edit(PETG, { attributes: petgUntagged() });
+
+    nfc.comeBackWith(tag(PETG_TAG), 4_000);
+    nfc.remove(PETG_TAG);
+    nfc.place(blank());
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(said(events)).toEqual([
+      ['no_window', PETG_TAG, 'back_on_reader'],
+      ['no_window', BLANK, 'unknown_tag'],
+    ]);
+  });
+
+  it('ends the waiting window of another spool for such a tag, and opens no sheet while a slot is set up', async () => {
+    const { nfc, feed, events, win } = await setup();
+    nfc.place(tag(PETG_TAG));
+    nfc.remove(PETG_TAG);
+    nfc.comeBackWith(blank(), 4_000);
+    expect(said(events)).toEqual([
+      ['opened', PETG_TAG, null],
+      ['cancelled', PETG_TAG, null],
+      ['no_window', BLANK, 'unknown_tag'],
+    ]);
+    expect(win()).toMatchObject({ id: 1, status: 'cancelled', cancel_reason: 'other_tag' });
+
+    nfc.place(tag(PETG_TAG));
+    feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
+    nfc.comeBackWith(blank(), 4_000);
+    expect(said(events).at(-1)).toEqual(['no_window', BLANK, 'back_on_reader']);
+    expect(win()).toMatchObject({ id: 2, status: 'reading' });
+  });
+
+  it('opens no window for the tap of a write that waits for the tag, and one by its UID once written', async () => {
+    const { nfc, spools, load, events, kinds } = await setup();
+    nfc.place(blank());
+    nfc.remove(BLANK);
+
+    // The panel links the tag to a spool and asks for it to be written; the person holds it to the reader – the
+    // reader counts that as placed, or as back on it if it was empty for less than 10 s.
+    await spools.link(GREY, { nfc_uid: BLANK, replace: false });
+    nfc.writeWaits(BLANK);
+    nfc.place(blank());
+    nfc.remove(BLANK);
+    nfc.comeBackWith(blank(), 3_000);
+    nfc.remove(BLANK);
+    expect(load.state().window).toBeNull();
+    expect(said(events)).toEqual([
+      ['no_window', BLANK, 'unknown_tag'],
+      ['no_window', BLANK, 'tag_write'],
+      ['no_window', BLANK, 'tag_write'],
+    ]);
+
+    // Written and read back: the panel asks for the window of the tag, which has left the reader.
+    nfc.writeWaits(null);
+    expect(load.rescan(BLANK)).toMatchObject({
+      opened: true,
+      reason: null,
+      state: { window: { id: 1, mode: 'load', status: 'waiting', uid: BLANK, spool: { id: GREY } } },
+    });
+    // Asked again, it is the same window, its time started anew.
+    expect(load.rescan(BLANK)).toMatchObject({ opened: true, state: { window: { id: 1 } } });
+    expect(kinds()).toEqual(['no_window', 'no_window', 'no_window', 'opened', 'extended']);
+  });
+
+  it('keeps one window when the tag was tapped before the write asked for it', async () => {
+    const { nfc, spools, load, kinds, win } = await setup();
+    await spools.link(GREY, { nfc_uid: BLANK, replace: false });
+    // A tap before the write: a scan of a linked tag, which opens its window.
+    nfc.place(blank());
+    nfc.remove(BLANK);
+    nfc.writeWaits(BLANK);
+    nfc.comeBackWith(blank(), 3_000);
+    nfc.remove(BLANK);
+    nfc.writeWaits(null);
+
+    expect(load.rescan(BLANK)).toMatchObject({ opened: true, state: { window: { id: 1 } } });
+    expect(kinds()).toEqual(['opened', 'no_window', 'extended']);
+    expect(win()).toMatchObject({ id: 1, status: 'waiting', uid: BLANK, spool: { id: GREY } });
+  });
+
+  it('ends the window of another spool for the tap of a write, and holds back no other tag', async () => {
+    const { nfc, spools, events, win } = await setup();
+    await spools.link(GREY, { nfc_uid: BLANK, replace: false });
+    nfc.place(tag(PETG_TAG));
+    nfc.remove(PETG_TAG);
+    nfc.writeWaits(BLANK);
+    nfc.place(blank());
+    nfc.remove(BLANK);
+    expect(said(events)).toEqual([
+      ['opened', PETG_TAG, null],
+      ['cancelled', PETG_TAG, null],
+      ['no_window', BLANK, 'tag_write'],
+    ]);
+    expect(win()).toMatchObject({ id: 1, status: 'cancelled', cancel_reason: 'other_tag' });
+
+    // Another tag while the write waits for this one is a scan as ever.
+    nfc.place(tag(PETG_TAG));
+    expect(win()).toMatchObject({ id: 2, status: 'waiting', uid: PETG_TAG });
+  });
+
+  it('takes by its UID only the last tag the reader read, within the time a window waits', async () => {
+    const { nfc, load, spools, win } = await setup();
+    const notLast = await rejection(() => load.rescan(BLANK));
+    expect(notLast.status).toBe(409);
+    expect(notLast.message).toBe(API_MESSAGES.en.spoolLoad.tagNotLast);
+
+    nfc.place(blank());
+    nfc.remove(BLANK);
+    // A tag no spool has: no window, and why.
+    expect(load.rescan(BLANK)).toMatchObject({ opened: false, reason: 'unknown_tag' });
+    // Another tag than the last one read, or than the one on the reader.
+    expect((await rejection(() => load.rescan(GREY_TAG))).status).toBe(409);
+    nfc.place(tag(GREY_TAG));
+    expect((await rejection(() => load.rescan(BLANK))).status).toBe(409);
+    nfc.remove(GREY_TAG);
+    expect((await rejection(() => load.rescan(BLANK))).status).toBe(409);
+
+    // Read longer ago than a window waits (60 s in these tests): no longer.
+    await spools.link(PETG, { nfc_uid: PETG_TAG, replace: false });
+    nfc.place(tag(PETG_TAG));
+    nfc.remove(PETG_TAG);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(win().status).toBe('expired');
+    expect(load.rescan(PETG_TAG)).toMatchObject({ opened: true, state: { window: { id: 2 } } });
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect((await rejection(() => load.rescan(PETG_TAG))).status).toBe(409);
   });
 });
 
@@ -2635,6 +2867,67 @@ describe('with the real NFC service on the mock reader', () => {
     mock.placeTag(petgNtag());
     await reader.idle();
     expect(win()).toMatchObject({ id: 1, mode: 'load', status: 'waiting', spool: { id: PETG } });
+  });
+
+  it('opens the link sheet again for an unknown tag tapped again, and writes it after the link: no window', async () => {
+    const BLANK = '04FFFFFFFFFFFF';
+    const blankNtag = () => emulatedNtag({ uid: fromHex(BLANK) });
+    const { reader, mock, load, spools, events } = await bridge(null);
+    const said = () => events.map((e) => [e.event.kind, e.event.uid, e.event.reason]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    /** The tag is held to the reader for half a second: it cannot rest on it. */
+    const tap = async () => {
+      mock.placeTag(blankNtag());
+      await reader.idle();
+      await vi.advanceTimersByTimeAsync(500);
+      mock.removeTag();
+      await reader.idle();
+    };
+
+    await tap();
+    // The link sheet was closed; three seconds later the tag is tapped again, well within the 10 s.
+    await vi.advanceTimersByTimeAsync(3_000);
+    await tap();
+    expect(said()).toEqual([
+      ['no_window', BLANK, 'unknown_tag'],
+      ['no_window', BLANK, 'unknown_tag'],
+    ]);
+    // The reader losing it for 200 ms while it is held is no tap.
+    await vi.advanceTimersByTimeAsync(3_000);
+    mock.placeTag(blankNtag());
+    await reader.idle();
+    mock.removeTag();
+    await vi.advanceTimersByTimeAsync(200);
+    mock.placeTag(blankNtag());
+    await reader.idle();
+    mock.removeTag();
+    await reader.idle();
+    expect(said().slice(2)).toEqual([
+      ['no_window', BLANK, 'unknown_tag'],
+      ['no_window', BLANK, 'back_on_reader'],
+    ]);
+
+    // The panel links the tag and asks for it to be written; the person taps it, within the 10 s and later.
+    await spools.link(GREY, { nfc_uid: BLANK, replace: false });
+    const record = { type: 'PLA', color_hex: '808080', brand: 'Generic', min_temp: 190, max_temp: 220 };
+    for (const wait of [4_000, 15_000]) {
+      const writing = reader.write({ openspool: record, expected_uid: BLANK, timeout_seconds: 60 });
+      await vi.advanceTimersByTimeAsync(wait);
+      await tap();
+      await expect(writing).resolves.toMatchObject({ uid: BLANK, openspool: { type: 'PLA' } });
+    }
+    expect(load.state().window).toBeNull();
+    expect(said().slice(4)).toEqual([
+      ['no_window', BLANK, 'tag_write'],
+      ['no_window', BLANK, 'tag_write'],
+    ]);
+
+    // Written: the panel opens the window for the tag, which has left the reader.
+    expect(reader.state().tag).toBeNull();
+    expect(load.rescan(BLANK)).toMatchObject({
+      opened: true,
+      state: { window: { id: 1, mode: 'load', status: 'waiting', uid: BLANK, spool: { id: GREY } } },
+    });
   });
 
   it('opens no window when the reader loses a parked tag for a moment, in each of the three ways seen', async () => {

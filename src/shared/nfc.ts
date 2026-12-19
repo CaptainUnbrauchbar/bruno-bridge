@@ -20,7 +20,8 @@ const uid = () =>
     .regex(NFC_UID_PATTERN)
     .meta({ description: 'UID of the tag, uppercase hex (7 bytes for NTAG21x)', example: '04A1B2C3D4E5F6' });
 
-const uidInput = () =>
+/** A UID as a request may give it; `normalizeUid` makes it the API's. */
+export const uidInput = () =>
   z
     .string()
     .regex(UID_INPUT_PATTERN, { error: 'nfcUid' })
@@ -285,6 +286,17 @@ export const NfcEventSchema = z
           'was taken away. A tag the reader has not held in that time is placed, also on top of one that lies ' +
           'there. Never `true` together with `already_on_reader`. A person placed the tag when both are `false`',
       }),
+      empty_ms: z
+        .number()
+        .int()
+        .nonnegative()
+        .nullable()
+        .meta({
+          description:
+            'How long the reader was empty – no card at all – right before this tag, in milliseconds; `null` when ' +
+            'it was not (one card followed another without a moment empty) or had just come up. Tells a reader ' +
+            'that lost the tag for a moment from a tag taken away and held to it again within the 10 s',
+        }),
     }),
     z.object({ kind: z.literal('tag_removed'), at: timestamp(), uid: uid().nullable() }),
     z.object({ kind: z.literal('write_started'), at: timestamp(), write: NfcWriteSchema }),

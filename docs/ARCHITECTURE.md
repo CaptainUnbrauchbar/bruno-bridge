@@ -809,15 +809,20 @@ when they need it. Read the section of the area you change; keep it current in t
   the UID and what the tag holds (`tagFacts`, from the live `nfc` messages or `GET /api/nfc`), the picker's chips
   and rows over the spools without a tag UID, without a Bambu spool ID and with more than 0 g left, newest first
   (`tagLinkCandidates`). It lists the copy at once and again after `POST /api/app-access/refresh`, so a spool just
-  created in the app shows; empty: "No spool without a tag", the hint to create it in the app inventory and place
-  the tag again, and "Reload the list". **Link** sends `POST /api/spools/{id}/link` with `nfc_uid` (never
-  `replace`: the panel never removes or replaces a link; a refusal is shown with **← List**), then always writes the
-  spool's OpenSpool record onto the tag (`openSpoolRecord`: material, colour, maker as printable ASCII, the nozzle
-  range or the family default of `src/services/slots/setting.ts`; `POST /api/nfc/write` with `expected_uid`, 15 s,
-  read back, never locked) – also over data of an earlier spool – and then opens the load window
-  (`POST /api/spool-load`): `[linked]` with "Push the spool into a slot within 120 s" (the seconds the window answers) and **Cancel** next to **Done**, which ends the window (`DELETE /api/spool-load`) and closes the sheet; once the window ends (the live `spool_load` state of its ID) the sheet says how – assigned to a slot, time up, cancelled or the localised failure – and no longer offers to cancel. A failed write leaves the link
+  created in the app shows; empty: "No spool without a tag", the hint to create it in the app inventory and hold
+  the tag to the reader again, and "Reload the list". **Link** sends `POST /api/spools/{id}/link` with `nfc_uid`
+  (never `replace`: the panel never removes or replaces a link; a refusal is shown with **← List**), then always
+  writes the spool's OpenSpool record onto the tag (`openSpoolRecord`: material, colour, maker as printable ASCII,
+  the nozzle range or the family default of `src/services/slots/setting.ts`; `POST /api/nfc/write` with
+  `expected_uid`, 60 s, read back, never locked) – also over data of an earlier spool. The reader at the printer
+  hangs at an angle, so no tag rests on it: the sheet asks "Hold the tag to the reader briefly" (with the UID, the
+  60 s and **Cancel**, which cancels the write with `DELETE /api/nfc/write` and closes the sheet; the link stands),
+  then "Keep holding the tag …" while the NFC state says `writing`. The bridge opens no load window for that tap
+  (`no_window`, `tag_write`). Once the write is through the sheet opens the load window (`POST /api/spool-load`
+  with `uid`: the tag has left the reader): `[linked]` with "Push the spool into a slot within 120 s" (the seconds the window answers) and **Cancel** next to **Done**, which ends the window (`DELETE /api/spool-load`) and closes the sheet; once the window ends (the live `spool_load` state of its ID) the sheet says how – assigned to a slot, time up, cancelled or the localised failure – and no longer offers to cancel. A failed or timed-out write leaves the link
   standing (the bridge finds the spool by its UID alone): the sheet names the bridge's reason and offers **Write
-  again** (and opens the load window after it when none opened); a tag the bridge cannot write (`writable: false`:
+  again** (asks for the tag once more, then opens the load window) and **Done** (goes on without the record: the
+  load window); a tag the bridge cannot write (`writable: false`:
   locked, read-only, not formatted) is only linked, saying so. A spool that has the tag already after the refresh
   (linked in the app meanwhile) goes straight to the load window. A window that opens for another tag closes the
   list; another action under way (a slot write, the plate, the plug, a job action) keeps its sheet. The smart plug (AP-44) has its own
@@ -1356,7 +1361,7 @@ when they need it. Read the section of the area you change; keep it current in t
     right after the connection opens (after the first snapshot) and for a change without a named event (a reader
     status between the not-connected ones, a write that starts writing), otherwise one of `reader_connected`,
     `reader_disconnected` (the status became or stopped being `connected`), `tag_placed` (with `tag`,
-    `already_on_reader` and `back_on_reader`, once per placing, after it was read; a tag taken off before that is
+    `already_on_reader`, `back_on_reader` and `empty_ms`, once per placing, after it was read; a tag taken off before that is
     announced neither way), `tag_removed` (with `uid`), `write_started` and `write_finished` (with `write`), each
     with `at`. Readers that do not know `nfc` ignore it: the app's `printerLive.ts`, `/device` and `/panel` take only
     `snapshot` and `heartbeat`. The load window (AP-33, step 2, see "Load window after a scan") listens for
@@ -1420,6 +1425,11 @@ when they need it. Read the section of the area you change; keep it current in t
     more than 10 s at a time, or a parked tag the reader takes more than 10 s to find again after the upper one
     left, would count as placed (not seen; to be watched at the printer, where the reader stands; whether the
     real reader switches to an upper tag at all is not known either).
+  - **How long the reader was empty** before a tag (`empty_ms` of `tag_placed`, milliseconds; `null` when it was
+    not – one card followed another without a moment empty – or had just come up): the rule above does not look at
+    it. A listener may tell a reader's own gap of moments from a tag a person took away and held to the reader
+    again within the 10 s: the load window does for a tag no spool has ("A tag held to the reader again"). At the
+    printer the reader hangs at an angle, so nothing rests on it: every tag is held to it for a moment.
   - **The clock of both rules** is a monotonic one (`monotonicMs`, `performance.now()`), never the wall clock:
     after a power cut NTP sets the clock, and a jump forward between a reader's attach and its card would turn a
     tag that lay there into one placed, a jump backward every scan into a tag that lay there until the clock had
@@ -1897,6 +1907,23 @@ when they need it. Read the section of the area you change; keep it current in t
     reader must never give its values to whatever is pushed in next after a restart, a loose USB plug, a flicker
     of the reader or the scan of another spool on top of it. `POST /api/spool-load` is the deliberate way to open
     the window of such a tag. What such a tag does to a window that waits: "Other tags while a window waits".
+  - **A tag held to the reader again** (owner, 2026-12-19: tap, close the link sheet, tap again – the sheet must
+    come back until the tag is linked): a tag no spool has that is back on the reader (`back_on_reader`) after the
+    reader was empty for 1.5 s or more before it (`empty_ms`, `LOAD_RETAP_EMPTY_MS`) was held there again by a
+    person, not lost by the reader (its own gaps are moments: 200 ms, half a second for a refused connect). With
+    no window open – a waiting one of another tag ends first, as for any tag that shows – it is `no_window`,
+    `unknown_tag`, as at its first scan, so the link sheet opens again. The copy answers at once; for a tag the
+    copy has on a spool the app is asked as well (`fresh`), and a tag it has taken off its spool since is
+    `unknown_tag` once it has answered – unless another card showed or a window opened meanwhile. A tag the app has
+    on a spool stays under the 10 s rule and opens nothing: "back on the reader" means for it what it always did.
+    An unknown Bambu tag opens no `learn` window this way either; that takes a scan.
+  - **A tag held to the reader to be written** (the panel's link sheet after the link): while a write request
+    waits for that very tag (`write.status` `waiting` with its UID as `expected_uid`, `POST /api/nfc/write`), the
+    tag shown is no scan – `no_window`, `tag_write`, placed or back alike; a waiting window of another tag ends as
+    for any tag that shows. The window opens once the write is through, by `POST /api/spool-load` with `uid`: one
+    window, opened once, never one counting down behind the sheet while the tag is written, and the same whether
+    the reader counted the tap as placed or back. A tap before the write was asked for is a scan as ever; the
+    window it opened is the one the later `POST` takes (`extended`). A tag the write does not wait for is a scan.
   - **States:** `waiting` (120 s, `LOAD_WINDOW_MS`, no variable; 60 s in the scope until the owner asked for 120 s
     on 2026-12-19) → `reading` (a slot is set, the AMS reads it; the 120 s no longer count, the window may hold its slot for 75 s before the set-up is sent,
     `LOAD_HOLD_LIMIT_MS`, see "Hold limit") → `writing` (the bridge sets
@@ -2069,7 +2096,11 @@ when they need it. Read the section of the area you change; keep it current in t
     created or linked a spool for it, to try again after an expiry or a window cancelled with `other_tag`, or for a
     tag that lay on the reader when the reader came up) and answers what a scan would: `opened` `true` only when a
     window waits for that tag afterwards – `false` with `busy` while a slot is read or set up, also for the tag of
-    that very window.
+    that very window. With `uid` it takes a tag that has left the reader – at a reader nothing can rest on, a tag
+    is only held to it for a moment – if it is the last tag the reader read (no other card since) and that was
+    within the time a window waits; the panel sends it after a write and for a tag linked in the app meanwhile.
+    The same holds for the app's answer to a scan the copy did not know: its window opens though the tag has left
+    the reader, unless another card showed or a window opened meanwhile.
   - **Restart:** nothing of a window is in the database. After a restart there is none, and nothing was assigned
     that the slot assignment had not confirmed; a spool already pushed in sits in its slot without an assignment
     (scan again and choose the slot, or assign it in the slot's details). A tag still on the reader is reported
@@ -2094,8 +2125,9 @@ when they need it. Read the section of the area you change; keep it current in t
     `failed` / `not_verified`, `verified`, `message`), `failure` (`code`, `error_code`, `message`),
     `cancel_reason` (`user`, `replaced`, `other_tag`), `cancel_message` (with `other_tag`), `finished_at`;
     `enabled` is `false` without the reader or the slot assignment.
-    `POST /api/spool-load` – `{ opened, reason, state }` (409 without a tag on the reader; `opened` `false` with
-    `busy` while a slot is read or set up).
+    `POST /api/spool-load`, optionally with `{ uid }` – `{ opened, reason, state }` (409 without a tag on the
+    reader, or with `uid` when another tag lies there or was read since, or the tag was read longer ago than a
+    window waits; `opened` `false` with `busy` while a slot is read or set up).
     `DELETE /api/spool-load` – `{ cancelled, state }` (409 while `writing`: a slot half set up helps nobody).
     `PUT /api/spool-load/slot` with `{ ams_id, tray_id }` – the state at once (`reading` or `writing`); 409 without
     a waiting window, for an empty slot, for the slot the printer feeds from, for one that is neither ready nor
@@ -2115,7 +2147,7 @@ when they need it. Read the section of the area you change; keep it current in t
     `expired`, `cancelled`, `failed`, `taught` (after `assigned` of a `learn` window: the link to the app ended and
     `window.teach` is no longer `pending`; not sent once another window took its place), or `no_window` (a tag
     opened none; `reason` `busy`, `unknown_tag`, `unsupported`, `unreadable`, `already_on_reader`,
-    `back_on_reader`; the state is as the event before left it – when a window waited for another tag, its
+    `back_on_reader`, `tag_write`; the state is as the event before left it – when a window waited for another tag, its
     `cancelled` comes right before). A reader counts the seconds down from `expires_in_seconds` of the message.
   - **For the panel's dialog** (to-do `panel-spool-dialogs`): `opened` shows the spool (or, with `learn`, "push the
     spool into the AMS") and the countdown, a cancel button (`DELETE`), the slots to choose by hand (`PUT …/slot`;
@@ -2134,8 +2166,9 @@ when they need it. Read the section of the area you change; keep it current in t
     clear the reader, wait, scan again) and, while a tag lies on the reader, the button "load this spool"
     (`POST /api/spool-load`); `failed` with `failure.message`
     in its language; `no_window` with `unknown_tag` → the link sheet (the touch panel, above) with the tag of
-    `GET /api/nfc` (`…/link` with `nfc_uid`, `POST /api/nfc/write`, then `POST /api/spool-load` for the window
-    without lifting the tag); `no_window` with `already_on_reader` – or, when
+    `GET /api/nfc` (`…/link` with `nfc_uid`, `POST /api/nfc/write`, then `POST /api/spool-load` with `uid` for
+    the window); `no_window` with `tag_write` → nothing: the sheet that asked for the write shows it; `no_window`
+    with `already_on_reader` – or, when
     the panel loads, a `tag` in `GET /api/nfc` without an open window – → no dialog by itself, at most a quiet hint
     "a spool lies on the reader" with a button "load this spool" (`POST /api/spool-load`); `no_window` with
     `back_on_reader` → nothing to show for that tag and never an error of its own: the reader lost the tag for a
