@@ -95,10 +95,10 @@ export const LOAD_BUSY_POLL_MS = 1_000;
  */
 export const LOAD_OWN_TAG_BACK_MS = 2_000;
 /**
- * For how long the reader must have been empty before a tag no spool has, which the reader has held within the 10 s
- * (`back_on_reader` of the NFC service), counts as held to it again by a person: the link sheet opens for it again.
- * The reader's own gaps are moments (a `card` right after a `card.off`; half a second for a refused connect, twice
- * at most); a person who taps a tag, closes the sheet on the panel and taps the tag again takes longer than this.
+ * For how long the reader must have been empty before a tag it has held within the 10 s (`back_on_reader` of the NFC
+ * service) counts as held to it again by a person: a scan, while no window is open or its own one waits. The
+ * reader's own gaps are moments (a `card` right after a `card.off`; half a second for a refused connect, twice at
+ * most); a person who taps a tag, closes the sheet or the banner on the panel and taps the tag again takes longer.
  */
 export const LOAD_RETAP_EMPTY_MS = 1_500;
 

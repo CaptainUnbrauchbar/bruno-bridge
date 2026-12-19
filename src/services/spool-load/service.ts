@@ -20,11 +20,13 @@
 //     service), nor is one the reader has held and shows again (`back_on_reader`): it opens nothing (`no_window`
 //     with the same reason). A spool parked on the reader must never give its values to whatever is pushed in
 //     next. `rescan` is the deliberate way for such a tag.
-//   - But a tag no spool has that the reader has held and shows again after it was away for `LOAD_RETAP_EMPTY_MS`
-//     (1.5 s, `empty_ms` of the NFC service) is no gap of the reader: a person held it to the reader again – after
-//     closing the link sheet, say. With no window open it is `unknown_tag`, as at its first scan: the copy answers at
-//     once, and a tag the copy has on a spool that the app has taken off it since is `unknown_tag` once the app has
-//     answered. A tag the app has on a spool stays under the 10 s rule and opens nothing.
+//   - But a tag the reader has held that shows again after it was away for `LOAD_RETAP_EMPTY_MS` (1.5 s, `empty_ms`
+//     of the NFC service) is no gap of the reader: a person held it to the reader again – after closing the link
+//     sheet or the banner, say; at a reader nothing can rest on that is the normal gesture. It counts as a scan
+//     while no window is open (a tag no spool has is `unknown_tag` again, a linked one opens its window), and while
+//     its own window waits (its time starts anew). A waiting window of another tag ends as for any tag that shows
+//     (`other_tag`), and nothing opens: picked up again or found under a scanned one, the reader cannot tell. A
+//     window whose slot is being read or set up is never touched.
 //   - A tag held to the reader for a write request that waits for that very tag (`expected_uid`: the panel writes
 //     the spool's record after a link) is no scan either (`no_window`, `tag_write`): its window opens once the write
 //     is through, by `rescan` with the UID – one window, opened once, whether the reader counted the tap as placed
@@ -693,50 +695,31 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
    * reader cannot tell.
    */
   function shown(tag: NfcTag, reason: 'already_on_reader' | 'back_on_reader' | 'tag_write'): void {
-    endIfOtherTag(tag);
-    noWindow(tag.uid, reason);
-  }
-
-  function endIfOtherTag(tag: NfcTag): void {
     const w = current;
     // A card that was not read has no UID: it is not known to be the window's own either, unless that one has just
     // left the reader.
     if (isOpen(w) && w.view.status === 'waiting' && tag.uid !== w.view.uid && !isOwnTagUnread(w, tag.uid)) {
       endForOtherTag(w);
     }
+    noWindow(tag.uid, reason);
   }
 
   /**
-   * A tag the reader has held shows again (`back_on_reader`), as `shown` – but a tag no spool has that was away from
-   * the reader for `LOAD_RETAP_EMPTY_MS` or more was held to it again by a person, and no window is open: it is
-   * `unknown_tag` as at its first scan, so that the link sheet opens again. The copy answers at once; a tag the copy
-   * has on a spool asks the app too, and one the app has taken off its spool since is `unknown_tag` then. A tag the
-   * app has on a spool stays `back_on_reader`: the 10 s rule holds for it (see the rules above).
+   * A tag the reader has held shows again (`back_on_reader`): as `shown` – unless it was away from the reader for
+   * `LOAD_RETAP_EMPTY_MS` or more, so that a person held it to the reader again (tap, close the sheet or the banner,
+   * tap again). Then it counts as a scan while no window is open, or while its own window waits (whose time starts
+   * anew). A waiting window of another tag ends as for any tag that shows, and nothing opens; a window whose slot
+   * is being read or set up is never touched.
    */
   function cameBack(tag: NfcTag, emptyMs: number | null): void {
-    endIfOtherTag(tag);
-    const uid = tag.uid;
-    if (uid === null || emptyMs === null || emptyMs < LOAD_RETAP_EMPTY_MS || isOpen(current)) {
-      noWindow(uid, 'back_on_reader');
+    const w = current;
+    const retap = tag.uid !== null && emptyMs !== null && emptyMs >= LOAD_RETAP_EMPTY_MS;
+    if (retap && (!isOpen(w) || (w.view.status === 'waiting' && w.view.uid === tag.uid))) {
+      log.info('A tag was held to the reader again', { empty_ms: emptyMs });
+      scanned(tag);
       return;
     }
-    const scan = classifyScan(tag, (u) => spools.findByNfcUid(u));
-    const unknown = scan.opens === null && scan.reason === 'unknown_tag';
-    if (unknown) log.info('A tag no spool has was held to the reader again');
-    noWindow(uid, unknown ? 'unknown_tag' : 'back_on_reader');
-    if (!unknown && scan.opens !== 'load') return;
-    const after = current;
-    const seq = tagSeq();
-    void spools
-      .fresh()
-      .then(() => {
-        // A tag the copy did not know that the app has on a spool opens nothing: it is back on the reader.
-        if (unknown || stopped || spools.findByNfcUid(uid)) return;
-        if (current !== after || isOpen(current) || tagSeq() !== seq) return;
-        log.info('A tag back on the reader is on no spool of the app any more');
-        noWindow(uid, 'unknown_tag');
-      })
-      .catch((err: unknown) => log.error('The load window could not take the app’s spools', { err }));
+    shown(tag, 'back_on_reader');
   }
 
   /** A write request waits for this very tag: it was held to the reader to be written (`POST /api/nfc/write`). */

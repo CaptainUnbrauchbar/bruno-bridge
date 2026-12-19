@@ -41,7 +41,7 @@
 // How long the reader was empty – no card at all – right before a tag, `tag_placed` says in `empty_ms` (`null` when
 // it was not: one card followed another without a moment empty, or the reader had just come up). The rule above
 // does not look at it; a listener may tell a reader's own gap of moments from a tag a person took away and held to
-// it again within the 10 s (the load window does for a tag no spool has, ../spool-load/).
+// it again within the 10 s (the load window does, ../spool-load/).
 //
 // A person who lifts a tag and puts it back within the 10 s is not told from the reader losing it: the tag counts
 // as never taken off – the safe side, and why the time is no shorter. The absence is the same for a tag that lay

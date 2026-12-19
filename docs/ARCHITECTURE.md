@@ -1428,7 +1428,7 @@ when they need it. Read the section of the area you change; keep it current in t
   - **How long the reader was empty** before a tag (`empty_ms` of `tag_placed`, milliseconds; `null` when it was
     not – one card followed another without a moment empty – or had just come up): the rule above does not look at
     it. A listener may tell a reader's own gap of moments from a tag a person took away and held to the reader
-    again within the 10 s: the load window does for a tag no spool has ("A tag held to the reader again"). At the
+    again within the 10 s: the load window does ("A tag held to the reader again"). At the
     printer the reader hangs at an angle, so nothing rests on it: every tag is held to it for a moment.
   - **The clock of both rules** is a monotonic one (`monotonicMs`, `performance.now()`), never the wall clock:
     after a power cut NTP sets the clock, and a jump forward between a reader's attach and its card would turn a
@@ -1907,16 +1907,16 @@ when they need it. Read the section of the area you change; keep it current in t
     reader must never give its values to whatever is pushed in next after a restart, a loose USB plug, a flicker
     of the reader or the scan of another spool on top of it. `POST /api/spool-load` is the deliberate way to open
     the window of such a tag. What such a tag does to a window that waits: "Other tags while a window waits".
-  - **A tag held to the reader again** (owner, 2026-12-19: tap, close the link sheet, tap again – the sheet must
-    come back until the tag is linked): a tag no spool has that is back on the reader (`back_on_reader`) after the
-    reader was empty for 1.5 s or more before it (`empty_ms`, `LOAD_RETAP_EMPTY_MS`) was held there again by a
-    person, not lost by the reader (its own gaps are moments: 200 ms, half a second for a refused connect). With
-    no window open – a waiting one of another tag ends first, as for any tag that shows – it is `no_window`,
-    `unknown_tag`, as at its first scan, so the link sheet opens again. The copy answers at once; for a tag the
-    copy has on a spool the app is asked as well (`fresh`), and a tag it has taken off its spool since is
-    `unknown_tag` once it has answered – unless another card showed or a window opened meanwhile. A tag the app has
-    on a spool stays under the 10 s rule and opens nothing: "back on the reader" means for it what it always did.
-    An unknown Bambu tag opens no `learn` window this way either; that takes a scan.
+  - **A tag held to the reader again** (owner, 2026-12-19: tap, close the link sheet or the banner, tap again – at
+    a reader nothing can rest on that is the normal gesture): a tag that is back on the reader (`back_on_reader`)
+    after the reader was empty for 1.5 s or more before it (`empty_ms`, `LOAD_RETAP_EMPTY_MS`) was held there
+    again by a person, not lost by the reader (its own gaps are moments: 200 ms, half a second for a refused
+    connect). It **counts as a scan** while no window is open – a tag no spool has is `unknown_tag` again, so the
+    link sheet comes back until the tag is linked; a linked tag opens its window; the app is asked as for any scan
+    – and while its own window waits, whose time starts anew (`extended`). The protections stay: a waiting window
+    of another tag ends as for any tag that shows (`other_tag`) and nothing opens – a spool picked up again (X, Y,
+    X) and a tag found under a scanned one look alike; a window whose slot is being read or set up is never
+    touched; `already_on_reader` is never a scan.
   - **A tag held to the reader to be written** (the panel's link sheet after the link): while a write request
     waits for that very tag (`write.status` `waiting` with its UID as `expected_uid`, `POST /api/nfc/write`), the
     tag shown is no scan – `no_window`, `tag_write`, placed or back alike; a waiting window of another tag ends as

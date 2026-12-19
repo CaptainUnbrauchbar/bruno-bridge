@@ -300,8 +300,8 @@ export const SpoolLoadEventSchema = z
           '`back_on_reader` (nobody placed the tag either: the reader lost it for a moment, it was lifted for ' +
           'less than 10 s, or it lay under a scanned tag that was taken away; no error to show for the tag ' +
           'itself; `POST /api/spool-load`, or taking everything off the reader for 10 s, opens its window – a ' +
-          'tag no spool has that was away from the reader for 1.5 s or more is `unknown_tag` instead, as a ' +
-          'scan), `tag_write` (a write request waits for this very tag, `POST /api/nfc/write` with ' +
+          'tag that was away from the reader for 1.5 s or more counts as a scan instead while no window is open ' +
+          'or its own one waits), `tag_write` (a write request waits for this very tag, `POST /api/nfc/write` with ' +
           '`expected_uid`: it was held to the reader to be written, not to load its spool – `POST ' +
           '/api/spool-load` with `uid` opens the window once the write is through). A window that waited for ' +
           'another tag was cancelled just before (`cancelled`, `cancel_reason` `other_tag`) when the reason is ' +
