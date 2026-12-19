@@ -194,6 +194,7 @@ export type PrinterPhase = 'preparing' | 'printing' | 'changing_filament' | 'fin
 export function phaseView(
   snapshot: unknown,
   t: Record<string, unknown>,
+  activeJob?: Record<string, unknown> | null,
 ): { phase: PrinterPhase; word: string; name: string; detail: string | null; figures: boolean };
 export function dryingView(
   unit: unknown,

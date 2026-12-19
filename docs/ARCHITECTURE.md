@@ -697,7 +697,10 @@ when they need it. Read the section of the area you change; keep it current in t
   adds nothing) and the progress at its right, `Schichten fertig` while finishing. While it prepares or finishes the
   figures mean nothing – the printer still says 64 % while it purifies the chamber air – so the facts drop the
   percentage and the time left, and the bar stands full and still with a hatching (activity, not progress); the
-  facts beside the state word give way so the row stays one line. A drying AMS unit (`drying.active`, `dryingView`)
+  facts beside the state word give way so the row stays one line. Nor are there figures while the job is still sent
+  or started (`[lädt hoch]`, `[startet]`) and the printer runs no print yet: its job is then the print before (it
+  stays while the state is `finished` or `failed`), so its 100 % and `noch 0 min` stay out and the bar is empty
+  (`phaseView` with the queue's active job). A drying AMS unit (`drying.active`, `dryingView`)
   gives its card the mark border of a running card and `[trocknet]` beside the title; the head says the run –
   `18 % rF · PETG 65 °C · noch 11 h 25 min` – instead of the unit's temperature; the reason codes and the humidity
   level are never shown. Another firmware than the bridge was tested with (`firmware.check.status` `older` or `newer`) is a quiet

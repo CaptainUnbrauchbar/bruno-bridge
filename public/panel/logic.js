@@ -1623,9 +1623,11 @@ export function canRequeue(job) {
  * stage, no stage or an empty label), and whether the progress figure and the time left mean something
  * (`figures`): not while it prepares, and not while it finishes – the printer still says 64 % while it purifies the
  * chamber air after the last layer. Paused is paused whatever stage it keeps; a bridge without `phase`, an
- * `unknown` or an `idle` phase fall back on the state.
+ * `unknown` or an `idle` phase fall back on the state. Nor while the queue's `activeJob` is still sent or started
+ * (`UPLOADING`, `STARTING`) and the printer runs no print yet: the snapshot's job is then the print before (it stays
+ * while the state is `finished` or `failed`), and its 100 % or its time left are not this job's.
  */
-export function phaseView(snapshot, t) {
+export function phaseView(snapshot, t, activeJob = null) {
   const state = snapshot?.state;
   const stage = snapshot?.stage && typeof snapshot.stage === 'object' ? snapshot.stage : null;
   let phase = typeof stage?.phase === 'string' && Object.hasOwn(t.phases, stage.phase) ? stage.phase : null;
@@ -1633,12 +1635,15 @@ export function phaseView(snapshot, t) {
   else if (phase === null || phase === 'paused') phase = state === 'preparing' ? 'preparing' : 'printing';
   const label = typeof stage?.label === 'string' ? stage.label.trim() : '';
   const plain = !label || stage.name === 'none' || stage.name === 'printing';
+  const handover =
+    (activeJob?.status === 'UPLOADING' || activeJob?.status === 'STARTING') &&
+    !PRINT_ACTIVE_STATES.has(state);
   return {
     phase,
     word: t.phases[phase],
     name: t.phaseNames[phase],
     detail: plain ? null : label,
-    figures: phase !== 'preparing' && phase !== 'finishing',
+    figures: !handover && phase !== 'preparing' && phase !== 'finishing',
   };
 }
 
