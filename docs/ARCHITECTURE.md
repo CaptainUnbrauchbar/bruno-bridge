@@ -660,9 +660,10 @@ when they need it. Read the section of the area you change; keep it current in t
   Escape stay usable while an action runs and give it up (the request is aborted); an answer changes only the
   details of its own job (`jobAnswerTarget`), with another job's details open it goes to the banner. **Taps after a
   layout change are swallowed** for 0.4 s (`TAP_ABSORB_MS`, the wake shield's mechanism: it stays over the page,
-  transparent): whenever the visible top of the queue column, the open sheets, the job details' view or the
-  Queue/History view change (`layoutKey`, looked at after every render), so the second tap of a double tap never
-  reaches what moved under the finger – a card's Start behind a closed sheet, the delete confirm, a card that moved
+  transparent): whenever the visible top of the queue column, the open sheets, the job details' view, the link
+  sheet's view (its step and the parts it shows) or the Queue/History view change (`layoutKey`, looked at after every
+  render), so the second tap of a double tap never reaches what moved under the finger – a card's Start behind a
+  closed sheet, the delete confirm, the full-width Cancel of the write that "Write again" turns into, a card that moved
   up when a completed plate hold closed the gate (there the lift of the holding finger swallows taps as well). A
   pointer the shield took, or one that was down while the layout changed, stays swallowed until it has clicked, also
   after the window: Chromium hit-tests a touch's click at the lift, where the shield may be gone (`createTapGuard`,
