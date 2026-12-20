@@ -4,7 +4,8 @@ Sets up the home server at the printer: a Debian 13 "trixie" amd64 machine witho
 **on the server itself** against localhost (`ansible_connection=local`); the Windows development machine cannot be
 an Ansible control node. Services are plain systemd services, no containers.
 
-Roles, in the order of `site.yml`: `base`, `nfc`, `node`, `bridge`, `tailscale_serve`, `backup`, `go2rtc`, `kiosk`.
+Roles, in the order of `site.yml`: `base`, `nfc`, `node`, `bridge`, `orcaslicer`, `tailscale_serve`, `backup`, `go2rtc`,
+`kiosk`.
 Still to come as a further role: Bluetooth.
 
 ## Get the checkout onto the server
@@ -225,7 +226,8 @@ Decision B11: the bridge is built on the server from the checkout the playbook r
 - `/etc/systemd/system/bruno-bridge.service`, enabled and started: `node --enable-source-maps dist/index.js` as
   `bruno`, on `127.0.0.1:8787` only. It restarts after any exit (2 s, growing to 60 s, never giving up). Limits
   and hardening: `MemoryMax=512M`, `NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths` for the data
-  folder only, `PrivateTmp`, `PrivateDevices`, `ProtectHome`, no capabilities, a system call filter
+  folder and the slicing work folder (`slicer_work_dir`, role `orcaslicer`; with `-`, so the bridge starts without
+  it) only, `PrivateTmp`, `PrivateDevices`, `ProtectHome`, no capabilities, a system call filter
   (`systemd-analyze security bruno-bridge`: 1.4, "OK"). `MemoryDenyWriteExecute` is off: V8 needs it off.
 - Logs: JSON lines on stdout into the journal (`journalctl -u bruno-bridge`), size limit from `base`.
 
@@ -239,6 +241,70 @@ the bridge refuses to start on a database from a newer version: then restore the
 
 To undo: `systemctl disable --now bruno-bridge`, remove the unit, `/opt/bruno-bridge`, `/etc/bruno-bridge`, the
 two accounts, and `/var/lib/bruno-bridge` only if the data may go; `apt remove` the build packages if wanted.
+
+### orcaslicer
+
+Slicing on the server (AP-60): OrcaSlicer's command line in a sandbox, started by the bridge one job at a time. The
+interface with the bridge (paths, `job.json`, exit codes) is in `docs/ARCHITECTURE.md`, "Slicing on the server".
+
+- Packages, without recommendations: the libraries OrcaSlicer links against and the AppImage does not bring (GTK 3,
+  WebKitGTK 4.1, GStreamer, libsoup 3, libsecret, EGL/GL, Wayland, X11; found with `ldd` in spike D), `xvfb`,
+  `xauth` and Mesa's software OpenGL for the pictures in the 3MF, `python3`, `git`, `polkitd`. About 565 MB on the
+  first install.
+- Group `bruno-slicer` (system) and account `orca` (system, no login, home `/nonexistent`) in it; the bridge's
+  account `bruno` joins the group (the running bridge sees it after its next restart).
+- `/opt/orcaslicer/<version>/squashfs-root`: OrcaSlicer `orcaslicer_version` (2.5.4, as on the owner's desktop),
+  the AppImage downloaded from the GitHub release, checked against `orcaslicer_sha256`, unpacked with its own
+  `--appimage-extract` (no FUSE) in a staging folder, moved into place, made root's and readable for all (the
+  AppImage's top folder is 0700), and marked with `.install-complete`; a version that has the mark is not fetched
+  again. 642 MB. `resources/profiles/BBL/machine_full/Bambu Lab P2S.json` with the model id `N7`
+  (`orcaslicer_machine_full`), which the command line misses since 2.5. `/opt/orcaslicer/current` links the version.
+- `/var/lib/bruno-slicer` (root:`bruno-slicer`, 0755) with `base/{machine,process,filament}` (root:`bruno-slicer`,
+  0750; the presets of `files/presets/`, 0640, and any other file there removed), `work` (`bruno`:`bruno-slicer`,
+  2750), `profiles/{machine,process,filament}` (the admin's, group `bruno-slicer`, 2750) and `profiles.git` (the
+  admin's, 0700): a bare repository with the branch `main`, whose `pre-receive` and `post-receive` hooks (root's,
+  copies of `files/profiles-hook`) check a push and export it into `profiles/`. The admin is
+  `orcaslicer_profiles_user`, by default the login that runs the playbook (`SUDO_USER` or `USER`); never root.
+- `/usr/local/lib/bruno-slicer/slice` (the wrapper) and `profiles-hook`, root's, 0755.
+- `/etc/systemd/system/bruno-slicer@.service`: a oneshot unit per slicing, `slice %i` as root, the limits of one
+  slicing as its environment (`orcaslicer_memory_max` 3G, `orcaslicer_runtime_max_sec` 900, `orcaslicer_cpu_weight`
+  20, `orcaslicer_nice` 10), unloaded when it ends, also after a failure.
+- `/etc/polkit-1/rules.d/49-bruno-slicer.rules`: `bruno` may start and stop `bruno-slicer@<id>.service` for an id
+  of `^[a-z0-9-]{8,64}$`, nothing else (polkit reloads its rules by itself).
+
+No sudoers entry: the bridge's unit cannot use sudo and does not need to. The spike's OrcaSlicer in
+`/opt/orca-spike` and `/var/lib/orca-spike` is not touched; remove it by hand when it is not needed any more
+(`sudo rm -r /opt/orca-spike /var/lib/orca-spike`).
+
+**A new OrcaSlicer version**, always together with the desktop: change `orcaslicer_version` and `orcaslicer_sha256`
+in `roles/orcaslicer/defaults/main.yml`, check that the system presets the base presets inherit still exist under
+the same names (`resources/profiles/BBL/process/` of OrcaSlicer's repository at the release tag) and whether
+`machine_full` is still missing, run `--tags orcaslicer`, slice with each base preset (below), then remove the old
+`/opt/orcaslicer/<version>` by hand. The base presets' `version` field (`2.5.4.0`) only has to be present.
+
+**The profile repository** for the desktop (to-do `slicer-profiles-sync`): push the OrcaSlicer user folder
+`user/default/{machine,process,filament}` (no `.info` files) to `<admin>@<server>:/var/lib/bruno-slicer/profiles.git`,
+branch `main`. A push with anything else is refused with the paths named.
+
+**Try a slicing** on the server, as the bridge does it (no print starts; the folder is deleted at the end):
+
+```sh
+W=/var/lib/bruno-slicer/work/manual-test-1
+sudo -u bruno mkdir -p $W/in
+sudo -u bruno cp model.stl $W/in/model.stl        # any small STL readable by bruno
+echo '{"model":"model.stl","machine":"P2S 0.4 nozzle (server).json","process":"0.20mm Standard - Standard speed.json","filament":"filament.json"}' | sudo -u bruno tee $W/in/job.json
+echo '{"type":"filament","from":"User","name":"PCTG test","inherits":"Generic PCTG @BBL P2S","version":"2.5.4.0","filament_id":"GFG97"}' | sudo -u bruno tee $W/in/filament.json
+sudo -u bruno systemctl start --wait bruno-slicer@manual-test-1.service
+sudo cat $W/out/exit_code $W/out/run.log          # 0, and the time and memory peak
+sudo -u bruno rm -r $W
+```
+
+`journalctl -u 'bruno-slicer@*'` shows the wrapper's lines. The tests of the wrapper and the hook:
+`python3 -I -B -m unittest discover -s deploy/ansible/roles/orcaslicer/tests` (the file handling and the hook's git
+round trip only on Linux).
+
+To undo: remove the unit, the polkit rule, `/usr/local/lib/bruno-slicer`, `/opt/orcaslicer`, `/var/lib/bruno-slicer`
+(the profile repository with it), the account `orca` and the group; `apt remove` the packages if wanted.
 
 ### tailscale_serve
 
