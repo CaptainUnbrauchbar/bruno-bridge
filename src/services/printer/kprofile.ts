@@ -282,7 +282,7 @@ export const kProfileWarning = (address: SlotAddress): StartWarning => ({
 });
 
 /** A slot as the panel names it: `A1`–`D4` for an AMS, `HT1` for an AMS HT. */
-function slotLabel(unit: number, slot: number): string {
+export function slotLabel(unit: number, slot: number): string {
   if (unit >= 128) return `HT${unit - 127}`;
   const letter = unit < 26 ? String.fromCharCode(65 + unit) : `${unit + 1}-`;
   return `${letter}${slot + 1}`;

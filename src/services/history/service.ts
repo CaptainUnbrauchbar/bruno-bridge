@@ -202,12 +202,20 @@ export function createPrintHistory({
   /** How far the print of a record got, for a segment's boundary: nothing before the printer showed it. */
   const percentOf = (record: RecordRow): number =>
     record.started_at === null ? 0 : (record.progress_percent ?? 0);
+  /** The layer the print of a record reached, for the same boundary (the bookings split by it); `null`: none reported. */
+  const layerOf = (record: RecordRow): number | null =>
+    record.started_at === null ? 0 : record.layer_current;
 
   /**
    * The segments of an open record follow the slots' assignment as it is now (./segments.ts); `percent`: the
    * progress a change is put at.
    */
-  function followSlots(record: RecordRow, at: string, percent = percentOf(record)): void {
+  function followSlots(
+    record: RecordRow,
+    at: string,
+    percent = percentOf(record),
+    layer: number | null = layerOf(record),
+  ): void {
     const segments = segmentsOf(record.segments_json);
     if (segments.length === 0) return;
     const next = followAssignment(
@@ -216,6 +224,7 @@ export function createPrintHistory({
       percent,
       at,
       assignedNow,
+      layer,
     );
     if (!next) return;
     store.setSegments(record.id, next, at);
@@ -223,6 +232,7 @@ export function createPrintHistory({
       record: record.id,
       job: record.job_id,
       percent,
+      layer,
       segments: next.length,
     });
   }
@@ -233,7 +243,14 @@ export function createPrintHistory({
     if (segments.length === 0) return;
     const slot: SegmentSlot | null = runoutSlot(reading, segmentSlots(segments));
     if (!slot) return;
-    const next = markRunout(segments, slot, percentOf(record), at, spoolAt(slot.ams_id, slot.tray_id));
+    const next = markRunout(
+      segments,
+      slot,
+      percentOf(record),
+      at,
+      spoolAt(slot.ams_id, slot.tray_id),
+      layerOf(record),
+    );
     if (!next) return;
     store.setSegments(record.id, next, at);
     log.info('The filament of a slot ran out during the print: its segment is closed', {
@@ -414,7 +431,7 @@ export function createPrintHistory({
     };
     store.update(record.id, change, at);
     // What happened to the slots since the queue gave up was not followed: the spools in them now count from 0 %.
-    followSlots(record, at, 0);
+    followSlots(record, at, 0, 0);
     progress({ ...record, ...change }, reading.job, at);
     onRecordBegun?.(record.id, at);
     log.info('Print record goes on: the printer shows the print whose start timed out', {

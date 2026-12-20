@@ -505,6 +505,8 @@ describe('the segments of a print (to-do print-multi-spool-runout)', () => {
         spool_name: 'PLA Basic White',
         from_percent: 0,
         to_percent: null,
+        from_layer: 0,
+        to_layer: null,
         opened_at: begun?.sent_at,
         closed_at: null,
         ended_by: null,
@@ -554,6 +556,22 @@ describe('the segments of a print (to-do print-multi-spool-runout)', () => {
     // Told again without a change: nothing new.
     history.slotsChanged();
     expect(segments(id)).toHaveLength(3);
+  });
+
+  it('keeps the layer the print reached at each boundary, for a split by layers', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 46, layer_current: 19, layer_total: 38 });
+    swap(0, 2, 9, 'PLA Matte Grey');
+
+    expect(
+      history.byJob(id)?.segments.map((s) => [s.slot.tray_id, s.spool_id, s.from_layer, s.to_layer]),
+    ).toEqual([
+      [2, 7, 0, 19],
+      [0, null, 0, null],
+      [2, 9, 19, null],
+    ]);
   });
 
   it('a change before the printer shows the print counts from 0 %, whatever the last print left at 100 %', () => {

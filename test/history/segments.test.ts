@@ -7,6 +7,7 @@ import {
   followAssignment,
   markRunout,
   runoutSlot,
+  layersUsable,
   segmentsAtStart,
   slotOfRunoutHms,
   usageSpans,
@@ -62,6 +63,8 @@ describe('the segments a record begins with', () => {
         spool_name: 'Spool 7',
         from_percent: 0,
         to_percent: null,
+        from_layer: 0,
+        to_layer: null,
         opened_at: T0,
         closed_at: null,
         ended_by: null,
@@ -72,6 +75,8 @@ describe('the segments a record begins with', () => {
         spool_name: null,
         from_percent: 0,
         to_percent: null,
+        from_layer: 0,
+        to_layer: null,
         opened_at: T0,
         closed_at: null,
         ended_by: null,
@@ -107,6 +112,8 @@ describe('a change of the assignment', () => {
         spool_name: 'Spool 9',
         from_percent: 62,
         to_percent: null,
+        from_layer: null,
+        to_layer: null,
         opened_at: T1,
         closed_at: null,
         ended_by: null,
@@ -135,7 +142,15 @@ describe('a change of the assignment', () => {
       [9, 100, null, null],
     ]);
     expect(usageSpans(next, A1, 100)).toEqual([
-      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 100, runout: false },
+      {
+        spool_id: 7,
+        spool_name: 'Spool 7',
+        from_percent: 0,
+        to_percent: 100,
+        from_layer: null,
+        to_layer: null,
+        runout: false,
+      },
     ]);
   });
 
@@ -154,7 +169,15 @@ describe('a change of the assignment', () => {
     // the tube, often to its end. A release by hand proves no swap either.
     expect(followAssignment(start(), a1Holds(null), 97, T1)).toBeNull();
     expect(usageSpans(start(), A1, 100)).toEqual([
-      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 100, runout: false },
+      {
+        spool_id: 7,
+        spool_name: 'Spool 7',
+        from_percent: 0,
+        to_percent: 100,
+        from_layer: null,
+        to_layer: null,
+        runout: false,
+      },
     ]);
   });
 
@@ -289,7 +312,15 @@ describe('a run-out', () => {
       [7, 62, null, null],
     ]);
     expect(usageSpans(again, A1, 100)).toEqual([
-      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 100, runout: false },
+      {
+        spool_id: 7,
+        spool_name: 'Spool 7',
+        from_percent: 0,
+        to_percent: 100,
+        from_layer: null,
+        to_layer: null,
+        runout: false,
+      },
     ]);
   });
 
@@ -312,12 +343,48 @@ describe('a run-out', () => {
     expect(markRunout(marked, A1, 0, T2, spool(7))).toBeNull();
   });
 
-  it('marks nothing in a slot that held no spool, or that the print does not feed from', () => {
-    expect(markRunout(start(null), A1, 40, T1, null)).toBeNull();
+  it('marks nothing in a slot the print does not feed from, nor in a segment without a spool or a span', () => {
     expect(markRunout(start(), A2, 40, T1, spool(7))).toBeNull();
-    // After a run-out nothing was assigned: a second pause there is no run-out of a spool the bridge knows.
+    expect(markRunout(start(null), A1, 0, T1, null)).toBeNull();
+  });
+
+  it('ends a segment without a spool: a spool assigned afterwards takes only the span since the run-out', () => {
+    // No spool assigned at the start (an untracked spool feeds the slot); it runs out at 40 %.
+    const ran = markRunout(start(null), A1, 40, T1, null) ?? [];
+    expect(rows(ran)).toEqual([
+      [null, 0, 40, 'runout'],
+      [null, 40, null, null],
+    ]);
+    expect(markRunout(ran, A1, 40, T2, null)).toBeNull();
+    // Spool 9 is pushed in and scanned during the pause: it counts from the run-out, not from the start.
+    const scanned = followAssignment(ran, a1Holds(spool(9)), 40, T2) ?? [];
+    expect(rows(scanned)).toEqual([
+      [null, 0, 40, 'runout'],
+      [9, 40, null, null],
+    ]);
+    // Scanned only at 70 %: it was in the slot since the run-out, and takes that span whole.
+    expect(rows(followAssignment(ran, a1Holds(spool(9)), 70, T2) ?? [])).toEqual([
+      [null, 0, 40, 'runout'],
+      [9, 40, null, null],
+    ]);
+  });
+
+  it('after a run-out with nothing assigned, the untracked spool pushed in runs out too: both spans without a spool', () => {
     const unknown = markRunout(start(), A1, 40, T1, null) ?? [];
-    expect(markRunout(unknown, A1, 55, T2, null)).toBeNull();
+    const again = markRunout(unknown, A1, 55, T2, null) ?? [];
+    expect(rows(again)).toEqual([
+      [7, 0, 40, 'runout'],
+      [null, 40, 55, 'runout'],
+      [null, 55, null, null],
+    ]);
+    const scanned = followAssignment(again, a1Holds(spool(9)), 55, T2) ?? [];
+    expect(
+      usageSpans(scanned, A1, 100).map((s) => [s.spool_id, s.from_percent, s.to_percent, s.runout]),
+    ).toEqual([
+      [7, 0, 40, true],
+      [null, 40, 55, true],
+      [9, 55, 100, false],
+    ]);
   });
 });
 
@@ -377,7 +444,15 @@ describe('the slot of a run-out', () => {
 describe('the spans of a slot for the bookings', () => {
   it('one span for a print without a change, cut at how far it got', () => {
     expect(usageSpans(start(), A1, 100)).toEqual([
-      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 100, runout: false },
+      {
+        spool_id: 7,
+        spool_name: 'Spool 7',
+        from_percent: 0,
+        to_percent: 100,
+        from_layer: null,
+        to_layer: null,
+        runout: false,
+      },
     ]);
     expect(usageSpans(start(), A1, 40)[0]).toMatchObject({ from_percent: 0, to_percent: 40 });
   });
@@ -392,8 +467,24 @@ describe('the spans of a slot for the bookings', () => {
     const marked = markRunout(start(), A1, 62, T1, spool(7)) ?? [];
     const swapped = followAssignment(marked, a1Holds(spool(9)), 62, T2) ?? [];
     expect(usageSpans(swapped, A1, 100)).toEqual([
-      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 62, runout: true },
-      { spool_id: 9, spool_name: 'Spool 9', from_percent: 62, to_percent: 100, runout: false },
+      {
+        spool_id: 7,
+        spool_name: 'Spool 7',
+        from_percent: 0,
+        to_percent: 62,
+        from_layer: null,
+        to_layer: null,
+        runout: true,
+      },
+      {
+        spool_id: 9,
+        spool_name: 'Spool 9',
+        from_percent: 62,
+        to_percent: 100,
+        from_layer: null,
+        to_layer: null,
+        runout: false,
+      },
     ]);
   });
 
@@ -402,8 +493,94 @@ describe('the spans of a slot for the bookings', () => {
     // The record keeps the highest progress, so the end cannot be below 62 – and if it ever were, the first spool
     // gets what there is.
     expect(usageSpans(swapped, A1, 50)).toEqual([
-      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 50, runout: false },
+      {
+        spool_id: 7,
+        spool_name: 'Spool 7',
+        from_percent: 0,
+        to_percent: 50,
+        from_layer: null,
+        to_layer: null,
+        runout: false,
+      },
     ]);
+  });
+
+  it('by layers when every boundary kept its layer: the spans in layers, the progress beside them', () => {
+    // Changed at layer 19 of 38 while the progress said 46 %; then a run-out at layer 30 (61 %), the same spool again.
+    const swapped = followAssignment(start(), a1Holds(spool(9)), 46, T1, undefined, 19) ?? [];
+    expect(swapped.map((s) => [s.from_layer, s.to_layer])).toEqual([
+      [0, 19],
+      [19, null],
+    ]);
+    const ran = markRunout(swapped, A1, 61, T2, spool(9), 30) ?? [];
+    expect(layersUsable(ran, A1, 38, 38)).toBe(true);
+    expect(usageSpans(ran, A1, 100, 38, 38)).toEqual([
+      {
+        spool_id: 7,
+        spool_name: 'Spool 7',
+        from_percent: 0,
+        to_percent: 46,
+        from_layer: 0,
+        to_layer: 19,
+        runout: false,
+      },
+      {
+        spool_id: 9,
+        spool_name: 'Spool 9',
+        from_percent: 46,
+        to_percent: 100,
+        from_layer: 19,
+        to_layer: 38,
+        runout: false,
+      },
+    ]);
+    // A cancelled print, cut at the layer it reached.
+    expect(usageSpans(ran, A1, 50, 10, 38)).toEqual([
+      {
+        spool_id: 7,
+        spool_name: 'Spool 7',
+        from_percent: 0,
+        to_percent: 46,
+        from_layer: 0,
+        to_layer: 10,
+        runout: false,
+      },
+    ]);
+    // A change within one percent but across a layer still has a span: the open segment is not changed in place.
+    const sameStep = followAssignment(swapped, a1Holds(spool(11)), 46, T2, undefined, 20) ?? [];
+    expect(rows(sameStep)).toEqual([
+      [7, 0, 46, 'spool_change'],
+      [9, 46, 46, 'spool_change'],
+      [11, 46, null, null],
+    ]);
+    expect(usageSpans(sameStep, A1, 100, 38, 38).map((s) => [s.spool_id, s.from_layer, s.to_layer])).toEqual([
+      [7, 0, 19],
+      [9, 19, 20],
+      [11, 20, 38],
+    ]);
+  });
+
+  it('by the progress without a usable layer count', () => {
+    const swapped = followAssignment(start(), a1Holds(spool(9)), 46, T1, undefined, 19) ?? [];
+    expect(layersUsable(swapped, A1, null, 38)).toBe(false);
+    expect(layersUsable(swapped, A1, 38, null)).toBe(false);
+    expect(layersUsable(swapped, A1, 38, 0)).toBe(false);
+    expect(layersUsable(swapped, A1, 0, 38)).toBe(false);
+    expect(layersUsable(swapped, A1, 39, 38)).toBe(false);
+    // A boundary without a layer, or one above the count.
+    expect(layersUsable(followAssignment(start(), a1Holds(spool(9)), 46, T1) ?? [], A1, 38, 38)).toBe(false);
+    expect(
+      layersUsable(followAssignment(start(), a1Holds(spool(9)), 46, T1, undefined, 40) ?? [], A1, 38, 38),
+    ).toBe(false);
+    // Segments from before the layers were kept.
+    const old = swapped.map(({ from_layer: _from, to_layer: _to, ...rest }) => rest);
+    expect(layersUsable(old, A1, 38, 38)).toBe(false);
+    expect(usageSpans(old, A1, 100, 38, 38).map((s) => [s.from_percent, s.to_percent, s.from_layer])).toEqual(
+      [
+        [0, 46, null],
+        [46, 100, null],
+      ],
+    );
   });
 
   it('a spool moved away leaves the rest of the print without a spool', () => {

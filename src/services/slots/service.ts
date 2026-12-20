@@ -29,8 +29,12 @@
 //     its assignment (released only by the rules below). A confirmed re-read verifies the slot even if a report of
 //     it was missed (the simulation is polled), and the watcher looks at the latest report once more before the
 //     answer, so that the answer shows the assignment.
-//   - The watcher acts on fresh reports only (`rules.ts`), and keeps in memory which slots the AMS has not read
-//     since they were seen empty (`unverified`).
+//   - The watcher acts on fresh reports only (`rules.ts`), and keeps which slots the AMS has not read since they
+//     were seen empty (`unverified`) – in the database (migration 0021, `slot_unverified`), so that a restart does
+//     not take the stale tag fields of such a slot for a read: that would end an assignment made since without a
+//     write and give the slot back to the spool before by its old spool ID. A slot the AMS read while the bridge was
+//     down stays unverified until a re-read or the next push (nothing is assigned by a tag the bridge did not see
+//     being read).
 //   - Read-only (the replay of a recording): no watcher, and no assignment changes through the API (503).
 //   - Before a print starts, the control service selects the K profiles of the used slots again
 //     (`assignedProfiles`): every slot with a spool the bridge wrote, never one with an original Bambu spool.
@@ -73,7 +77,7 @@ import type { SpoolService } from '../spools/service.ts';
 import { bambuSpoolIdOf, releaseReason, verificationOf } from './rules.ts';
 import { slotSettingOfSpool } from './setting.ts';
 import type { SlotObservation, SlotSource } from './source.ts';
-import { createSlotAssignmentStore, type AssignmentRow } from './store.ts';
+import { createSlotAssignmentStore, createSlotUnverifiedStore, type AssignmentRow } from './store.ts';
 
 /** `event` is `null` when only the spools of the copy changed, not an assignment. */
 export type SlotListener = (event: SlotEvent | null, list: SlotList) => void;
@@ -203,8 +207,40 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   let unsubscribeSpools: (() => void) | null = null;
   /** The last watcher run failed: the next failure is not logged again. */
   let failing = false;
-  /** Slots seen empty that have not shown a read state since: their values may be the spool's before. */
-  const unverified = new Set<string>();
+  /**
+   * Slots seen empty that have not shown a read state since: their values may be the spool's before. Held in
+   * memory and kept in the database (migration 0021), read back at the start; none in the replay, whose slots are no
+   * printer's now. A mark the database cannot take stays in memory (logged once).
+   */
+  const unverified = (() => {
+    const marks = createSlotUnverifiedStore(db);
+    const held = new Set<string>(
+      options.readOnly ? [] : marks.all().map((row) => key(row.ams_id, row.tray_id)),
+    );
+    let keepFailing = false;
+    const keep = (write: () => void) => {
+      if (options.readOnly) return;
+      try {
+        write();
+        keepFailing = false;
+      } catch (err) {
+        if (!keepFailing) log.error('The unverified mark of a slot could not be kept', { err });
+        keepFailing = true;
+      }
+    };
+    return {
+      has: (slotKey: string) => held.has(slotKey),
+      add(amsId: number, trayId: number): void {
+        if (held.has(key(amsId, trayId))) return;
+        held.add(key(amsId, trayId));
+        keep(() => marks.add(amsId, trayId, isoNow(now())));
+      },
+      delete(amsId: number, trayId: number): void {
+        if (!held.delete(key(amsId, trayId))) return;
+        keep(() => marks.remove(amsId, trayId));
+      },
+    };
+  })();
 
   function requireWritable(): void {
     if (options.readOnly) throw unavailable((m) => m.slots.readOnly);
@@ -474,8 +510,8 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     try {
       for (const slot of observation.slots) {
         const verification = verificationOf(slot);
-        if (verification === 'emptied') unverified.add(key(slot.ams_id, slot.tray_id));
-        if (verification === 'read') unverified.delete(key(slot.ams_id, slot.tray_id));
+        if (verification === 'emptied') unverified.add(slot.ams_id, slot.tray_id);
+        if (verification === 'read') unverified.delete(slot.ams_id, slot.tray_id);
       }
       for (const row of store.all()) {
         const reason = releaseReason(
@@ -610,7 +646,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       validateAmsSlotAddress({ amsId, trayId });
       const read = await control.rereadSlot({ amsId, trayId });
       if (!options.readOnly) {
-        unverified.delete(key(amsId, trayId));
+        unverified.delete(amsId, trayId);
         const latest = source.current();
         if (latest) observe(latest);
       }
@@ -659,6 +695,8 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
             ? ({ kind: 'external' } as const)
             : ({ kind: 'ams', unit: row.ams_id, slot: row.tray_id } as const),
           remaining_grams: spool.quantity_g,
+          // The pre-flight warns when the slot reports another colour (a spool assigned without a write).
+          color_hex: spool.color_hex,
         }));
     },
 

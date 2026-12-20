@@ -77,7 +77,7 @@ export const RecordSegmentSchema = z
       .meta({
         description:
           'The spool of the app in the slot over this span; `null`: not known – none was assigned at the start, or ' +
-          'after a run-out (a spool assigned later takes such a segment whole)',
+          'after a run-out (a spool assigned later takes the open one of them whole)',
       }),
     spool_name: z.string().nullable().meta({ description: 'Its name in the copy when the segment began' }),
     from_percent: percent().meta({
@@ -86,6 +86,21 @@ export const RecordSegmentSchema = z
     }),
     to_percent: percent().nullable().meta({
       description: "The print's progress when it closed; `null`: open – it lasts until the print ends",
+    }),
+    from_layer: z
+      .number()
+      .int()
+      .min(0)
+      .nullable()
+      .optional()
+      .meta({
+        description:
+          'The layer the print had reached (the highest reported) when the segment began; 0 for the first of a slot. ' +
+          '`null` when the printer reported none; left out on a segment from before the layers were kept',
+      }),
+    to_layer: z.number().int().min(0).nullable().optional().meta({
+      description:
+        'The layer the print had reached when the segment closed; `null` while it is open or when unknown',
     }),
     opened_at: timestamp(),
     closed_at: timestamp().nullable(),
@@ -133,6 +148,17 @@ export const RecordBookingSchema = z
       .object({
         from_percent: percent(),
         to_percent: percent(),
+        from_layer: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .meta({
+            description:
+              'The span in layers, when the grams were split by layers (the printer reported a layer count, and ' +
+              'every boundary kept its layer); left out when they were split by the progress',
+          }),
+        to_layer: z.number().int().min(0).optional(),
         runout: z.boolean().meta({
           description:
             'The span ended because the filament of the slot ran out (`ended_by` `runout` of its last segment), ' +

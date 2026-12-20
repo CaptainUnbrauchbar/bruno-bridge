@@ -716,11 +716,13 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
 
     // Short of the print itself: as ever, and never marked tight.
     expect(lowWith(170)).toEqual([{ ...warning, remaining_grams: 170 }]);
-    // Enough by the numbers, less than 20 g to spare: tight.
+    // Enough by the numbers, 20 g or less to spare: tight – exactly the reserve too (the owner's example: 200 g left
+    // in the inventory, a print of 180 g).
     expect(lowWith(180)).toEqual([{ ...warning, remaining_grams: 180, tight: true }]);
     expect(lowWith(199.5)).toEqual([{ ...warning, remaining_grams: 199.5, tight: true }]);
-    // The reserve on top: nothing.
-    expect(lowWith(200)).toEqual([]);
+    expect(lowWith(200)).toEqual([{ ...warning, remaining_grams: 200, tight: true }]);
+    // More than the reserve on top: nothing.
+    expect(lowWith(200.01)).toEqual([]);
 
     const [short] = lowWith(170);
     const [tight] = lowWith(190);
@@ -728,13 +730,80 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
       'This print needs about 180 g, but only 170 g remain on the spool.',
     );
     expect(formatPreflightWarning(tight!, API_MESSAGES.en)).toBe(
-      'This print needs about 180 g and 190 g remain on the spool: that will be tight (less than 20 g to spare).',
+      'This print needs about 180 g and 190 g remain on the spool: that will be tight (20 g or less to spare).',
     );
     expect(formatPreflightWarning(tight!, API_MESSAGES.de)).toBe(
-      'Dieser Druck braucht etwa 180 g, auf der Spule sind noch 190 g: Das wird knapp (weniger als 20 g Reserve).',
+      'Dieser Druck braucht etwa 180 g, auf der Spule sind noch 190 g: Das wird knapp (höchstens 20 g Reserve).',
     );
     // Tight or short, it is the same warning for a release: its key names no grams.
     expect(warningKey(tight!)).toBe(warningKey(short!));
+  });
+
+  it('warns when the spool assigned to a mapped slot has a clearly different colour than the slot reports', () => {
+    // A black spool swapped into a white slot during a print, assigned without a write: the slot still says white.
+    const ams = [amsUnit(0, [tray(0, { color_hex: '#FFFFFFFF', bambu_spool: false })])];
+    const A1 = { kind: 'ams', unit: 0, slot: 0 } as const;
+    const run = (spoolColor: string | null | undefined, slotColor = '#FFFFFFFF') =>
+      mapFilaments({
+        filaments: [filament(1, { color_hex: '#FFFFFF', used_grams: 10 })],
+        ams: [amsUnit(0, [tray(0, { color_hex: slotColor, bambu_spool: false })])],
+        external_spool: null,
+        spools: [{ target: A1, remaining_grams: 800, color_hex: spoolColor }],
+      }).warnings.filter((w) => w.code === 'spool_color_mismatch');
+
+    const [warning] = run('#1a1a1a');
+    expect(warning).toEqual({
+      code: 'spool_color_mismatch',
+      scope: 'job',
+      target: A1,
+      expected: '#1A1A1A',
+      actual: '#FFFFFF',
+    });
+    expect(formatPreflightWarning(warning!, API_MESSAGES.en)).toBe(
+      'The spool assigned to slot A1 is #1A1A1A, but the slot reports #FFFFFF, and the printer goes by the slot. It ' +
+        'was likely put in during a print, which does not set the slot: check the spool, and assign it again while ' +
+        'no print runs.',
+    );
+    expect(formatPreflightWarning(warning!, API_MESSAGES.de)).toBe(
+      'Die zugewiesene Spule (Slot A1) ist #1A1A1A, das Fach meldet aber #FFFFFF, und der Drucker richtet sich ' +
+        'nach dem Fach. Wahrscheinlich kam sie während eines Drucks hinein, und das stellt das Fach nicht ein: ' +
+        'Prüf die Spule und weise sie erneut zu, wenn kein Druck läuft.',
+    );
+    // The same colour, or a similar one (as a colour mismatch is judged), or either unknown: nothing.
+    expect(run('#FFFFFF')).toEqual([]);
+    expect(run('#F5F5F0')).toEqual([]);
+    expect(run(null)).toEqual([]);
+    expect(run(undefined)).toEqual([]);
+    // A slot the job does not use: nothing.
+    expect(
+      mapFilaments({
+        filaments: [filament(1, { color_hex: '#FFFFFF' })],
+        ams: [amsUnit(0, [...ams[0]!.trays, tray(1, { color_hex: '#FF0000', bambu_spool: false })])],
+        external_spool: null,
+        spools: [{ target: { kind: 'ams', unit: 0, slot: 1 }, remaining_grams: 800, color_hex: '#00FF00' }],
+      }).warnings.filter((w) => w.code === 'spool_color_mismatch'),
+    ).toEqual([]);
+    // Its key names the two colours only: the same while neither changes, so a release that saw it is not refused
+    // for it again; another spool brings a new one.
+    expect(warningKey(run('#1A1A1A')[0]!)).toBe(warningKey(warning!));
+    expect(warningKey(run('#FF0000')[0]!)).not.toBe(warningKey(warning!));
+  });
+
+  it('warns the same for the external holder', () => {
+    const res = mapFilaments({
+      filaments: [filament(1, { type: 'PETG', color_hex: '#112233' })],
+      ams: [],
+      external_spool: external(),
+      spools: [{ target: { kind: 'external' }, remaining_grams: 800, color_hex: '#FFFF00' }],
+    });
+    const [warning] = res.warnings.filter((w) => w.code === 'spool_color_mismatch');
+    expect(warning).toMatchObject({ target: { kind: 'external' }, expected: '#FFFF00', actual: '#112233' });
+    expect(formatPreflightWarning(warning!, API_MESSAGES.en)).toContain(
+      'The spool assigned to the external holder',
+    );
+    expect(formatPreflightWarning(warning!, API_MESSAGES.de)).toContain(
+      'Die zugewiesene Spule (externer Halter)',
+    );
   });
 
   it('gives no low-filament warning when the weight is unknown (to-do preflight-spool-remaining)', () => {

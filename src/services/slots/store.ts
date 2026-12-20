@@ -96,3 +96,31 @@ export function createSlotAssignmentStore(db: Database) {
     },
   };
 }
+
+/** A slot seen empty that the AMS has not read since (migration 0021). */
+export type UnverifiedRow = { ams_id: number; tray_id: number; since: string };
+
+/** The `unverified` marks of the AMS slots in the database: the SQL for `slot_unverified` (migration 0021). */
+export function createSlotUnverifiedStore(db: Database) {
+  return {
+    all(): UnverifiedRow[] {
+      return db.all<UnverifiedRow>(
+        'SELECT ams_id, tray_id, since FROM slot_unverified ORDER BY ams_id, tray_id',
+      );
+    },
+
+    /** Marks a slot; one marked already keeps the time it was first seen empty. */
+    add(amsId: number, trayId: number, since: string): void {
+      db.run(
+        'INSERT OR IGNORE INTO slot_unverified (ams_id, tray_id, since) VALUES (?, ?, ?)',
+        amsId,
+        trayId,
+        since,
+      );
+    },
+
+    remove(amsId: number, trayId: number): void {
+      db.run('DELETE FROM slot_unverified WHERE ams_id = ? AND tray_id = ?', amsId, trayId);
+    },
+  };
+}

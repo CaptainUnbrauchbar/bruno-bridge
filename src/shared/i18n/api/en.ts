@@ -44,7 +44,7 @@ export const en = {
     runoutUnacknowledged:
       'A spool will probably run out during this job. Confirm the release to start it anyway: the spool can be swapped during the print.',
     runoutTightUnacknowledged:
-      'A spool will probably get tight during this job: it has less than 20 g to spare. Confirm the release to start it anyway: the spool can be swapped during the print.',
+      'A spool will probably get tight during this job: it has 20 g or less to spare. Confirm the release to start it anyway: the spool can be swapped during the print.',
     optionsChanged:
       'The print options of this job were changed since it was shown. Check the job and release it again.',
     editNeedsHold:
@@ -339,13 +339,18 @@ export const en = {
       low_filament: (required: string, remaining: string) =>
         `This print needs about ${required} g, but only ${remaining} g remain on the spool.`,
       low_filament_tight: (required: string, remaining: string) =>
-        `This print needs about ${required} g and ${remaining} g remain on the spool: that will be tight (less than 20 g to spare).`,
+        `This print needs about ${required} g and ${remaining} g remain on the spool: that will be tight (20 g or less to spare).`,
       external_spool_unverified:
         'The external spool holder has no sensor. Make sure the spool is loaded before starting.',
       external_spool_loaded:
         'A spool is loaded from the external holder, but this print uses the AMS. Unload it before starting.',
       override_filament_not_used: (filamentId: string) =>
         `Filament ${filamentId} is not used on this plate. The slot chosen for it is ignored.`,
+      spool_color_mismatch: (slot: string, spoolColor: string, slotColor: string) =>
+        `The spool assigned to ${slot} is ${spoolColor}, but the slot reports ${slotColor}, and the printer goes by the slot. It was likely put in during a print, which does not set the slot: check the spool, and assign it again while no print runs.`,
+      /** The slot in the text above: `slot A2`, or the external holder. */
+      amsSlot: (label: string) => `slot ${label}`,
+      externalHolder: 'the external holder',
     },
     /** Warnings of the start itself, kept on the job beside those of its pre-flight (AP-33 step 3). */
     startWarnings: {

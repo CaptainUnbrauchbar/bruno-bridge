@@ -215,17 +215,18 @@ describe('what a print books', () => {
     const holds = (id: number | null) => () => (id === null ? null : { id, name: `Spool ${id}` });
     /**
      * The segments of the filament's slot after the given changes: `[percent, spool]` – the slot's assignment
-     * becomes that spool, or ends (`null`) –, or `[percent, 'runout']`.
+     * becomes that spool, or ends (`null`) –, or `[percent, 'runout']`; a third value is the layer reached then
+     * (none: the boundary keeps no layer, and the split goes by the progress).
      */
-    function segments(...changes: [number, number | null | 'runout'][]): RecordSegment[] {
+    function segments(...changes: [number, number | null | 'runout', number?][]): RecordSegment[] {
       let list = segmentsAtStart([filament()], T);
       let held: number | null = 12;
-      for (const [percent, change] of changes) {
+      for (const [percent, change, layer = null] of changes) {
         if (change !== 'runout') held = change;
         list =
           (change === 'runout'
-            ? markRunout(list, SLOT, percent, T, holds(held)())
-            : followAssignment(list, holds(change), percent, T)) ?? list;
+            ? markRunout(list, SLOT, percent, T, holds(held)(), layer)
+            : followAssignment(list, holds(change), percent, T, undefined, layer)) ?? list;
       }
       return list;
     }
@@ -245,10 +246,55 @@ describe('what a print books', () => {
       expect(split({ segments: segments() })).toEqual([[12, 23.4, 0, 100, false]]);
       const plain = planUsage(record({}))?.bookings[0];
       const kept = planUsage(record({ segments: segments() }))?.bookings[0];
-      expect(kept).toEqual({ ...plain, segment: { from_percent: 0, to_percent: 100, runout: false } });
+      // The record's 300 layers: split (into one span) by layers.
+      expect(kept).toEqual({
+        ...plain,
+        segment: { from_percent: 0, to_percent: 100, from_layer: 0, to_layer: 300, runout: false },
+      });
       // A cancelled one: the same share, the same grams.
       const cancelled = { result: 'cancelled' as const, progress_percent: 33 };
       expect(split({ ...cancelled, segments: segments() })).toEqual([[12, 7.72, 0, 33, false]]);
+    });
+
+    it('splits by layers when every boundary kept the layer reached: half the layers, half the grams', () => {
+      // Changed at layer 150 of 300, while the progress (which counts the preparation too) said 46 %.
+      const byLayers = segments([46, 15, 150]);
+      expect(split({ segments: byLayers })).toEqual([
+        [12, 11.7, 0, 46, false],
+        [15, 11.7, 46, 100, false],
+      ]);
+      expect(planUsage(record({ segments: byLayers }))?.bookings.map((b) => b.segment)).toEqual([
+        { from_percent: 0, to_percent: 46, from_layer: 0, to_layer: 150, runout: false },
+        { from_percent: 46, to_percent: 100, from_layer: 150, to_layer: 300, runout: false },
+      ]);
+      // A cancelled print: its grams by the share as ever, split at the layer it reached (200).
+      const cancelled = { result: 'cancelled' as const, progress_percent: 70, layer_current: 200 };
+      expect(split({ ...cancelled, segments: segments([40, 15, 100]) })).toEqual([
+        [12, 8.19, 0, 40, false],
+        [15, 8.19, 40, 70, false],
+      ]);
+      // Three spools, the rest of the rounding to the last: they add up.
+      const three = { segments: segments([20, 15, 100], [50, 16, 200]) };
+      expect(split(three)?.map((b) => b[1])).toEqual([7.8, 7.8, 7.8]);
+      expect(total(three)).toBe(23.4);
+    });
+
+    it('falls back to the progress without a usable layer count', () => {
+      const at46 = (values: Partial<PrintRecord>, layer?: number) =>
+        split({ ...values, segments: segments(layer === undefined ? [46, 15] : [46, 15, layer]) })?.map(
+          (b) => b[1],
+        );
+      const byProgress = [10.76, 12.64];
+      // The printer reported no layer count, or no layer at the change.
+      expect(at46({ layer_total: null, layer_current: null }, 150)).toEqual(byProgress);
+      expect(at46({ layer_total: 0, layer_current: 0 }, 0)).toEqual(byProgress);
+      expect(at46({})).toEqual(byProgress);
+      // A layer above the count (a stale reading), or a cancelled print that reached no layer.
+      expect(at46({}, 301)).toEqual(byProgress);
+      expect(at46({ result: 'cancelled', progress_percent: 100, layer_current: 0 }, 0)).toEqual(byProgress);
+      // Segments from before the layers were kept.
+      const old = segments([46, 15]).map(({ from_layer: _from, to_layer: _to, ...rest }) => rest);
+      expect(split({ segments: old })?.map((b) => b[1])).toEqual(byProgress);
     });
 
     it('a change at 62 % of a completed print: 62 % to the first spool, the rest to the second', () => {

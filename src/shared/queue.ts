@@ -293,7 +293,7 @@ export const ReleaseJobRequestSchema = z
 export type ReleaseJobRequest = z.infer<typeof ReleaseJobRequestSchema>;
 
 /**
- * A spool a job is expected to empty, or to leave with less than the reserve of 20 g (`tight`; to-do
+ * A spool a job is expected to empty, or to leave with the reserve of 20 g or less (`tight`; to-do
  * `release-runout-prompt`): what is known to be left on it against the grams the queue takes from its slot up to and
  * with this job. Never a blocker.
  */
@@ -326,7 +326,7 @@ export const RunoutForecastSchema = z
       .meta({
         description:
           'The spool is expected to hold (`needed_grams` + `ahead_grams` is not above `remaining_grams`), but ' +
-          'with less than the reserve of 20 g to spare: tight, not short. Left out when it is expected to run out',
+          'with the reserve of 20 g or less to spare: tight, not short. Left out when it is expected to run out',
       }),
   })
   .meta({ id: 'RunoutForecast' });

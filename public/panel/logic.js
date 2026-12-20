@@ -199,8 +199,8 @@ export const TEXTS = {
         : `${slot} · ${material}: about ${left} left, the job needs about ${needed}`,
     runoutTightLine: (slot, material, left, needed, queue) =>
       queue
-        ? `${slot} · ${material}: about ${left} left, the queue needs about ${needed} – tight, under 20 g to spare`
-        : `${slot} · ${material}: about ${left} left, the job needs about ${needed} – tight, under 20 g to spare`,
+        ? `${slot} · ${material}: about ${left} left, the queue needs about ${needed} – tight, 20 g or less to spare`
+        : `${slot} · ${material}: about ${left} left, the job needs about ${needed} – tight, 20 g or less to spare`,
     runoutEstimated: 'AMS estimate',
     runoutConfirm: { release: 'Release anyway', start: 'Start anyway' },
     jobBusy: {
@@ -691,8 +691,8 @@ export const TEXTS = {
         : `${slot} · ${material}: noch etwa ${left}, der Auftrag braucht etwa ${needed}`,
     runoutTightLine: (slot, material, left, needed, queue) =>
       queue
-        ? `${slot} · ${material}: noch etwa ${left}, die Warteschlange braucht etwa ${needed} – knapp, unter 20 g Reserve`
-        : `${slot} · ${material}: noch etwa ${left}, der Auftrag braucht etwa ${needed} – knapp, unter 20 g Reserve`,
+        ? `${slot} · ${material}: noch etwa ${left}, die Warteschlange braucht etwa ${needed} – knapp, höchstens 20 g Reserve`
+        : `${slot} · ${material}: noch etwa ${left}, der Auftrag braucht etwa ${needed} – knapp, höchstens 20 g Reserve`,
     runoutEstimated: 'Schätzung des AMS',
     runoutConfirm: { release: 'Trotzdem freigeben', start: 'Trotzdem starten' },
     jobBusy: {
@@ -1595,7 +1595,7 @@ export function runoutRefusal(error) {
 
 /**
  * The title of the run-out prompt: that a spool will likely run out – or, when every spool named is only tight
- * (`tight`: enough by the numbers, less than the reserve of 20 g to spare), that one will likely get tight.
+ * (`tight`: enough by the numbers, the reserve of 20 g or less to spare), that one will likely get tight.
  */
 export function runoutTitle(runout, t) {
   const entries = (Array.isArray(runout) ? runout : []).filter(isRunoutForecast);

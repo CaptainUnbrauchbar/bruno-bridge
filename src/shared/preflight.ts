@@ -198,6 +198,7 @@ export const PREFLIGHT_WARNING_CODES = [
   'external_spool_unverified',
   'external_spool_loaded',
   'override_filament_not_used',
+  'spool_color_mismatch',
 ] as const;
 export type PreflightWarningCode = (typeof PREFLIGHT_WARNING_CODES)[number];
 
@@ -209,6 +210,7 @@ export const PREFLIGHT_WARNING_SCOPES = {
   external_spool_unverified: 'moment',
   external_spool_loaded: 'moment',
   override_filament_not_used: 'job',
+  spool_color_mismatch: 'job',
 } as const satisfies Record<PreflightWarningCode, PreflightScope>;
 
 export const PreflightWarningSchema = z
@@ -228,7 +230,7 @@ export const PreflightWarningSchema = z
       .meta({
         description:
           'With `low_filament`: the spool has enough for the job by the numbers (`remaining_grams` is not below ' +
-          '`required_grams`), but less than the reserve of 20 g beyond it – tight, not short. Left out when the ' +
+          '`required_grams`), but no more than the reserve of 20 g beyond it – tight, not short. Left out when the ' +
           'spool is short of the job itself',
       }),
   })

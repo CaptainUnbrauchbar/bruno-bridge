@@ -2448,7 +2448,7 @@ describe('the run-out prompt (to-do release-runout-prompt)', () => {
     ]);
   });
 
-  it('says tight, not short, for a spool that holds with less than the reserve of 20 g (owner, 2026-12-19)', () => {
+  it('says tight, not short, for a spool that holds with the reserve of 20 g or less (owner, 2026-12-19)', () => {
     const tight = {
       target: A1,
       remaining_grams: 190,
@@ -2458,17 +2458,17 @@ describe('the run-out prompt (to-do release-runout-prompt)', () => {
       tight: true,
     };
     expect(runoutLines([tight], job, TEXTS.de, 'de')).toEqual([
-      'A1 · PLA Matte: noch etwa 190 g, der Auftrag braucht etwa 180 g – knapp, unter 20 g Reserve',
+      'A1 · PLA Matte: noch etwa 190 g, der Auftrag braucht etwa 180 g – knapp, höchstens 20 g Reserve',
     ]);
     expect(runoutLines([tight], job, TEXTS.en, 'en')).toEqual([
-      'A1 · PLA Matte: about 190 g left, the job needs about 180 g – tight, under 20 g to spare',
+      'A1 · PLA Matte: about 190 g left, the job needs about 180 g – tight, 20 g or less to spare',
     ]);
     const queued = { ...tight, needed_grams: 100, ahead_grams: 80, estimated: true };
     expect(runoutLines([queued], job, TEXTS.de, 'de')).toEqual([
-      'A1 · PLA Matte: noch etwa 190 g, die Warteschlange braucht etwa 180 g – knapp, unter 20 g Reserve (Schätzung des AMS)',
+      'A1 · PLA Matte: noch etwa 190 g, die Warteschlange braucht etwa 180 g – knapp, höchstens 20 g Reserve (Schätzung des AMS)',
     ]);
     expect(runoutLines([queued], job, TEXTS.en, 'en')).toEqual([
-      'A1 · PLA Matte: about 190 g left, the queue needs about 180 g – tight, under 20 g to spare (AMS estimate)',
+      'A1 · PLA Matte: about 190 g left, the queue needs about 180 g – tight, 20 g or less to spare (AMS estimate)',
     ]);
     // The title follows: tight only when every spool named is.
     expect(runoutTitle([tight], TEXTS.en)).toBe('A spool will likely get tight');

@@ -163,8 +163,8 @@ describe('the run-out prompt of a release', () => {
   });
 
   it('does not count a job on hold ahead of it, only a released one', async () => {
-    // Each alone fits with the reserve (15 g + 20 g of 35 g); two of them do not.
-    left = inA1(35);
+    // Each alone fits with more than the reserve (15 g + 20 g of 36 g); two of them do not.
+    left = inA1(36);
     const first = await slicerUpload();
     const second = await slicerUpload();
     // The first waits on hold: it is not confirmed to take filament before the second.
@@ -181,7 +181,7 @@ describe('the run-out prompt of a release', () => {
   });
 
   it('releases as before for a client before the prompt, and logs the forecast', async () => {
-    left = inA1(35);
+    left = inA1(36);
     const first = await slicerUpload();
     const second = await slicerUpload();
     expect((await release(first)).status).toBe(200);

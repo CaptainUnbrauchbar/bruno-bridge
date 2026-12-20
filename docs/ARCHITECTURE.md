@@ -651,7 +651,7 @@ when they need it. Read the section of the area you change; keep it current in t
   Delete's place). Every release sends `acknowledge_runout: false`: a job expected to empty a spool comes back as a
   409 with the forecast (`runoutRefusal`), and the details show the **run-out prompt** in the same confirm style –
   per spool the slot, the material, what is left and what the queue needs (`runoutLines`, a Bambu estimate marked;
-  a spool that only falls short of the reserve of 20 g says "tight", and the title too when every spool is: `runoutTitle`),
+  a spool that only has the reserve of 20 g or less to spare says "tight", and the title too when every spool is: `runoutTitle`),
   that the spool can be swapped during the print, **Release anyway** (or **Start anyway**) on the left, away from
   Release, and **Cancel**; the confirm sends the same release with `acknowledge_runout: true` (`jobRetry`). **The
   plate check after a release** (to-do `release-plate-clearance-prompt`, owner 2026-12-20): once a release (after its
@@ -1067,17 +1067,18 @@ when they need it. Read the section of the area you change; keep it current in t
      (`low_filament`, see "Remaining weight" below), an override
      for a filament the plate does not use (`override_filament_not_used`, ignored) and a spool loaded from the
      external holder while the print maps to the AMS (`external_spool_loaded`, unverified how the P2S starts then)
-     warn without blocking. A queue job keeps its overrides (`jobs.filament_overrides_json`, set with
+     and a mapped slot whose assigned spool has a clearly different colour than the slot reports
+     (`spool_color_mismatch`, below) warn without blocking. A queue job keeps its overrides (`jobs.filament_overrides_json`, set with
      `PATCH /api/jobs/{id}` while it is on hold, to-do `bridge-job-edit-api`; `docs/QUEUE.md`, "Editing a job on
      hold"), and every pre-flight of the job passes them: the release (`evaluateJobReleasePreflight`, also for the
      automatic re-check) and the start (`startInputForJob`), so the start's mapping meets the released one.
      **Remaining weight (to-do `preflight-spool-remaining`):** per mapped slot the grams of all filaments mapped
-     there together are compared with what is left on its spool; less left than the grams plus a **reserve of
-     20 g** (`LOW_FILAMENT_BUFFER_GRAMS`; owner, 2026-12-19: the slicer's grams and the app's weight are both
+     there together are compared with what is left on its spool; no more left than the grams plus a **reserve of
+     20 g** – exactly the reserve to spare counts (the owner's example: 200 g left, a print of 180 g) (`LOW_FILAMENT_BUFFER_GRAMS`; owner, 2026-12-19: the slicer's grams and the app's weight are both
      estimates) → `low_filament` (`required_grams`, `remaining_grams`, `estimated`), a warning and never a blocker,
      in every phase (release, re-check, start). `tight: true` marks the spool that has enough for the job by the
-     numbers and only the reserve is short, with its own text ("that will be tight (less than 20 g to spare)" /
-     "Das wird knapp (weniger als 20 g Reserve)"); without it the spool is short of the job itself, with the text as
+     numbers and only the reserve is short, with its own text ("that will be tight (20 g or less to spare)" /
+     "Das wird knapp (höchstens 20 g Reserve)"); without it the spool is short of the job itself, with the text as
      before. The warning's key for a release (`warningKey`) names no grams, so tight and short are the same warning.
      What is left comes from two sources, in this order:
      - **The copy of the app's spools** (`PreflightInput.spools`, `estimated: false`): the slot service's
@@ -1096,6 +1097,20 @@ when they need it. Read the section of the area you change; keep it current in t
        1 kg (Bambu sells smaller spools too). Without either – a third-party spool, `remain` -1 while the AMS
        still estimates, a tag without a weight – nothing is known and nothing is warned: an unknown weight never
        warns and never blocks.
+     **The spool's colour against the slot's** (`spool_color_mismatch`; to-do `print-multi-spool-runout`): a spool
+     assigned without a write during a print (decision 3, "AMS slots") leaves the slot set to the spool before it, and
+     the printer, the mapping and the pre-flight go by what the slot reports – a black spool in a slot that still says
+     white is chosen for white. So per mapped slot the colour of the assigned spool (`SpoolRemainingInfo.color_hex`,
+     the copy's, from `spoolRemaining()` by the same rules as its weight) is compared with the colour the slot
+     reports; a clearly different one (the judgement `different`, as for `color_mismatch`) warns, never blocks, in
+     every phase: `expected` the spool's colour, `actual` the slot's ("The spool assigned to slot A1 is #1A1A1A, but
+     the slot reports #FFFFFF, and the printer goes by the slot. … assign it again while no print runs." / "Die
+     zugewiesene Spule (Slot A1) ist #1A1A1A, das Fach meldet aber #FFFFFF, …"). Assigning the spool again while no
+     print runs writes the slot and ends it. Its key for a release names only the code, the slot and the two colours,
+     so it is new once – one refusal of a release that did not see it – and never again while the spool and the slot
+     stay as they are; the spool's colour is part of the inputs of the automatic re-check
+     (`preflightInputFingerprint`). The bridge does not write the slot by itself after the print: that is the owner's
+     question (to-do `print-multi-spool-runout`).
      **Choice by weight (to-do `preflight-slot-choice-by-weight`):** the same weights settle a tie of colour, and
      only that. When the nearest `same` slot is not clearly nearer (above) and every slot that is not clearly farther
      than it – the nearest and its equally near rivals – is `same`, the slot whose spool has enough for this
@@ -1117,7 +1132,7 @@ when they need it. Read the section of the area you change; keep it current in t
      print's before; the released jobs ahead, not those on hold) against what is left. It is no part of the
      pre-flight result or its value and never blocks: it only lets a client ask the person before the release
      (`docs/QUEUE.md`, "The run-out prompt"). `low_filament` is its per-job case. It keeps the same reserve of 20 g:
-     a forecast is given when the grams plus the reserve are more than what is left, with `tight: true` when the
+     a forecast is given when the grams plus the reserve are what is left or more, with `tight: true` when the
      grams alone still fit (the 409 then says "get tight", the panel's prompt too).
   6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
      `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
@@ -1922,10 +1937,12 @@ when they need it. Read the section of the area you change; keep it current in t
       `manual` or `scan`; **the tag fields of an unverified slot end no assignment** (they are the spool's before:
       only the slot reported empty does), and once the AMS reads the slot the usual rules apply – a third-party
       row gives way to the Bambu spool read there. The slot keeps what it was set to: its colour and K profile are
-      not touched during the print, and the next start selects the K profile again. `feedsPrint` and
-      `requireFitsPrint` answer the same for the load window. The `unverified` mark is in memory: after a restart
-      of the bridge in the middle of such a print the watcher may end the assignment by the old tag fields – the
-      rest of the print is then booked without a spool, never to a wrong one.
+      not touched during the print, and the next start selects the K profile again; a colour clearly unlike the
+      spool's brings the pre-flight warning `spool_color_mismatch` until the spool is assigned again without a print. `feedsPrint` and
+      `requireFitsPrint` answer the same for the load window. The `unverified` mark is **kept in the database**
+      (migration `0021_slot_unverified.sql`): a restart in the middle of such a print, or after it before the AMS
+      has read the slot, keeps the assignment – the old tag fields neither end it nor give the slot back to the spool
+      before by its old spool ID (which then took the rest of the print and the next one).
     - **Release** (`DELETE`): forgets the assignment. For an AMS slot nothing is sent to the printer (the AMS
       reports its spool by itself). **The external holder** (to-do `external-holder-release-clears-printer`, owner
       2026-12-19) has no sensor, so the printer kept the filament setting the assignment wrote, and the panel and the
@@ -1970,13 +1987,17 @@ when they need it. Read the section of the area you change; keep it current in t
       still shows it or the slot is unverified. **Unverified:** during a print or with another slot loaded the AMS
       reads no tag (spike B), and a slot filled again then comes back with the values of the spool before, without a
       read state (`print-external` 00:15:04–00:15:14: 10 → 3 → 27 → 11). So a slot seen empty counts as unverified
-      – in memory, per slot – until a report shows a read state (1, 5, 17, 21) or its read bit; **the way out is a
+      – per slot, kept in the database (`slot_unverified`, migration 0021, read back at the start; none in the replay)
+      – until a report shows a read state (1, 5, 17, 21) or its read bit; **the way out is a
       re-read** (`POST …/reread`): the watcher sees its read states like those of a push, so the slot is verified,
       a known Bambu spool is assigned by its spool ID and any other slot keeps its assignment (the release rules
       wait for state 11, so tag fields that are zeros for a moment during the read release nothing); a confirmed
       re-read also verifies the slot when the watcher missed a report (the simulation is polled), and the watcher
-      looks at the latest report once more before the answer. A slot not seen empty since
-      the bridge started counts as read, and the external holder, which has no reader, never as unverified. An
+      looks at the latest report once more before the answer. A slot never seen empty by the bridge counts as read;
+      one seen empty before a restart stays unverified through it (also when the AMS read it while the bridge was
+      down: nothing is assigned by a tag the bridge did not see being read – a re-read or the next push verifies it),
+      and the external holder, which has no reader, never counts as unverified. A mark the database cannot take
+      stays in memory, logged once. An
       unverified slot is neither assigned by itself nor offered as an unknown Bambu spool, and the API marks it.
       Every assignment and release is logged with the address, the spool's ID and the source or reason. Writing a
       slot while a print runs is allowed for any slot but the one feeding: the data does not change what
@@ -2390,7 +2411,9 @@ when they need it. Read the section of the area you change; keep it current in t
     `0020_print_record_segments.sql`, `segments_json`; `segments` of the record): per slot the print feeds from,
     which spool of the app was in it over which span of the print's progress – `slot`, `spool_id` and `spool_name`
     (`null`: the slot had no assignment), `from_percent`, `to_percent` (`null`: open, until the print ends),
-    `opened_at`, `closed_at`, `ended_by` (`spool_change`, `runout`, `null`). A job's record **begins with one open
+    `from_layer`, `to_layer` (the layer the print had reached at each boundary, the highest reported; `null` when
+    the printer reported none, left out on a segment from before the layers were kept), `opened_at`, `closed_at`,
+    `ended_by` (`spool_change`, `runout`, `null`). A job's record **begins with one open
     segment per slot of its mapping**, the spool at the start, from 0 %. While the record is open:
     - **Another spool assigned to a slot** closes that slot's open segment at the progress the record keeps and
       opens one for the new spool. The slot assignment tells of every change at once (`SlotService.subscribe` →
@@ -2403,12 +2426,15 @@ when they need it. Read the section of the area you change; keep it current in t
       print –, and an assignment forgotten by hand proves no swap either: the spool keeps the span until another
       spool is assigned or the printer pauses for the run-out. Only a spool that was **assigned to another slot**
       has left: its segment closes, and one without a spool opens.
-    - **A segment without a span is changed in place** (nothing was printed since it opened), also to "no spool":
+    - **A segment without a span is changed in place** (nothing was printed since it opened: neither the progress
+      nor the layer moved), also to "no spool":
       a change before the print began, or a spool taken out and another pushed in during one pause, leaves no
       empty segment – and a spool the AMS reports gone before the print began was not in the slot.
-    - **A segment without a spool** (`spool_id` `null`) is always the slot's open one: nothing was assigned at the
-      start, or after a run-out. **A spool assigned later takes it whole** – it is the spool that was in the slot
-      since the segment began (pushed in at the run-out and scanned later, or there from the start).
+    - **A segment without a spool** (`spool_id` `null`): nothing was assigned at the start, or after a run-out.
+      **A spool assigned later takes the slot's open one whole** – it is the spool that was in the slot since the
+      segment began (pushed in at the run-out and scanned later, or there from the start). **A run-out ends such a
+      segment like any other** (the unknown spool ran out, and the next segment begins with what is assigned then),
+      so that a spool assigned afterwards takes only the span since the run-out, not what the unknown spool printed.
     - **A pause for a run-out** (the watch, at every report: the printer is `paused` and names a run-out by
       `print_error` or an HMS run-out entry – the notices' rule) closes the open segment of the slot that ran out as
       `runout` and opens one for what is assigned to the slot then: the same spool (it goes on if that spool is
@@ -2761,18 +2787,27 @@ when they need it. Read the section of the area you change; keep it current in t
 
   - **Booking per segment** (owner, 2026-12-19, decision 1): a print without a change of the spool books as it
     always did – one booking per filament, the whole amount, for the spool at the start, the same body. With a
-    change in the filament's slot the same total is split by the spans of the progress (`usageSpans`): cut at how
-    far the print got, spans without a length left out, segments in a row with the same spool taken together (the
-    same spool pushed in again after a run-out is one booking). Each span's part is `total × span ÷ printed share`,
-    rounded to 0.01 g; the last one takes what the rounding left, so **the parts always add up to the amount an
-    unsplit print would book**. A span without a spool – after a run-out nothing was assigned – is a booking with
+    change in the filament's slot the same total is split by the spans of the print (`usageSpans`): **by layers**
+    when the record has a usable layer count (`layersUsable`: `layer_total` > 0, the layer reached – all of them
+    for a completed print, the highest seen for another – above 0 and not above the total, every boundary with its
+    layer, the first at 0, never going back), **else by the progress**. Layers follow the filament more closely: the
+    progress counts time, and the preparation before the first layer and the end after the last take a share of it
+    (the 38-layer print of the recording `print-ams` reads 30 % at its first layer and 64 % at its last, then 100 %
+    at `FINISH`; a change at its layer 37 would have booked 39 % to the new spool by the progress, 3 % by layers).
+    The spans are cut at how far the print got, spans without a length on that basis left out, segments in a row
+    with the same spool taken together (the same spool pushed in again after a run-out is one booking). Each span's
+    part is `total × span ÷ the sum of the spans`, rounded to 0.01 g; the last one takes what the rounding left, so
+    **the parts always add up to the amount an unsplit print would book** (a test checks it over 4,000 random
+    histories, `test/channel/bookings-split.test.ts`). The amount itself stays the printed share of the file's
+    grams, as ever. A span without a spool – after a run-out nothing was assigned – is a booking with
     `spool_id: null` (the app keeps it as `unassigned`, for an admin to assign). Two filaments from one slot share its spans. `share` and `cause` stay
-    the print's: every booking of a print says how far the print got, not how long its span was. The split follows
-    the printer's progress, which counts time, not filament: an estimate, like the amount of a cancelled print.
+    the print's: every booking of a print says how far the print got, not how long its span was. Either way the
+    split is an estimate, like the amount of a cancelled print.
 
     | The slot during the print | Booked |
     | --- | --- |
-    | spool A to 62 %, then B, completed | 62 % of the filament's grams to A, the rest to B |
+    | spool A to layer 150 of 300 (46 %), then B, completed | half the filament's grams to each, by layers |
+    | spool A to 62 %, then B, completed, no layer count | 62 % of the filament's grams to A, the rest to B |
     | A, changed at 0 % (before the print began) | everything to B |
     | A, changed at 100 % | everything to A |
     | A to 33 %, B to 66 %, then C | three bookings |
@@ -2780,13 +2815,15 @@ when they need it. Read the section of the area you change; keep it current in t
     | a run-out of A at 40 %, nothing assigned afterwards | 40 % to A (`segment.runout`), the rest without a spool |
     | a run-out of A at 40 %, B scanned only at 50 % | 40 % to A, the rest to B: it fed since the run-out |
     | no spool assigned at the start, B assigned at 70 % | everything to B: it was in the slot all along |
+    | no spool assigned at the start, a run-out at 40 %, then B | 40 % without a spool (`segment.runout`), the rest to B |
+    | a run-out of A at 40 %, nothing assigned, the spool pushed in runs out at 55 %, then B | 40 % to A, 15 % without a spool, the rest to B |
     | A moved to another slot at 20 % | 20 % to A, the rest without a spool |
     | a run-out of A at 62 %, A pushed in again | one booking for A, the whole amount |
     | a run-out of A at 62 %, then B; cancelled at 80 % | 62/80 of the cancelled amount to A (`segment.runout`), 18/80 to B |
     | the bridge restarts between the change and the end | the same: the segments are on the record |
 
-  - **On the record** (`usage.bookings[]`): each booking with its `segment` – `from_percent`, `to_percent` and
-    `runout` (its span ended because the slot's filament ran out, and another spool or none followed: this spool
+  - **On the record** (`usage.bookings[]`): each booking with its `segment` – `from_percent`, `to_percent`,
+    `from_layer` and `to_layer` when the split went by layers, and `runout` (its span ended because the slot's filament ran out, and another spool or none followed: this spool
     may be empty). The mark is all there is of decision 2 so far: the question "Was the spool empty?" and what its
     answer books are not built (to-do `print-multi-spool-runout`). The body sent to the app is unchanged.
 

@@ -91,15 +91,15 @@ describe('forecastRunout', () => {
     expect(
       forecastRunout({ job: mine, open, ams: [], spools: [copy(A1, 90)], progressPercent: null }),
     ).toEqual([{ target: A1, remaining_grams: 90, needed_grams: 40, ahead_grams: 55, estimated: false }]);
-    // 95 ≤ 100 left, but less than the reserve of 20 g to spare: tight, not short.
+    // 95 ≤ 100 left, but the reserve of 20 g or less to spare: tight, not short.
     expect(
       forecastRunout({ job: mine, open, ams: [], spools: [copy(A1, 100)], progressPercent: null }),
     ).toEqual([
       { target: A1, remaining_grams: 100, needed_grams: 40, ahead_grams: 55, estimated: false, tight: true },
     ]);
-    // 95 + 20 ≤ 115 left: nothing.
+    // 95 + 20 < 116 left: nothing.
     expect(
-      forecastRunout({ job: mine, open, ams: [], spools: [copy(A1, 115)], progressPercent: null }),
+      forecastRunout({ job: mine, open, ams: [], spools: [copy(A1, 116)], progressPercent: null }),
     ).toEqual([]);
   });
 
@@ -112,7 +112,7 @@ describe('forecastRunout', () => {
       { target: A1, remaining_grams: 179.99, needed_grams: 180, ahead_grams: 0, estimated: false },
     ]);
     // Enough by the numbers, the reserve is short: tight.
-    for (const grams of [180, 190, 199.99]) {
+    for (const grams of [180, 190, 199.99, 200]) {
       expect(at(grams)).toEqual([
         {
           target: A1,
@@ -125,7 +125,8 @@ describe('forecastRunout', () => {
       ]);
     }
     expect(LOW_FILAMENT_BUFFER_GRAMS).toBe(20);
-    expect(at(200)).toEqual([]);
+    // Exactly the reserve to spare is still tight (the owner's example: 200 g left, a print of 180 g).
+    expect(at(200.01)).toEqual([]);
     // A Bambu spool's own estimate keeps the same reserve: 19 % of 1000 g = 190 g.
     expect(
       forecastRunout({ job: mine, open: [mine], ams: ams(19), spools: [], progressPercent: null }),
@@ -142,7 +143,7 @@ describe('forecastRunout', () => {
         job: mine,
         open,
         ams: [],
-        spools: [copy(A1, 60), copy(A2, 10)],
+        spools: [copy(A1, 61), copy(A2, 10)],
         progressPercent: null,
       }),
     ).toEqual([]);
@@ -243,7 +244,7 @@ describe('forecastRunout', () => {
         job: mine,
         open: [unchecked, ambiguous, mine],
         ams: [],
-        spools: [copy(A1, 60)],
+        spools: [copy(A1, 61)],
         progressPercent: null,
       }),
     ).toEqual([]);

@@ -53,7 +53,7 @@ export const de = {
     runoutUnacknowledged:
       'Während dieses Auftrags geht wahrscheinlich eine Spule aus. Bestätige die Freigabe, um ihn trotzdem zu starten: Die Spule lässt sich während des Drucks wechseln.',
     runoutTightUnacknowledged:
-      'Bei diesem Auftrag wird eine Spule wahrscheinlich knapp: Sie hat weniger als 20 g Reserve. Bestätige die Freigabe, um ihn trotzdem zu starten: Die Spule lässt sich während des Drucks wechseln.',
+      'Bei diesem Auftrag wird eine Spule wahrscheinlich knapp: Sie hat höchstens 20 g Reserve. Bestätige die Freigabe, um ihn trotzdem zu starten: Die Spule lässt sich während des Drucks wechseln.',
     optionsChanged:
       'Die Druckoptionen dieses Auftrags wurden geändert, seit er angezeigt wurde. Prüfe den Auftrag und gib ihn erneut frei.',
     editNeedsHold:
@@ -362,13 +362,17 @@ export const de = {
       low_filament: (required: string, remaining: string) =>
         `Dieser Druck braucht etwa ${comma(required)} g, auf der Spule sind aber nur noch ${comma(remaining)} g.`,
       low_filament_tight: (required: string, remaining: string) =>
-        `Dieser Druck braucht etwa ${comma(required)} g, auf der Spule sind noch ${comma(remaining)} g: Das wird knapp (weniger als 20 g Reserve).`,
+        `Dieser Druck braucht etwa ${comma(required)} g, auf der Spule sind noch ${comma(remaining)} g: Das wird knapp (höchstens 20 g Reserve).`,
       external_spool_unverified:
         'Der externe Spulenhalter hat keinen Sensor. Prüfe vor dem Start, ob die Spule geladen ist.',
       external_spool_loaded:
         'Vom externen Spulenhalter ist eine Spule geladen, dieser Druck nutzt aber das AMS. Entlade sie vor dem Start.',
       override_filament_not_used: (filamentId: string) =>
         `Filament ${filamentId} wird auf dieser Platte nicht verwendet. Der dafür gewählte Slot wird ignoriert.`,
+      spool_color_mismatch: (slot: string, spoolColor: string, slotColor: string) =>
+        `Die zugewiesene Spule (${slot}) ist ${spoolColor}, das Fach meldet aber ${slotColor}, und der Drucker richtet sich nach dem Fach. Wahrscheinlich kam sie während eines Drucks hinein, und das stellt das Fach nicht ein: Prüf die Spule und weise sie erneut zu, wenn kein Druck läuft.`,
+      amsSlot: (label: string) => `Slot ${label}`,
+      externalHolder: 'externer Halter',
     },
     startWarnings: {
       k_profile_not_selected: (slot: string) =>

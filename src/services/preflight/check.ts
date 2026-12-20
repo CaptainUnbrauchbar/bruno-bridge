@@ -27,6 +27,7 @@ import type {
 } from '../../shared/preflight.ts';
 import type { ParsedFilament } from '../../shared/threemf.ts';
 import type { PlateState } from '../queue/machine.ts';
+import { slotLabel } from '../printer/kprofile.ts';
 import { EXTERNAL_AMS_ID, type SlotDetail } from '../printer/model.ts';
 import { mapFilaments, spoolIdKey, targetKey, type SpoolIds, type SpoolRemainingInfo } from './mapping.ts';
 import { canonicalPrinterModel } from './models.ts';
@@ -126,7 +127,8 @@ export function preflightKnowsPrinterModel(snapshot: PreflightSnapshot): boolean
  * nozzle diameter, AMS trays and external spool (present, material, colour, filament id), the spools' tag ids
  * (`spoolIds`: the result keeps them for the job's `preflight_fingerprint`, so a tag that arrives a report after
  * the contents must bring a re-check too) and what the copy says is left on them (`spools`: it changes with a
- * booking, a weighing or an assignment, not with a status report, so the low-filament warning follows it). Unrelated
+ * booking, a weighing or an assignment, not with a status report, so the low-filament warning follows it) with
+ * the colour of the spool assigned there (`spool_color_mismatch`). Unrelated
  * fields (temperatures, progress, `in_use`, `remain_percent`, `plate.state`, `usb_stick`, `gcode_state`) are
  * excluded so routine status reports do not trigger re-checks: a Bambu spool's estimate follows the next re-check.
  */
@@ -167,7 +169,11 @@ export function preflightInputFingerprint(
     external_spool: externalSpool,
     spool_ids: [...spoolIds].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
     spools: spools
-      .map((spool): [string, number] => [targetKey(spool.target), spool.remaining_grams])
+      .map((spool): [string, number, string | null] => [
+        targetKey(spool.target),
+        spool.remaining_grams,
+        spool.color_hex ?? null,
+      ])
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   });
 }
@@ -325,5 +331,15 @@ export function formatPreflightWarning(warning: PreflightWarning, m: ApiMessages
       return t.external_spool_loaded;
     case 'override_filament_not_used':
       return t.override_filament_not_used(String(warning.filament_id ?? '?'));
+    case 'spool_color_mismatch':
+      return t.spool_color_mismatch(
+        warning.target === undefined
+          ? '?'
+          : warning.target.kind === 'external'
+            ? t.externalHolder
+            : t.amsSlot(slotLabel(warning.target.unit, warning.target.slot)),
+        warning.expected ?? '?',
+        warning.actual ?? '?',
+      );
   }
 }

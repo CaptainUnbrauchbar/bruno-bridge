@@ -1227,11 +1227,16 @@ describe('what is left on the spools in the slots (to-do preflight-spool-remaini
     fake.controls.edit(PETG, { quantity: 427 });
     await spools.refresh({ after: true });
     // PETG sits in one slot at most: the second assignment moved it to the holder.
-    expect(service.spoolRemaining()).toEqual([{ target: { kind: 'external' }, remaining_grams: 427 }]);
+    // With the spool's colour from the app (the pre-flight's `spool_color_mismatch`).
+    const black = service.list().slots.find((s) => s.external)?.spool?.color_hex;
+    expect(black).toMatch(/^#/);
+    expect(service.spoolRemaining()).toEqual([
+      { target: { kind: 'external' }, remaining_grams: 427, color_hex: black },
+    ]);
 
     await service.assign(at(0, 0), PETG);
     expect(service.spoolRemaining()).toEqual([
-      { target: { kind: 'ams', unit: 0, slot: 0 }, remaining_grams: 427 },
+      { target: { kind: 'ams', unit: 0, slot: 0 }, remaining_grams: 427, color_hex: black },
     ]);
 
     // Not fresh, or the slot reports another material: nothing is known of the slot's spool.
