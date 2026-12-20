@@ -246,6 +246,8 @@ export function createSimulatedExtendedControl({
     }
     settle();
     let result = withAirduct(base);
+    // A change the mock runs shows as the printer reports it: `ams_status` high byte 1, no stage.
+    if (change) result = { ...result, filament_changing: true };
     const nozzle = change
       ? changeNozzle(change, base.temperatures.nozzle)
       : heaters.nozzle && heaterNow('nozzle', heaters.nozzle);

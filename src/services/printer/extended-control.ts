@@ -813,9 +813,14 @@ export function createExtendedControl({
     releaseHeat,
 
     heatOffAt() {
+      // A hold the end would drop (a print took the heater, the target is 0 or another one) is not reported: the
+      // heater is off or no longer the bridge's. Without a report yet the hold is reported as kept.
+      const status = store.state().status;
       const at = (heater: Heater) => {
         const hold = holds[heater];
-        return hold ? new Date(hold.offAtMs).toISOString() : null;
+        if (!hold) return null;
+        if (status && decideHold(heater, hold, status, false).kind === 'drop') return null;
+        return new Date(hold.offAtMs).toISOString();
       };
       return { nozzle: at('nozzle'), bed: at('bed') };
     },

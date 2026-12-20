@@ -1152,7 +1152,10 @@ when they need it. Read the section of the area you change; keep it current in t
   `createPrinterStateStore` exposes `subscribe(...)` delivering both status reports and parsed command replies
   (`parseCommandReply`, still never merged into `state.report`). The state model and snapshot gain optional
   `speed_level` (`spd_lvl` 1–4) and `chamber_light` (`lights_report` `chamber_light`) without raising
-  `schema_version`, plus internal `ams_status` / `filament_changing` (`(ams_status >> 8) === 1`).
+  `schema_version`, plus internal `ams_status` / `filament_changing` (`(ams_status >> 8) === 1`). The snapshot carries
+  `filament_changing` too (optional, additive): the P2S reports no stage for a change outside a print (`stg_cur` stays
+  -1 while `ams_status` walks 258–263, recording `filament-change`), so a client reads this field, as the bridge's own
+  guards do; the simulation sets it while a change it runs is under way.
   `createPrinterControlService` (`src/services/printer/control.ts`, no Hono):
   - **Reachable for commands** means connected *and* a status report since that connection, at most 10 s old
     (`REPORT_STALE_MS`; the P2S reports about once a second). A half-open connection, which MQTT's keepalive
@@ -1264,8 +1267,9 @@ when they need it. Read the section of the area you change; keep it current in t
     a filament change, a failed command – makes it try again every minute; a hold is never dropped for it. A target
     no report confirmed (504, a lost connection) is held as well, and any target above 0 is switched off at the end.
     The route's answer says when (`off_at`), and so does the snapshot for every client after a reload or on another
-    device: `heat_off_at` `{ nozzle, bed }`, each the time of the hold or `null` while the bridge holds none (additive,
-    from the control's `heatOffAt()`; the time stays past due while the switch-off waits and tries again; the
+    device: `heat_off_at` `{ nozzle, bed }`, each the time of the hold or `null` while the bridge holds none, and `null` too
+    for a hold the end would let go – a print took the heater, a filament change the nozzle, the target is 0 or
+    another one – so a heater that is off or taken over never shows a time (additive, from the control's `heatOffAt()`; the time stays past due while the switch-off waits and tries again; the
     simulation drops a hold once its time passed; the replay holds none). **The holds survive a restart** (every deploy is one): each is kept in
     `<DATA_DIR>/heat-holds.json` (`src/services/printer/heat-holds.ts`, written to a temporary file and renamed;
     not the database – a few bytes of the control's state) and armed again at the start, never for longer than the

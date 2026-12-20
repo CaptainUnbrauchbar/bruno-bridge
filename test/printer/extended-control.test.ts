@@ -460,6 +460,29 @@ describe('the time limit of a target the bridge set', () => {
     expect(h.control.heatOffAt()).toEqual({ nozzle: null, bed: null });
   });
 
+  it('reports no time for a held heater the end would let go: off or taken over', async () => {
+    for (const situation of [
+      (h: Harness) => h.report({ gcode_state: 'RUNNING', nozzle_target_temper: 220 }),
+      (h: Harness) => h.report({ ams_status: 261, nozzle_target_temper: 255 }),
+      (h: Harness) => h.report({ nozzle_target_temper: 200 }),
+      (h: Harness) => h.report({ nozzle_target_temper: 0 }),
+    ]) {
+      const h = await heated();
+      situation(h);
+      expect(h.control.heatOffAt()).toEqual({ nozzle: null, bed: null });
+    }
+  });
+
+  it('keeps reporting the bed during a filament change, as it stays the bridge’s', async () => {
+    const h = harness();
+    const pending = h.control.setTemperature('bed', 100);
+    await flush();
+    h.report({ bed_target_temper: 100 });
+    await pending;
+    h.report({ ams_status: 261, bed_target_temper: 100 });
+    expect(h.control.heatOffAt().bed).toBe('2026-12-18T12:30:02.000Z');
+  });
+
   it('holds nothing after an off from the admin', async () => {
     const h = await heated();
     const off = h.control.setTemperature('nozzle', 0);

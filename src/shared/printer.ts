@@ -585,6 +585,16 @@ export const PrinterReadingSchema = z.object({
     .meta({
       description: `State of the chamber light (\`lights_report\` \`chamber_light\`). Added after schema_version 1. ${unknownNote}`,
     }),
+  filament_changing: z
+    .boolean()
+    .optional()
+    .meta({
+      description:
+        'The AMS loads, unloads or purges filament (`ams_status` high byte 1), whoever started it: the bridge, ' +
+        "the printer's screen or a print. The P2S reports no stage for a change outside a print, so this is the " +
+        'field to read. The bridge refuses heating, loading and unloading meanwhile. Absent before the first ' +
+        'report. Added after schema_version 1.',
+    }),
   nozzle_diameter: z
     .number()
     .positive()

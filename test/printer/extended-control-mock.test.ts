@@ -209,6 +209,9 @@ describe('loading and unloading a slot in the simulation', () => {
     });
     const start = m.seconds();
     expect(m.extended.amsStatus()).toBe(261);
+    // As the P2S reports a change outside a print: ams_status high byte 1, no stage.
+    expect(m.reading().filament_changing).toBe(true);
+    expect(m.reading().stage?.name).not.toBe('changing_filament');
     // The printer sets the nozzle itself: 255 °C, the change temperature in the last third, 0 at the end.
     expect(m.reading().temperatures.nozzle.target).toBe(MOCK_CHANGE_NOZZLE_C);
     expect(m.reading().ams[0]?.trays[1]?.in_use).toBe(false);
@@ -228,6 +231,7 @@ describe('loading and unloading a slot in the simulation', () => {
     m.at(start + 3 * third);
     expect(m.extended.amsStatus()).toBe(768);
     expect(m.control.busy()).toBe(false);
+    expect(m.reading().filament_changing).toBe(false);
     expect(m.reading().ams[0]?.trays[1]?.in_use).toBe(true);
     // The target set before the change does not come back.
     expect(m.reading().temperatures.nozzle.target).toBe(0);
