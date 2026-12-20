@@ -209,7 +209,8 @@ def parse_job(raw):
 
 
 def check_preset(raw, kind, name):
-    """A preset file must be a JSON object with a name and a version (without one OrcaSlicer skips it silently)."""
+    """A preset file must be a JSON object with a name, a version (without one OrcaSlicer skips it silently) and
+    `from` (without it OrcaSlicer ends with -5, "from unsupported"; a user preset says "User")."""
     try:
         preset = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -220,6 +221,8 @@ def check_preset(raw, kind, name):
         raise Refused(f"{kind} preset {name!r} has no name")
     if not isinstance(preset.get("version"), str) or not preset["version"]:
         raise Refused(f"{kind} preset {name!r} has no version (OrcaSlicer would skip it)")
+    if not isinstance(preset.get("from"), str) or not preset["from"]:
+        raise Refused(f"{kind} preset {name!r} has no \"from\" (a user preset says \"User\"; OrcaSlicer ends with -5)")
     if "type" in preset and preset["type"] != kind:
         raise Refused(f"{kind} preset {name!r} is of type {preset['type']!r}")
 

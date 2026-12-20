@@ -508,8 +508,9 @@ when they need it. Read the section of the area you change; keep it current in t
     says the filament preset's own). A `<preset>` is a path below the type folder, `[<folder>/…]<name>.json`: a plain
     name is looked up in `in/`, then `base/<type>/`, then `profiles/<type>/`; one with a folder (such as
     `base/My PLA.json`, a filament made with "Create filament") in `base/` and `profiles/` only. The preset must be a
-    JSON object with `name` and `version` (without one OrcaSlicer skips it silently), and of its type if it says
-    one. `bed_type` is one of `Cool Plate`, `Engineering Plate`, `High Temp Plate`, `Textured PEI Plate`,
+    JSON object with `name`, `version` (without it OrcaSlicer skips the preset silently) and `from` (`"User"` for a
+    user preset; without it OrcaSlicer ends with -5, "from unsupported", tried on the server), and of its type if it
+    says one; a byte order mark is fine. `bed_type` is one of `Cool Plate`, `Engineering Plate`, `High Temp Plate`, `Textured PEI Plate`,
     `Textured Cool Plate`, `Supertack Plate`; the angles are degrees from -360 to 360. An unknown key is refused.
   - **The start:** `systemctl start --wait bruno-slicer@<id>.service`, as `bruno`, without sudo: the bridge's unit
     keeps `NoNewPrivileges`, an empty capability set and `SystemCallFilter=~@privileged`, so sudo cannot work there.

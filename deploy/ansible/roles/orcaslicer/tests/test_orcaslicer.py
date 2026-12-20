@@ -98,10 +98,12 @@ class ParseJob(unittest.TestCase):
 
 class CheckPreset(unittest.TestCase):
     def test_needs_name_and_version(self):
-        slice_.check_preset(b'{"name": "a", "version": "2.5.4.0", "type": "process"}', "process", "a.json")
-        slice_.check_preset(b'\xef\xbb\xbf{"name": "a", "version": "1"}', "process", "a.json")
-        for raw in (b'{"version": "2.5.4.0"}', b'{"name": "a"}', b"[]", b"{",
-                    b'{"name": "a", "version": "1", "type": "machine"}'):
+        slice_.check_preset(b'{"name": "a", "version": "2.5.4.0", "type": "process", "from": "User"}', "process",
+                            "a.json")
+        slice_.check_preset(b'\xef\xbb\xbf{"name": "a", "version": "1", "from": "User"}', "process", "a.json")
+        for raw in (b'{"version": "2.5.4.0", "from": "User"}', b'{"name": "a", "from": "User"}', b"[]", b"{",
+                    b'{"name": "a", "version": "1"}',
+                    b'{"name": "a", "version": "1", "from": "User", "type": "machine"}'):
             with self.subTest(raw), self.assertRaises(slice_.Refused):
                 slice_.check_preset(raw, "process", "a.json")
 
@@ -200,7 +202,7 @@ class Files(unittest.TestCase):
 
     @staticmethod
     def preset(name, kind):
-        return json.dumps({"type": kind, "name": name, "version": "2.5.4.0"}).encode()
+        return json.dumps({"type": kind, "from": "User", "name": name, "version": "2.5.4.0"}).encode()
 
     def run_compose(self, job):
         run = slice_.Job("abcdefgh")
