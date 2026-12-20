@@ -1101,7 +1101,19 @@ when they need it. Read the section of the area you change; keep it current in t
   and localised blocker/warning texts in `en.ts` and `de.ts`. `PrinterReading` / `PrinterSnapshot` gained the
   additive optional field `nozzle_diameter` (`p.nozzle_diameter`, fallback `p.device.nozzle.info[0].diameter`;
   `schema_version` stays 1) so pre-flight reads both the printer model (`firmware.modules` `ota.product`) and the
-  installed nozzle directly from the live snapshot (`preflightPrinterFromSnapshot`). Every check must pass or the
+  installed nozzle directly from the live snapshot (`preflightPrinterFromSnapshot`). **The kind of nozzle** (to-do
+  `slicing-nozzle-profiles`, 2026-12-20): the printer names its nozzle by a code of four characters as well –
+  `device.nozzle.info[0].type`, and `nozzle_type` beside the diameter (the diameter and the type are read from
+  one place, never one from each: the nozzle's own entry where it names both, else the pair at the top, else the
+  diameter without a type); `HS01` in every recording, the 0.4 mm
+  hardened steel nozzle the P2S comes with. Its second character is the flow type (`S` standard, `H` high flow),
+  its last two the material (`00` stainless steel, `01` hardened steel, `05` tungsten carbide), as ha-bambulab
+  (MIT, `Info._nozzle_type_name`) and OrcaSlicer's device code read it. The reading carries the code as it comes
+  (`nozzle_type`) and the flow type read from it (`nozzle_flow`: `standard` for `S`, `A` and `X`, `high_flow` for
+  `H` and `E`, as both of them map the letters); a code the bridge does not know – `U`, the TPU high-flow nozzle,
+  and `B`, E3D's, which OrcaSlicer slices with settings of their own, any other letter, no code of four
+  characters – is `null`, never taken for standard. No recording has a high-flow nozzle yet: `HH01` is what both
+  sources expect of the owner's 0.8 mm one. Every check must pass or the
   result is `blocked` with typed blockers: printer reachable and ready (`idle`, `finished`, `failed`), plate
   confirmed `clear`, USB stick present (addition 2), printer model match (`N7` ↔ `Bambu Lab P2S` etc.), nozzle
   diameter match, plate type of the file vs. the plate set on the bed (addition 20, B16 – fails while unset), and
@@ -1843,7 +1855,9 @@ when they need it. Read the section of the area you change; keep it current in t
     thing that keeps a write, a feed check or a re-read away from an AMS that loads or unloads while the printer
     is idle, started at its screen) and the nozzle (`nozzle_diameter`, `device.nozzle.info`: the K profile of a
     written slot is chosen for it, and with the nozzle of before an outage the wrong one would be selected
-    without a word). Each piece is one value of
+    without a word; and `nozzle_type`, the nozzle's code beside the diameter, whose flow type a start compares
+    the file with; the two at the top count as fresh while the nozzle's own entry of this connection names both,
+    since nothing reads them then). Each piece is one value of
     the merge: an array or a plain value, which a report replaces whole – so a report that carries the AMS units
     leaves no unit and no tray of before behind, and **a unit it does not name is gone from the slot list, not
     kept** – or, for `vt_tray`, an object, which counts only when the report leaves out none of the keys the
@@ -3214,15 +3228,19 @@ when they need it. Read the section of the area you change; keep it current in t
     under "Slicing on the server" above**, and is not repeated here. The bridge never runs OrcaSlicer itself: it
     writes `<SLICER_WORK_DIR>/<id>/in/`, runs the command and reads `<id>/out/`.
   - **Code:** `src/services/slicing/` – `service.ts` (the states and the flow), `store.ts` (SQL), `presets.ts`
-    (the preset files and the profiles), `filament.ts` (the slot's filament and the spool's preset), `workdir.ts`
+    (the preset files and the profiles), `nozzle.ts` (the nozzle in the printer, and the one it reported last),
+    `filament.ts` (the slot's filament and the spool's preset), `bundle.ts` (OrcaSlicer's own filament presets for
+    the P2S, read from its installation), `workdir.ts`
     (the work folder, `job.json`), `outcome.ts` (exit codes and `result.json`), `preview.ts` (the BLP converter),
     `stl.ts`, `serialize.ts`; `src/adapters/slicer/command.ts` (the command) and `mock.ts` (the stand-in);
-    `src/routes/slicing.ts`; `src/shared/slicing.ts` (schemas, the preview format); migration `0022_slicings.sql`.
+    `src/routes/slicing.ts`; `src/shared/slicing.ts` (schemas, the preview format); migrations `0022_slicings.sql`
+    and `0023_printer_nozzle.sql`.
   - **Configuration:** `SLICER_ENABLED` (`true`: the server's slicer; not set: off, and with `MOCK_HARDWARE=true`
     the mock slicer with its folders below `DATA_DIR/slicer-mock`; `false`: off), `SLICER_WORK_DIR`
     (`/var/lib/bruno-slicer/work`), `SLICER_BASE_DIR` (`…/base`, the server's presets), `SLICER_PROFILES_DIR`
     (`…/profiles`, the desktop's), `SLICER_FILAMENT_IDS` (OrcaSlicer's
-    `resources/printers/bambu_filament_ids.json` in its install), `SLICER_COMMAND` (`systemctl start --wait
+    `resources/printers/bambu_filament_ids.json` in its install), `SLICER_SYSTEM_PRESETS` (its
+    `resources/profiles/BBL.opc`: which filament preset is for which nozzle), `SLICER_COMMAND` (`systemctl start --wait
     bruno-slicer@{id}.service`) and `SLICER_STOP_COMMAND` (`systemctl stop bruno-slicer@{id}.service`) – words
     separated by spaces, `{id}` in place of the id, run without a shell, quotes and `$` refused – and
     `SLICER_TIMEOUT_S` (960: the unit's own limit of about 900 s comes first). Without a slicer every route below
@@ -3233,9 +3251,12 @@ when they need it. Read the section of the area you change; keep it current in t
     fetched from the app) → `slicing` (the unit runs) → `importing` (the result becomes a job, the figures and the
     preview are taken) → `done` (`job_id`). From `fetching` and `slicing` also `cancelled` (a person); from any of
     the three `failed`, with a code. What the bridge can tell beforehand is refused before a row exists, as an
-    answer to the person: another slicing under way (409), no printer preset on the server (503), a profile that
-    is not there or does not fit (400, `profile_id`), no plate type set (409: the model is sliced for the plate on
-    the bed), a slot the bridge does not know, an empty one, or one of unknown material (409).
+    answer to the person: another slicing under way (409), a nozzle the bridge does not know (409, with the code
+    `slicing.nozzle_unknown`), no printer preset on the server for the nozzle (503), a profile that is not there
+    (400, `profile_id`) or is for another nozzle than the one in the printer (409, `slicing.profile_wrong_nozzle`),
+    no plate type set (409: the model is sliced for the plate on the bed), a slot the bridge does not know, an empty
+    one, or one of unknown material (409). The two codes are `details[0].path` of the 409, as the plug's and the
+    slots' refusals carry theirs; a client acts on them (`SLICING_REFUSAL_CODES`).
   - **The model** stays the app's. The bridge asks the app with its `APP_API_TOKEN` for the request's model files
     (`GET /api/bridge/requests/{request_id}/files`) and fetches the chosen one
     (`GET …/files/{file_id}`, streamed to `in/model.stl`, retried like any GET; `AppModels` in
@@ -3267,8 +3288,9 @@ when they need it. Read the section of the area you change; keep it current in t
     printer preset is the server's own for a nozzle of the P2S (`machinePreset`: the first in `base/machine/` whose
     `inherits` chain ends at `Bambu Lab P2S <d> nozzle` and whose `default_nozzle_volume_type` is the flow type – a
     preset that sets none is a standard one, one with a type the bridge does not slice for is nobody's), never one
-    of the desktop, which carries the owner's print host. **Until the bridge takes the nozzle from the printer it is
-    the 0.4 mm standard one** (to-do `slicing-nozzle-profiles`, the next step). A user preset holds only what
+    of the desktop, which carries the owner's print host. **The nozzle is the one in the printer** (below): the
+    list is for it alone and names it (`nozzle: { diameter_mm, flow, known }`), and is empty while it is not
+    known. A user preset holds only what
     differs from the preset it inherits; the chain is followed as far as it is
     files, and where it ends at a name no file has, that is a system preset, **packed inside OrcaSlicer and not
     readable by the bridge**. So a profile is listed by what the files say: it fits when its `compatible_printers`
@@ -3296,19 +3318,79 @@ when they need it. Read the section of the area you change; keep it current in t
     else `null`; and `quality`, the word after the layer height in the preset's own name where it is one of
     `extra_fine`, `fine`, `optimal`, `standard`, `draft`, `extra_draft` – `standard` or `null` for the server's
     presets, which no longer have the made-up words of before.
+  - **The nozzle** (`nozzle.ts`, owner 2026-12-20: the bridge takes it from the printer, nobody chooses it). A model
+    is sliced for the nozzle the printer reports – `nozzle_diameter` and `nozzle_flow` of its reading, the flow
+    type read from the printer's code of the nozzle (`nozzle_type`, `HS01`; "Printer state" in
+    `src/services/printer/model.ts`) – with the server's printer preset for that diameter and flow type, the
+    profiles for that diameter and the filament preset for it. **While the printer is off, the nozzle it reported
+    last stands in:** `printer_nozzle` (migration 0023, one row) keeps the diameter, the flow type and the code;
+    with real hardware every status report is looked at and a change written, with the simulation the reading is
+    looked at when a slicing asks. A report that names a diameter and a code the bridge cannot read keeps the
+    diameter with no flow type – the one of the nozzle before is never carried over. **Known** means a diameter
+    and a flow type: without both nothing is listed and a start is refused (`slicing.nozzle_unknown`; its text
+    says which of the two it is – no nozzle reported yet, or one of a kind the bridge cannot read). The nozzle
+    is read at every list and at every start, and a slicing keeps what it was sliced for
+    (`nozzle: { diameter_mm, flow }`; a row from before shows the 0.4 mm standard nozzle, which every slicing was
+    for then). In the moments after a reconnect the reading may still show the nozzle of before the outage; a model
+    sliced then is for that nozzle, and its job waits blocked (`nozzle_mismatch`) – **what is kept here is never
+    read for a start:** the pre-flight compares the file with the printer's report of the moment.
   - **The filament:** the slicing names a slot (`target`, as a job's `filament_overrides` do). What is in it comes
     from what the printer reports of the slot first (the pre-flight compares the file with that) and from the spool
     the bridge assigned, while that spool's material is the slot's. The bridge writes a preset of its own for the
     spool, `in/filament.json` (`"from": "User"`, a `version`, `filament_id` – the slot's, else the one of the
     inherited preset –, the spool's nozzle range as `nozzle_temperature_range_low`/`_high`), which inherits, in
-    this order (the plug-in's rules, `orca-plugin/`, without a catalog to look into): the preset named on the
-    spool's filament type in the app (`slicer_preset`, taken as typed; ` @BBL P2S` is added to a name without a
-    printer; refused when a file of that name says another material), else the system preset of the slot's
-    filament ID from OrcaSlicer's own list (`GFG97` → `Generic PCTG @BBL P2S`), else the generic preset of the
-    material. **The temperatures a print runs at stay the preset's**: a spool knows a range, not a setting, and the
-    desktop does the same. A name OrcaSlicer does not have ends the run with -5; the bridge then slices **once
-    more with the generic preset** and says so (`filament_preset_fallback`), and fails with `preset_invalid` when
-    that does not load either.
+    this order (the plug-in's rules, `orca-plugin/`): the preset named on the
+    spool's filament type in the app (`slicer_preset`; refused when a file of that name says another material or
+    another nozzle),
+    else the system preset of the slot's filament ID from OrcaSlicer's own list (`GFG03` → `Bambu PETG Matte`),
+    else the generic preset of the material. **The temperatures a print runs at stay the preset's**: a spool knows
+    a range, not a setting, and the desktop does the same.
+    **Each of them for the nozzle in the printer** (owner, 2026-12-20, his choice "A": with the nozzle in the
+    name, then without, then generic – "falling back to generic is always fine"). OrcaSlicer names its filament
+    presets for the P2S `<name> @BBL P2S <d> nozzle` or `<name> @BBL P2S`, and which of the two is for a nozzle
+    differs from filament to filament (v2.5.4, 174 presets): `Bambu PLA Basic @BBL P2S` is for 0.4 mm alone,
+    `Generic PLA @BBL P2S` for 0.4, 0.6 and 0.8 mm, fourteen filaments – all Bambu PETG, ASA and PC among them –
+    carry the nozzle also for 0.4 mm (`Bambu PETG Matte @BBL P2S 0.4 nozzle`; on the server a spool of `GFG03` had
+    fallen back to the generic preset, because the name without the nozzle does not exist), `Bambu ASA-CF @BBL P2S
+    0.6 nozzle` is the one for 0.8 mm as well, and 38 filaments have no preset for 0.2 mm at all. **Trying a name
+    and reading OrcaSlicer's answer does not settle it** (2.5.4, tried on the command line): it slices with a
+    filament preset that does not list the printer – `Generic PLA @BBL P2S` on a 0.2 mm nozzle at 12 instead of
+    1.6 mm³/s – and a `Generic …` name it does not have does not end the run with -5 but takes its library's
+    `Generic … @System` without a word (`PresetCollection::find_preset2`). So the bridge reads which preset is
+    for which nozzle from OrcaSlicer's own bundle of system presets, `resources/profiles/BBL.opc`
+    (`bundle.ts`, `SLICER_SYSTEM_PRESETS`): nothing in it is compressed, every text stands with its length before
+    it; the head holds the table of all setting names, and a preset is its name, the path of its file and its
+    settings, each as the index of its name in that table and its value. The bridge finds `compatible_printers`
+    in the table and reads, per filament preset for the P2S, the nozzles of the `Bambu Lab P2S <d> nozzle` texts
+    of its own list – never those of `compatible_printers_condition` or `upward_compatible_machine` –, checked
+    against OrcaSlicer's source at v2.5.4 (all 174 presets with exactly their printers) and against the Linux
+    build's file of the server (the same 174), at every start of a slicing (2.4 MB, about 20 ms). What it reads
+    must hold or counts as no bundle: `Generic PLA @BBL P2S` lists the 0.4 mm printer, and every preset named for
+    a nozzle lists that nozzle. **With it** (`planFilamentPresets`) each rule gives the
+    preset of that filament that lists the nozzle, whatever its name says – `slicer_preset` may be typed without
+    a printer, with ` @BBL P2S` or with any nozzle – or none, and then the next rule goes; where the P2S has no
+    generic preset of the material for the nozzle, the last resort is the library's `Generic <material> @System`,
+    which is for every printer and is what OrcaSlicer offers on the desktop then. No run is spent on a name
+    OrcaSlicer does not have. **Without it** (the file missing, or in another form: the reader then gives nothing,
+    never something wrong; a warning in the log at every slicing) only what the names vouch for: per rule the
+    name with the nozzle, and the one without for the 0.4 mm nozzle alone (for another one it may be the 0.4 mm
+    preset only, and OrcaSlicer would slice with it all the same), then the library's `Generic <material>
+    @System`, and OrcaSlicer's answer – a name it does not have ends the run with -5 in under a second, and the
+    next one is tried; at most two names per rule. Either way a `slicer_preset` typed for the library
+    (` @System`) is taken as typed, one typed for another printer (` @BBL X1C`) or as a base preset stands for
+    its filament; a preset of the files is taken by its name unless its files say another nozzle – by the printers
+    its `compatible_printers` lists (OrcaSlicer's system printer presets and the printer presets of the files,
+    by their nozzle), else by the system preset it builds on –, and one whose nozzle nothing tells is taken and
+    said (**`filament_preset_unverified`**, `detail`: the preset); the runs go down the plan while
+    OrcaSlicer cannot load a preset (`preset_invalid`), a cancel is looked for before each run, a run that failed
+    for another reason ends the slicing with that reason, and when no preset of the plan loads the slicing fails
+    with `preset_invalid` and what the first run said. **`filament_preset_fallback`** is told when a generic
+    preset stands in for the one the slot asked for (`detail`: `<asked for> → <used>`), and when the spool's
+    preset of the files was left out for another nozzle – not when the preset of the filament ID stands in for a
+    system preset named on the spool, and not for a slot that asked for nothing else. The slicing names
+    the preset it was sliced with and the rule that gave it (`filament.preset`, `preset_source`). On a new
+    OrcaSlicer version: a slicing's log line names `filament_presets_known` (174 with 2.5.4); 0 with the server's
+    slicer means the bundle's form changed.
   - **How a run ends** (`outcome.ts`): `systemctl` only says whether the unit succeeded, so the unit leaves its exit
     code in `out/exit_code` – 124 its time limit (`timeout`), 125 a job it refuses (`job_refused`, its reason from
     the `[slice]` lines of `out/run.log` as `detail`), 126 busy (`slicer_busy`), 143 stopped by someone else
@@ -3408,7 +3490,8 @@ when they need it. Read the section of the area you change; keep it current in t
     is stopping does not wait for a preview** – the slicing ends `done` with its job and `no_preview`, instead of
     staying `importing` and failing as `interrupted` at the next start while its job sits in the queue.
   - **API** (all `allow('admin')`: the app's browser reaches the bridge over the VPN, as for the extended control;
-    the panel and the slicer's key get none of it): `GET /api/slicing/profiles`; `POST /api/slicings`
+    the panel and the slicer's key get none of it): `GET /api/slicing/profiles` (the profiles for the nozzle in
+    the printer, `nozzle`, `machine`); `POST /api/slicings`
     (`request_id`, `file_id`, `profile_id`, `target`, `rotate`, `orient`, `replaces_job_id`; 202 with the slicing,
     the rest in the background); `GET /api/slicings` (`?request_id=`, the newest first, `active_id`); `GET /api/slicings/{id}`;
     `POST /api/slicings/{id}/cancel`; `GET /api/slicings/{id}/preview`. **Live:** a `slicing` message for the admin
@@ -3417,8 +3500,9 @@ when they need it. Read the section of the area you change; keep it current in t
     the last count stays on the slicing after the download);
     the seconds of a state count from `status_since`. OrcaSlicer reports no progress the bridge could pass on.
   - **Data:** `slicings` (migration 0022): the app's `request_id` and `file_id`, the model's name, the state with
-    its time, what was asked for and what the bridge made of it (`params_json`: profile, slot, spool, the filament
-    preset and how it was chosen, turn, plate type), the error or the warnings, the figures, `job_id` (no foreign
+    its time, what was asked for and what the bridge made of it (`params_json`: profile, the nozzle it is sliced
+    for, slot, spool, the filament preset and how it was chosen, turn, plate type), the error or the warnings, the
+    figures, `job_id` (no foreign
     key: the job may be deleted, and the API then shows `job_id: null`) and the preview's path; a partial unique
     index holds it to one slicing under way. The bridge keeps the **20 latest ended** slicings; older rows go with
     their previews, the jobs stay.
@@ -3436,7 +3520,9 @@ when they need it. Read the section of the area you change; keep it current in t
     and a reason in `run.log` – and writes a `.gcode.3mf` the bridge's own
     parser accepts: the box around the model, turned as asked, as walls, infill and (with a profile that generates
     them) a support column, with time and grams guessed from it, a picture, statistics and `result.json`. A model
-    that is no STL ends as OrcaSlicer's -6, a filament preset that inherits an unknown name as -5, and a binary STL
+    that is no STL ends as OrcaSlicer's -6, a filament preset that inherits a name it does not know as -5 (it
+    knows the presets of the bundle where there is one, else every name built as a P2S preset's, the preset files,
+    and – as OrcaSlicer – every `Generic` name), and a binary STL
     whose header says `mock:exit=<code>`, `mock:ended=oom-kill|signal` or `mock:delay=<ms>` ends or waits as told
     (the fake app's `unsliceable.stl`). Into an empty base folder it writes the server's own presets – the eight
     printer presets and the 28 profiles, the same files as the role installs (a test compares them) – and its
@@ -3445,4 +3531,6 @@ when they need it. Read the section of the area you change; keep it current in t
     in the middle of a slicing ends it `interrupted` with the unit stopped; a crash of OrcaSlicer is
     `slicing_failed`, and the memory limit ends one as `too_complex`; the work folder's mode 2750 is enough for
     the wrapper; the app's edge keeps the `Content-Length` of a model. **Open:** the owner's presets from the
-    desktop; whether every filament of the owner has a system preset of the name the bridge derives.
+    desktop; on the server, that the bundle of the Linux build reads as the one of the Windows build did (174
+    presets in a slicing's log line); at the printer, the code it reports for the owner's 0.8 mm high-flow nozzle
+    (expected `HH01`) and a print with each of the 0.2, 0.6 and 0.8 mm nozzles.

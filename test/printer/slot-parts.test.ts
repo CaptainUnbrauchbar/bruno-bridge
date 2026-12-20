@@ -44,7 +44,11 @@ const full = (change: { trays?: JsonObject[]; bits?: string; snow?: number } = {
   nozzle_temper: 25,
   ams_status: 0,
   nozzle_diameter: '0.4',
-  device: { extruder: { info: [{ snow: change.snow ?? 0xffff }] }, nozzle: { info: [{ diameter: 0.4 }] } },
+  nozzle_type: 'HS01',
+  device: {
+    extruder: { info: [{ snow: change.snow ?? 0xffff }] },
+    nozzle: { info: [{ diameter: 0.4, type: 'HS01' }] },
+  },
   ams: {
     tray_exist_bits: change.bits ?? '7',
     tray_reading_bits: '0',
@@ -68,6 +72,7 @@ const P2S_PARTS: SlotPart[] = [
   'ams_status',
   'nozzle_diameter',
   'nozzle_info',
+  'nozzle_type',
 ];
 
 const t = (s: number) => `2026-12-18T10:00:${String(s).padStart(2, '0')}.000Z`;
@@ -211,6 +216,7 @@ describe('the slot values of the current connection', () => {
         gcode_state: 'IDLE',
         ams_status: 0,
         nozzle_diameter: '0.4',
+        nozzle_type: 'HS01',
         device: { extruder: { info: [{ snow: 0xffff }] }, nozzle: { info: [{ diameter: 0.4 }] } },
       },
       { command: 'push_status', vir_slot: [holder] },
@@ -222,7 +228,7 @@ describe('the slot values of the current connection', () => {
       missing.push(slotPartsMissing(state).length);
     });
 
-    expect(missing).toEqual([9, 6, 1, 0]);
+    expect(missing).toEqual([10, 7, 1, 0]);
   });
 
   it('need nothing the merged report does not hold: a printer without an AMS, the first report ever', () => {
@@ -247,15 +253,21 @@ describe('the slot values of the current connection', () => {
 
   it('wait for the filament-change state and the nozzle too, which the guards of the slot commands read', () => {
     // The slots themselves, new – but whether the AMS is loading, and which nozzle the K profile is for, of before.
-    const { ams_status: _status, nozzle_diameter: _diameter, device, ...slotsOnly } = full();
+    const {
+      ams_status: _status,
+      nozzle_diameter: _diameter,
+      nozzle_type: _type,
+      device,
+      ...slotsOnly
+    } = full();
     const feed = { extruder: (device as JsonObject).extruder as JsonObject };
     let state = run(connected(1), report(full(), 2), disconnected(3), connected(10));
     state = reducePrinterState(state, report({ ...slotsOnly, device: feed }, 11));
-    expect(slotPartsMissing(state)).toEqual(['ams_status', 'nozzle_diameter', 'nozzle_info']);
+    expect(slotPartsMissing(state)).toEqual(['ams_status', 'nozzle_diameter', 'nozzle_info', 'nozzle_type']);
     expect(state.slots_as_of).toBe(t(2));
 
     state = reducePrinterState(state, report({ command: 'push_status', ams_status: 256 }, 12));
-    expect(slotPartsMissing(state)).toEqual(['nozzle_diameter', 'nozzle_info']);
+    expect(slotPartsMissing(state)).toEqual(['nozzle_diameter', 'nozzle_info', 'nozzle_type']);
     state = reducePrinterState(
       state,
       report(
@@ -263,11 +275,36 @@ describe('the slot values of the current connection', () => {
         13,
       ),
     );
+    // The kind of nozzle is still the one of before the outage: a start compares the file with it.
+    expect(slotPartsMissing(state)).toEqual(['nozzle_type']);
+    expect(state.slots_as_of).toBe(t(2));
+    state = reducePrinterState(state, report({ command: 'push_status', nozzle_type: 'HH01' }, 14));
     expect(slotPartsMissing(state)).toEqual([]);
-    expect(state.slots_as_of).toBe(t(13));
+    expect(state.slots_as_of).toBe(t(14));
     // A printer whose reports never held them asks for neither.
     expect(slotPartsHeld({ ams_status: 0 })).toEqual(['ams_status']);
     expect(slotPartsHeld({ device: { nozzle: { info: { diameter: 0.4 } } } })).toEqual([]);
+  });
+
+  it("count the nozzle's values at the top as fresh while its own entry of this connection names both", () => {
+    // A firmware that sends the nozzle only in its own entry: the values at the top stay from before, read by nothing.
+    const { nozzle_diameter: _diameter, nozzle_type: _type, ...entryOnly } = full();
+    let state = run(connected(1), report(full(), 2), disconnected(3), connected(10));
+    state = reducePrinterState(state, report(entryOnly, 11));
+
+    expect(slotPartsMissing(state)).toEqual([]);
+    expect(reportPartsMissing(state, START_PARTS)).toEqual([]);
+    expect(state.slots_as_of).toBe(t(11));
+    expect(state.status).toMatchObject({ nozzle_diameter: 0.4, nozzle_type: 'HS01' });
+
+    // An entry without the type: the values at the top are read again, and they are of before the connection.
+    state = reducePrinterState(
+      state,
+      report({ command: 'push_status', device: { nozzle: { info: [{ diameter: 0.6 }] } } }, 12),
+    );
+    expect(slotPartsMissing(state)).toEqual(['nozzle_diameter', 'nozzle_type']);
+    expect(reportPartsMissing(state, START_PARTS)).toEqual(['nozzle_diameter', 'nozzle_type']);
+    expect(state.slots_as_of).toBe(t(11));
   });
 
   it('keep the time of the last report that left nothing missing: the slot list is as of then', () => {

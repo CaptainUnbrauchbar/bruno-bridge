@@ -93,10 +93,14 @@ export function slicingRoutes({ slicing, defaultLanguage }: SlicingRouteDeps) {
       tags: ['Slicing'],
       summary: 'The process profiles for slicing',
       description:
-        'The OrcaSlicer process presets on the server that fit its printer preset (the P2S with the 0.4 mm ' +
-        'nozzle): the presets the server brings (`server`) – OrcaSlicer’s own for the P2S, each without and with ' +
-        'tree supports, named after them (`0.20mm High Quality @BBL P2S (server)`) – and the owner’s own, ' +
-        'mirrored from OrcaSlicer on the desktop (`desktop`). The files are read at every call, so a preset ' +
+        'The OrcaSlicer process presets on the server **for the nozzle in the printer**: the presets the server ' +
+        'brings (`server`) – OrcaSlicer’s own for the P2S and that nozzle, each without and with tree supports, ' +
+        'named after them (`0.20mm High Quality @BBL P2S (server)`, `0.30mm Standard @BBL P2S 0.6 nozzle ' +
+        '(server)`) – and the owner’s own for it, mirrored from OrcaSlicer on the desktop (`desktop`). `nozzle` ' +
+        'names the nozzle the list is for – its diameter and whether it is a standard or a high-flow one: the ' +
+        'one the printer reports, else, while the printer is off, the one it reported last. Nobody chooses it. ' +
+        'While it is not known (`known: false`: no nozzle was ever reported, or one of a kind the bridge cannot ' +
+        'read) the list is empty and a slicing is refused. The files are read at every call, so a preset ' +
         'saved on the desktop shows as soon as its sync arrived. A preset is listed by what its files say: layer ' +
         'height and supports come from the preset and the presets it inherits as far as those are files; system ' +
         'presets are packed inside OrcaSlicer and not read. A desktop preset with the name of a server preset is ' +
@@ -152,7 +156,14 @@ export function slicingRoutes({ slicing, defaultLanguage }: SlicingRouteDeps) {
         '(`job_id`). **Nothing is released or started:** the job waits for a person’s release and the plate ' +
         'confirmation like every other. One slicing at a time: 409 while another runs. 409 also when the bridge ' +
         'does not know the plate on the bed (the model is sliced for it), does not know the slot, or the slot is ' +
-        'empty or of unknown material; 400 for a profile that does not exist (any more). What fails later – the ' +
+        'empty or of unknown material; 400 for a profile that does not exist (any more). **The model is sliced ' +
+        'for the nozzle in the printer** (`nozzle` of the profile list and of the slicing), with the printer ' +
+        'preset, the profile and the filament preset for it. Two refusals carry a code a client acts on, as ' +
+        '`details[0].path` of the 409: `slicing.nozzle_unknown` – the bridge does not know the nozzle (the ' +
+        'printer never reported one, or one of a kind it cannot read): switch the printer on; ' +
+        '`slicing.profile_wrong_nozzle` – the profile is for another nozzle than the one in the printer (the ' +
+        'nozzle was changed since the list was read): read the list again. 503 also when the server has no ' +
+        'printer preset for the nozzle. What fails later – the ' +
         'app unreachable, no STL, a model OrcaSlicer cannot slice – ends the slicing as `failed` with `error`. ' +
         '**Slicing a model again:** name the job of the earlier result as `replaces_job_id`. The bridge deletes ' +
         'that job at the moment the new result enters the queue, in the same transaction, and only if it still ' +
@@ -176,8 +187,8 @@ export function slicingRoutes({ slicing, defaultLanguage }: SlicingRouteDeps) {
         },
         503: {
           description:
-            'This bridge has no slicer set up, the server has no printer preset, or the bridge is stopping ' +
-            '(`unavailable`)',
+            'This bridge has no slicer set up, the server has no printer preset for the nozzle in the printer, ' +
+            'or the bridge is stopping (`unavailable`)',
           content: errorContent,
         },
       },

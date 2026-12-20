@@ -96,6 +96,11 @@ export type SlicerConfig = {
   profilesDir: string;
   /** OrcaSlicer's `bambu_filament_ids.json`: which system filament preset belongs to a filament ID. Read only. */
   filamentIdsFile: string;
+  /**
+   * OrcaSlicer's bundle of system presets for Bambu Lab printers (`resources/profiles/BBL.opc`): which filament
+   * preset of the P2S is for which nozzle. Read only.
+   */
+  systemPresetsFile: string;
   /** The words of the command that slices one folder, `{id}` in place of the slicing's id. Run without a shell. */
   command: string[];
   /** The words of the command that stops a slicing under way, `{id}` in place of its id. Run without a shell. */
@@ -214,6 +219,7 @@ export const SLICER_DEFAULTS = {
   baseDir: '/var/lib/bruno-slicer/base',
   profilesDir: '/var/lib/bruno-slicer/profiles',
   filamentIdsFile: '/opt/orcaslicer/current/squashfs-root/resources/printers/bambu_filament_ids.json',
+  systemPresetsFile: '/opt/orcaslicer/current/squashfs-root/resources/profiles/BBL.opc',
   command: 'systemctl start --wait bruno-slicer@{id}.service',
   stopCommand: 'systemctl stop bruno-slicer@{id}.service',
   /** The unit's own limit is about 900 s (exit code 124); the bridge's is the net behind it. */
@@ -381,6 +387,7 @@ const EnvSchema = z.object({
   SLICER_BASE_DIR: slicerPath().optional(),
   SLICER_PROFILES_DIR: slicerPath().optional(),
   SLICER_FILAMENT_IDS: slicerPath().optional(),
+  SLICER_SYSTEM_PRESETS: slicerPath().optional(),
   SLICER_COMMAND: slicerCommand().optional(),
   SLICER_STOP_COMMAND: slicerCommand().optional(),
   SLICER_TIMEOUT_S: z.coerce
@@ -510,6 +517,7 @@ function slicerConfig(data: z.infer<typeof EnvSchema>, mockHardware: boolean): S
     baseDir: dir(data.SLICER_BASE_DIR, 'base', SLICER_DEFAULTS.baseDir),
     profilesDir: dir(data.SLICER_PROFILES_DIR, 'profiles', SLICER_DEFAULTS.profilesDir),
     filamentIdsFile: data.SLICER_FILAMENT_IDS ?? SLICER_DEFAULTS.filamentIdsFile,
+    systemPresetsFile: data.SLICER_SYSTEM_PRESETS ?? SLICER_DEFAULTS.systemPresetsFile,
     command: data.SLICER_COMMAND ?? words(SLICER_DEFAULTS.command),
     stopCommand: data.SLICER_STOP_COMMAND ?? words(SLICER_DEFAULTS.stopCommand),
     timeoutSeconds: data.SLICER_TIMEOUT_S ?? SLICER_DEFAULTS.timeoutSeconds,

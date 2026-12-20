@@ -349,6 +349,14 @@ for p in $B/process/*.json; do
 done
 ```
 
+**The filament presets per nozzle:** the bridge reads which of OrcaSlicer's filament presets for the P2S is for
+which nozzle from `/opt/orcaslicer/current/squashfs-root/resources/profiles/BBL.opc` (`SLICER_SYSTEM_PRESETS`). After
+a deploy and after a new OrcaSlicer version, slice once through the bridge and read its line in the journal
+(`journalctl -u bruno-bridge | grep 'Slicing a model' | tail -1`): `filament_presets_known` must be 174 with 2.5.4.
+With 0 the bridge warns ("OrcaSlicer's filament presets could not be read from its bundle") and chooses by the
+preset names alone, which takes a wrong preset for some filaments and nozzles (`docs/ARCHITECTURE.md`, "Slicing
+service", "The filament").
+
 **Try the memory limit:** `sudo systemctl edit bruno-slicer@.service` with `[Service]` and
 `Environment=SLICER_MEMORY_MAX=48M`, then the slicing above: `out/exit_code` is 1 and `run.log` ends with
 `[systemd-run] Finished with result: oom-kill` and `[slice] memory limit of 48M reached`; through the bridge the

@@ -18,6 +18,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { NO_FILAMENT_PRESETS, readFilamentPresets } from '../../services/slicing/bundle.ts';
 import {
   machineDiameter,
   machineFlow,
@@ -48,9 +49,13 @@ export type MockSlicerOptions = {
   profilesDir: string;
   /** How long a slicing takes, so that its progress can be watched. Default 1500 ms; the tests take 0. */
   delayMs?: number;
+  /** OrcaSlicer's bundle of system presets, if there is one: the mock then knows the filament presets in it. */
+  systemPresetsFile?: string;
   /**
-   * Whether a filament preset may inherit this name. Default: a system preset of the P2S (`… @BBL P2S`) and every
-   * filament preset that is a file.
+   * Whether a filament preset may inherit this name. Default: the system presets for the P2S – those of the bundle,
+   * or without one every name built as theirs (`… @BBL P2S`, `… @BBL P2S 0.6 nozzle`) –, every filament preset that
+   * is a file, and – as OrcaSlicer itself, which takes its library's preset for a generic one it does not have –
+   * every name with `Generic` in it.
    */
   knowsPreset?: (name: string) => boolean;
 };
@@ -467,9 +472,15 @@ export function createMockSlicer(options: MockSlicerOptions): MockSlicer {
     if (!box) return fail(-6);
 
     const inherits = typeof filament.inherits === 'string' ? filament.inherits : null;
+    const bundled = options.systemPresetsFile
+      ? await readFilamentPresets(options.systemPresetsFile)
+      : NO_FILAMENT_PRESETS;
     const knows =
       options.knowsPreset ??
-      ((name: string) => / @BBL P2S$/.test(name) || library.filament.some((preset) => preset.name === name));
+      ((name: string) =>
+        (bundled.size > 0 ? bundled.has(name) : / @BBL P2S(?: \d+(?:\.\d+)? nozzle)?$/.test(name)) ||
+        name.includes('Generic') ||
+        library.filament.some((preset) => preset.name === name));
     if (inherits !== null && !knows(inherits)) return fail(-5);
 
     // What the process says, as far as its files go: the layer height and whether it generates supports.

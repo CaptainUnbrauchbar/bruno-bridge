@@ -370,8 +370,14 @@ export const en = {
     notFound: 'There is no such slicing.',
     noPreview: 'This slicing has no preview.',
     busy: 'Another model is being sliced right now. Wait until it is done, or cancel it.',
-    noMachinePreset:
-      'The server has no printer preset for the P2S with the 0.4 mm nozzle, so nothing can be sliced.',
+    noMachinePreset: (diameter: string, highFlow: boolean) =>
+      `The server has no printer preset for the P2S with the ${diameter} mm ${highFlow ? 'high-flow ' : ''}nozzle, so nothing can be sliced for it.`,
+    nozzleUnknown:
+      'The bridge does not know which nozzle is in the printer. Switch the printer on and wait until it reports its nozzle: the model is sliced for it.',
+    nozzleKindUnknown: (diameter: string) =>
+      `The printer reports a ${diameter} mm nozzle of a kind the bridge cannot read, so it does not know whether it is a standard or a high-flow one. Nothing can be sliced for it.`,
+    profileWrongNozzle: (diameter: string) =>
+      `This profile is not for the nozzle in the printer (${diameter} mm). Choose one of the profiles listed for it.`,
     unknownProfile:
       'This profile does not exist any more, or it does not fit the printer. Choose another one.',
     plateTypeUnknown:
@@ -420,7 +426,9 @@ export const en = {
     /** What a finished slicing has to say, by the code the API names (`warnings[].code`). */
     warnings: {
       filament_preset_fallback: (preset: string, used: string) =>
-        `The filament preset “${preset}” could not be loaded, so the model was sliced with “${used}”. Check the OrcaSlicer preset name of this filament type in the app.`,
+        `OrcaSlicer has no filament preset “${preset}” for this nozzle, or could not load it, so the model was sliced with “${used}”. Check the OrcaSlicer preset name of this filament type in the app.`,
+      filament_preset_unverified: (preset: string) =>
+        `The filament preset “${preset}” does not say which nozzle it is for, so it may be meant for another one. Check the result before printing, or name a preset for this nozzle on the filament type in the app.`,
       slicer_warning: (text: string) => `OrcaSlicer warns: ${text}`,
       no_preview: 'The preview of the result could not be built. The job itself is not affected.',
       replaced_job_kept: {

@@ -28,6 +28,7 @@ import {
   isSlotPart,
   namedAirductMode,
   namedStage,
+  partsSuperseded,
   reportPartsCarried,
   reportPartsHeld,
   slotPartsHeld,
@@ -123,10 +124,14 @@ function connectionChange(state: PrinterState, reachable: boolean, at: string): 
  * does every status report of the P2S on firmware 01.03). Arrays replace on a merge, so a report that carries the
  * AMS units leaves no unit and no tray of before behind: a unit it does not name is gone from the slot list, not
  * kept. Should the printer stop sending a part the merged report still holds (a firmware that drops a field, while
- * the bridge runs), the part stays missing until the bridge restarts.
+ * the bridge runs), the part stays missing until the bridge restarts – unless nothing is read from it then: the
+ * nozzle's diameter and type at the top while its own entry of this connection names both (`partsSuperseded`).
  */
 export function slotPartsMissing(state: PrinterState): SlotPart[] {
-  return slotPartsHeld(state.report).filter((part) => !state.slot_parts.includes(part));
+  const superseded = partsSuperseded(state.report, state.report_parts);
+  return slotPartsHeld(state.report).filter(
+    (part) => !state.slot_parts.includes(part) && !superseded.includes(part),
+  );
 }
 
 /**
@@ -134,8 +139,9 @@ export function slotPartsMissing(state: PrinterState): SlotPart[] {
  * connection has carried whole.
  */
 export function reportPartsMissing(state: PrinterState, parts: readonly ReportPart[]): ReportPart[] {
+  const superseded = partsSuperseded(state.report, state.report_parts);
   return reportPartsHeld(state.report).filter(
-    (part) => parts.includes(part) && !state.report_parts.includes(part),
+    (part) => parts.includes(part) && !state.report_parts.includes(part) && !superseded.includes(part),
   );
 }
 
@@ -164,7 +170,10 @@ export function reducePrinterState(state: PrinterState, event: PrinterEvent): Pr
       const reportParts = carried.length === 0 ? state.report_parts : [...state.report_parts, ...carried];
       const carriedSlots = carried.filter(isSlotPart);
       const slotParts = carriedSlots.length === 0 ? state.slot_parts : [...state.slot_parts, ...carriedSlots];
-      const current = slotPartsHeld(report).every((part) => slotParts.includes(part));
+      const superseded = partsSuperseded(report, reportParts);
+      const current = slotPartsHeld(report).every(
+        (part) => slotParts.includes(part) || superseded.includes(part),
+      );
       return {
         ...state,
         connection: { ...state.connection, last_report_at: event.at },
@@ -234,6 +243,8 @@ export function readingOf(state: PrinterState): PrinterReading {
     chamber_light: status.chamber_light,
     filament_changing: status.filament_changing,
     nozzle_diameter: status.nozzle_diameter,
+    nozzle_type: status.nozzle_type,
+    nozzle_flow: status.nozzle_flow,
     print_error: status.print_error !== null && status.print_error > 0 ? status.print_error : null,
     hms: status.hms.map((entry) => ({ ...entry })),
     detected_plate_id: status.detected_plate_id,

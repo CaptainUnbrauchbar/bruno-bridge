@@ -20,6 +20,7 @@ import {
   SlicingProfileListSchema,
   SlicingSchema,
   type Slicing,
+  type SlicingNozzleState,
 } from '../../src/shared/slicing.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { as, testApp } from '../helpers.ts';
@@ -28,6 +29,7 @@ import {
   slicingDirs,
   slot,
   writeFilamentIds,
+  writeSystemPresets,
   writePreset,
   writeServerPresets,
   type SlicingDirs,
@@ -46,11 +48,15 @@ let queue: QueueService;
 let fake: FakeAppControls;
 let slicing: SlicingService;
 let app: ReturnType<typeof testApp>;
+/** The nozzle in the printer, as the service is told it. */
+let nozzle: SlicingNozzleState;
 
 beforeEach(() => {
   dirs = slicingDirs();
   writeServerPresets(dirs.slicer.baseDir);
   writeFilamentIds(dirs.slicer.filamentIdsFile);
+  writeSystemPresets(dirs.slicer.systemPresetsFile);
+  nozzle = { diameter_mm: 0.4, flow: 'standard', known: true };
   db = openDatabase(':memory:');
   migrate(db);
   queue = createQueueService({ db, log: silentLogger });
@@ -84,6 +90,7 @@ beforeEach(() => {
       spools_stale: false,
       spools_synced_at: null,
     }),
+    nozzle: () => nozzle,
   });
   app = testApp({}, undefined, printer, { queue, jobFiles, slicing });
 });
@@ -127,6 +134,7 @@ describe('GET /api/slicing/profiles', () => {
     expect(res.status).toBe(200);
     const list = SlicingProfileListSchema.parse(await res.json());
     expect(list).toMatchObject({
+      nozzle: { diameter_mm: 0.4, flow: 'standard', known: true },
       machine: 'P2S 0.4 nozzle (server)',
       max_model_bytes: 64 * 1024 * 1024,
       formats: ['stl'],
@@ -168,6 +176,32 @@ describe('GET /api/slicing/profiles', () => {
       ['standard', null],
     ]);
   });
+
+  it('lists for the nozzle in the printer, and names it', async () => {
+    nozzle = { diameter_mm: 0.8, flow: 'high_flow', known: true };
+
+    const list = SlicingProfileListSchema.parse(await (await get('/api/slicing/profiles')).json());
+
+    expect(list).toMatchObject({
+      nozzle: { diameter_mm: 0.8, flow: 'high_flow', known: true },
+      machine: 'P2S 0.8 nozzle HF (server)',
+    });
+    expect(list.profiles.map(({ id, layer_height_mm, variant }) => [id, layer_height_mm, variant])).toEqual([
+      ['server:0.24mm Balanced Quality @BBL P2S 0.8 nozzle (server)', 0.24, 'balanced_quality'],
+    ]);
+  });
+
+  it('lists nothing while the nozzle is not known, and says so', async () => {
+    nozzle = { diameter_mm: null, flow: null, known: false };
+
+    const list = SlicingProfileListSchema.parse(await (await get('/api/slicing/profiles')).json());
+
+    expect(list).toMatchObject({
+      profiles: [],
+      nozzle: { diameter_mm: null, flow: null, known: false },
+      machine: null,
+    });
+  });
 });
 
 describe('POST /api/slicings', () => {
@@ -180,6 +214,7 @@ describe('POST /api/slicings', () => {
       filename: 'box.stl',
       status: 'done',
       profile: { id: BODY.profile_id, name: '0.20mm Standard @BBL P2S (server)' },
+      nozzle: { diameter_mm: 0.4, flow: 'standard' },
       target: BODY.target,
       spool_id: null,
       filament: {
@@ -280,6 +315,69 @@ describe('POST /api/slicings', () => {
     expect(res.status).toBe(400);
     expect(((await res.json()) as ErrorResponse).error.code).toBe('validation_error');
     expect(slicing.list().slicings).toEqual([]);
+  });
+
+  it.each([
+    [
+      'en',
+      'The bridge does not know which nozzle is in the printer. Switch the printer on and wait until it reports its nozzle: the model is sliced for it.',
+    ],
+    [
+      'de',
+      'Die Bridge weiß nicht, welche Düse im Drucker ist. Schalte den Drucker ein und warte, bis er seine Düse meldet: Das Modell wird für sie geslict.',
+    ],
+  ])('refuses a slicing while the nozzle is not known, with its code (%s)', async (language, message) => {
+    nozzle = { diameter_mm: null, flow: null, known: false };
+
+    const res = await post('/api/slicings', BODY, { 'Accept-Language': language });
+
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as ErrorResponse).error).toEqual({
+      code: 'conflict',
+      message,
+      details: [{ path: 'slicing.nozzle_unknown', message }],
+    });
+    expect(slicing.list().slicings).toEqual([]);
+  });
+
+  it.each([
+    [
+      'en',
+      'This profile is not for the nozzle in the printer (0.6 mm). Choose one of the profiles listed for it.',
+    ],
+    [
+      'de',
+      'Dieses Profil ist nicht für die Düse im Drucker (0,6 mm). Wähle eines der Profile, die dafür aufgelistet sind.',
+    ],
+  ])(
+    'refuses a profile for another nozzle than the one in the printer, with its code (%s)',
+    async (language, message) => {
+      // The list was read with the 0.4 mm nozzle in the printer; since then the nozzle was changed.
+      nozzle = { diameter_mm: 0.6, flow: 'standard', known: true };
+
+      const res = await post('/api/slicings', BODY, { 'Accept-Language': language });
+
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as ErrorResponse).error).toEqual({
+        code: 'conflict',
+        message,
+        details: [{ path: 'slicing.profile_wrong_nozzle', message }],
+      });
+      expect(slicing.list().slicings).toEqual([]);
+    },
+  );
+
+  it('says for which nozzle the server has no printer preset', async () => {
+    nozzle = { diameter_mm: 0.2, flow: 'high_flow', known: true };
+
+    const res = await post('/api/slicings', BODY, { 'Accept-Language': 'de' });
+
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as ErrorResponse).error).toEqual({
+      code: 'unavailable',
+      message:
+        'Auf dem Server fehlt das Druckerprofil für den P2S mit der 0,2-mm-High-Flow-Düse, deshalb kann dafür nichts geslict werden.',
+    });
   });
 
   it('names the field of a profile that is not there, in the language of the request', async () => {

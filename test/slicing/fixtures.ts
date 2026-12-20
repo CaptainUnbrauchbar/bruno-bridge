@@ -29,6 +29,7 @@ export function slicingDirs(): SlicingDirs {
     baseDir: join(root, 'base'),
     profilesDir: join(root, 'profiles'),
     filamentIdsFile: join(root, 'bambu_filament_ids.json'),
+    systemPresetsFile: join(root, 'BBL.opc'),
     command: ['slice', '{id}'],
     stopCommand: ['slice', '--stop', '{id}'],
     timeoutSeconds: 30,
@@ -117,6 +118,7 @@ export function writeFilamentIds(file: string): void {
         OFtest003: { bambu_id: 'GFG99', vendor: 'Generic', type: 'PETG', name: 'Generic PETG' },
         OFtest004: { bambu_id: 'GFG97', vendor: 'Generic', type: 'PCTG', name: 'Generic PCTG' },
         OFtest005: { bambu_id: 'GFU98', vendor: 'Generic', type: 'TPU-AMS', name: 'Generic TPU for AMS' },
+        OFtest006: { bambu_id: 'GFG03', vendor: 'Bambu Lab', type: 'PETG', name: 'Bambu PETG Matte' },
       },
     }),
   );
@@ -258,4 +260,129 @@ export function squareGcode(layers = 3, layerHeight = 0.2): string {
     '',
   );
   return lines.join('\n');
+}
+
+/** A text as OrcaSlicer's profile bundle stores one: its length in eight bytes, little endian, then the text. */
+export function packedText(text: string): Buffer {
+  const bytes = Buffer.from(text, 'utf8');
+  const length = Buffer.alloc(8);
+  length.writeBigUInt64LE(BigInt(bytes.length));
+  return Buffer.concat([length, bytes]);
+}
+
+/** A count in eight bytes, little endian, as the bundle writes the length of a list. */
+const count64 = (value: number) => {
+  const bytes = Buffer.alloc(8);
+  bytes.writeBigUInt64LE(BigInt(value));
+  return bytes;
+};
+
+/**
+ * The setting keys of a made-up bundle, a few of 2.5.4's: the bundle names each key once, in a table near its
+ * start, and a preset names a setting by its index there.
+ */
+export const BUNDLE_KEYS = [
+  'bottom_shell_layers',
+  'compatible_printers_condition',
+  'filament_type',
+  'filament_vendor',
+  'inherits',
+  'nozzle_temperature',
+  'required_nozzle_HRC',
+  'upward_compatible_machine',
+  'compatible_printers',
+  'filament_start_gcode',
+] as const;
+
+/** A setting of a preset as the bundle stores it: the index of its key (2 bytes), then its value. */
+export function packedSetting(key: (typeof BUNDLE_KEYS)[number], value: Buffer): Buffer {
+  const index = Buffer.alloc(2);
+  index.writeUInt16LE(BUNDLE_KEYS.indexOf(key));
+  return Buffer.concat([index, value]);
+}
+
+/** A list of texts as a setting's value: the number of entries (8 bytes), then the entries. */
+export const packedList = (texts: readonly string[]) =>
+  Buffer.concat([count64(texts.length), ...texts.map(packedText)]);
+
+/** The start of a bundle: its magic, the vendor and the version, and the table of setting keys. */
+export function bundleHead(keys: readonly string[] = BUNDLE_KEYS): Buffer {
+  return Buffer.concat([
+    Buffer.from('ZCRO\u0002\u0000\u0000\u0000', 'latin1'),
+    count64(0),
+    Buffer.from([0xff, 0xe3, 0x00, 0x4f, 2, 0, 0, 0]),
+    packedText('BBL'),
+    packedText('2.8.0.16'),
+    count64(keys.length),
+    ...keys.map(packedText),
+  ]);
+}
+
+/**
+ * A filament preset as it stands in the bundle: its name, the path of its file, then its own settings – their
+ * number (4 bytes), `compatible_printers` with the printer presets it is for among them. `file`: the file's name
+ * where it differs from the preset's (a name with a `/`). `settings`: more settings, after `compatible_printers`.
+ */
+export function packedFilament(
+  name: string,
+  printers: readonly string[] | null,
+  file = name,
+  settings: readonly Buffer[] = [],
+): Buffer {
+  const own = [
+    ...(printers === null ? [] : [packedSetting('compatible_printers', packedList(printers))]),
+    packedSetting('filament_start_gcode', packedList(['; filament start gcode\n'])),
+    packedSetting('filament_vendor', packedText('Bambu Lab')),
+    ...settings,
+  ];
+  const number = Buffer.alloc(4);
+  number.writeUInt32LE(own.length);
+  return Buffer.concat([
+    packedText('GFSA00_00'),
+    packedText(name),
+    packedText(`filament/${file}.json`),
+    number,
+    ...own,
+    Buffer.from([0, 0, 0x24, 0x40, 0, 0, 0, 0, 0, 0, 0x28, 0x40]),
+  ]);
+}
+
+/** A bundle of filament presets for the P2S: `[name, the nozzles it lists]`. */
+export function filamentBundle(presets: readonly (readonly [string, readonly number[]])[]): Buffer {
+  return Buffer.concat([
+    bundleHead(),
+    ...presets.map(([name, nozzles]) =>
+      packedFilament(
+        name,
+        nozzles.map((nozzle) => `Bambu Lab P2S ${nozzle.toFixed(1)} nozzle`),
+      ),
+    ),
+  ]);
+}
+
+/**
+ * Some of OrcaSlicer 2.5.4's filament presets for the P2S with the nozzles each lists, as its bundle says: enough
+ * for the filaments of these tests.
+ */
+export const SYSTEM_FILAMENTS: readonly (readonly [string, readonly number[]])[] = [
+  ['Bambu PLA Basic @BBL P2S', [0.4]],
+  ['Bambu PLA Basic @BBL P2S 0.2 nozzle', [0.2]],
+  ['Bambu PLA Basic @BBL P2S 0.6 nozzle', [0.6]],
+  ['Bambu PLA Basic @BBL P2S 0.8 nozzle', [0.8]],
+  ['Bambu PETG Matte @BBL P2S 0.2 nozzle', [0.2]],
+  ['Bambu PETG Matte @BBL P2S 0.4 nozzle', [0.4]],
+  ['Bambu PETG Matte @BBL P2S 0.6 nozzle', [0.6]],
+  ['Bambu PETG Matte @BBL P2S 0.8 nozzle', [0.8]],
+  ['Generic PLA @BBL P2S', [0.4, 0.6, 0.8]],
+  ['Generic PLA @BBL P2S 0.2 nozzle', [0.2]],
+  ['Generic PETG @BBL P2S', [0.4, 0.6, 0.8]],
+  ['Generic PETG @BBL P2S 0.2 nozzle', [0.2]],
+  ['Generic PCTG @BBL P2S', [0.4, 0.6, 0.8]],
+  ['Generic TPU for AMS @BBL P2S', [0.4, 0.6, 0.8]],
+];
+
+/** Writes OrcaSlicer's bundle of system presets, as far as the bridge reads it. */
+export function writeSystemPresets(file: string, presets = SYSTEM_FILAMENTS): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, filamentBundle(presets));
 }

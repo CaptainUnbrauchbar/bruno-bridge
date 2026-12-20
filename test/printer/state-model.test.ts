@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { decodeFeed, decodeStatus, unpackTemperature } from '../../src/services/printer/model.ts';
+import {
+  decodeFeed,
+  decodeNozzleFlow,
+  decodeStatus,
+  unpackTemperature,
+} from '../../src/services/printer/model.ts';
 import { classifyMessage, mergeReport, type JsonObject } from '../../src/services/printer/report.ts';
 import {
   initialPrinterState,
@@ -314,6 +319,103 @@ describe('the state model', () => {
     expect(idle.speed_level).toBeNull();
     expect(idle.chamber_light).toBe(true);
     expect(idle.filament_changing).toBe(false);
+  });
+
+  describe('the nozzle', () => {
+    const nozzle = (print: JsonObject) => {
+      const { nozzle_diameter, nozzle_type, nozzle_flow } = decodeStatus(print);
+      return [nozzle_diameter, nozzle_type, nozzle_flow];
+    };
+
+    it('is read with its code as the P2S sends it, the standard one it comes with', () => {
+      // As in every recording: both places name it.
+      const p2s = {
+        nozzle_diameter: '0.4',
+        nozzle_type: 'HS01',
+        device: { nozzle: { exist: 1, info: [{ id: 0, diameter: 0.4, type: 'HS01', wear: 0 }] } },
+      };
+
+      expect(nozzle(p2s)).toEqual([0.4, 'HS01', 'standard']);
+    });
+
+    it('takes the diameter and the code from the same place: the nozzle’s own entry first', () => {
+      expect(
+        nozzle({ nozzle_type: 'HS01', device: { nozzle: { info: [{ diameter: 0.8, type: 'HH01' }] } } }),
+      ).toEqual([0.8, 'HH01', 'high_flow']);
+      // Where both places name both and differ, the entry's pair – never its diameter with the other code.
+      expect(
+        nozzle({
+          nozzle_diameter: '0.4',
+          nozzle_type: 'HS01',
+          device: { nozzle: { info: [{ diameter: 0.8, type: 'HH01' }] } },
+        }),
+      ).toEqual([0.8, 'HH01', 'high_flow']);
+      // The entry names one of them: the pair at the top.
+      expect(
+        nozzle({
+          nozzle_diameter: '0.6',
+          nozzle_type: 'HH00',
+          device: { nozzle: { info: [{ diameter: 0.4 }] } },
+        }),
+      ).toEqual([0.6, 'HH00', 'high_flow']);
+      expect(nozzle({ nozzle_diameter: '0.6', nozzle_type: 'HH00' })).toEqual([0.6, 'HH00', 'high_flow']);
+    });
+
+    it('never takes the code of one place to the diameter of another: no type then', () => {
+      expect(nozzle({ nozzle_diameter: '0.6', device: { nozzle: { info: [{ diameter: 0.6 }] } } })).toEqual([
+        0.6,
+        null,
+        null,
+      ]);
+      expect(nozzle({ nozzle_diameter: '0.6', device: { nozzle: { info: [{ type: 'HS01' }] } } })).toEqual([
+        0.6,
+        null,
+        null,
+      ]);
+      expect(nozzle({ nozzle_type: 'HS01', device: { nozzle: { info: [{ diameter: 0.8 }] } } })).toEqual([
+        0.8,
+        null,
+        null,
+      ]);
+    });
+
+    it.each([
+      // The second character is the flow type, the last two the material.
+      ['HS00', 'standard'],
+      ['HS01', 'standard'],
+      ['HS05', 'standard'],
+      ['HA01', 'standard'],
+      ['HX01', 'standard'],
+      ['hs01', 'standard'],
+      ['HH00', 'high_flow'],
+      ['HH01', 'high_flow'],
+      ['HE01', 'high_flow'],
+      // Kinds OrcaSlicer slices with settings of their own, for which the server has no preset.
+      ['HU01', null],
+      ['HB01', null],
+      // A letter nobody knows, no code of four characters, the material in words (older printers), nothing.
+      ['HZ01', null],
+      ['HS1', null],
+      ['HS0100', null],
+      ['hardened_steel', null],
+      ['N/A', null],
+      ['', null],
+      [null, null],
+    ])(
+      'reads the flow type of the code %s as %s, and never takes an unknown one for standard',
+      (type, flow) => {
+        expect(decodeNozzleFlow(type)).toBe(flow);
+      },
+    );
+
+    it('is unknown where the printer says nothing', () => {
+      expect(nozzle({})).toEqual([null, null, null]);
+      expect(nozzle({ nozzle_type: 12, device: { nozzle: { info: [{ type: null }] } } })).toEqual([
+        null,
+        null,
+        null,
+      ]);
+    });
   });
 });
 

@@ -215,6 +215,21 @@ describe('the state model on the recordings', () => {
     });
   });
 
+  describe('the nozzle', () => {
+    it.each(['session', 'print-ams', 'print-external', 'hms-extruder-overload'])(
+      'is the 0.4 mm standard nozzle with the code HS01 in every report of %s',
+      (label) => {
+        const seen = new Set(
+          replay(label)
+            .filter((step) => step.state.status !== null)
+            .map(({ reading }) => `${reading.nozzle_diameter} ${reading.nozzle_type} ${reading.nozzle_flow}`),
+        );
+
+        expect([...seen]).toEqual(['0.4 HS01 standard']);
+      },
+    );
+  });
+
   // 2026-12-20, a PCTG print paused by "the extrusion motor is overloaded" (0300-801E); the recording begins three
   // minutes later, the tool head opened and the hot end unplugged, in a pause with 0300-8008. The umbrella repo's
   // docs/HARDWARE.md has the whole sequence.
