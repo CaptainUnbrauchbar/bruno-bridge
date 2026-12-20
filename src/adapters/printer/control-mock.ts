@@ -33,14 +33,17 @@ import type { ExternalSpool, PrinterReading, PrinterStateName, SpeedLevel } from
 import type { KProfileResult } from '../../shared/slots.ts';
 import {
   buildAmsFilamentSettingCommand,
+  buildExternalHolderResetCommand,
   validateAmsSlotAddress,
   validateSlotAddress,
   type SlotAddress,
   type SlotSetting,
 } from '../../services/printer/commands.ts';
 import {
+  externalHolderEmpty,
   findSlot,
   prepareStart,
+  requireClearableExternalHolder,
   requireFeederSlot,
   requireWritableSlot,
   type FeederPrinter,
@@ -100,8 +103,8 @@ export const MOCK_K_PROFILES: readonly KProfile[] = [
   },
 ];
 
-/** What the mock wrote into a slot. */
-type SlotOverride = { setting: SlotSetting; caliIdx: number };
+/** What the mock wrote into a slot; `setting` `null`: the external holder reset to empty. */
+type SlotOverride = { setting: SlotSetting | null; caliIdx: number | null };
 
 /** The spool ID of an original Bambu spool pushed into the mock's AMS without one: no spool of the fake app has it. */
 export const MOCK_INSERTED_TRAY_UUID = 'AB12CD34EF56AB12CD34EF56AB12CD34';
@@ -247,11 +250,11 @@ function slotOf(
     ...address,
     state,
     present: external ? (position.in_use ? true : null) : position.present,
-    tray_type: override?.setting.tray_type ?? position.material,
-    tray_info_idx: override?.setting.tray_info_idx ?? position.filament_id ?? null,
-    tray_color: override?.setting.tray_color ?? (color && color.length === 6 ? `${color}FF` : color),
-    nozzle_temp_min: override?.setting.nozzle_temp_min ?? null,
-    nozzle_temp_max: override?.setting.nozzle_temp_max ?? null,
+    tray_type: override?.setting?.tray_type ?? position.material,
+    tray_info_idx: override?.setting?.tray_info_idx ?? position.filament_id ?? null,
+    tray_color: override?.setting?.tray_color ?? (color && color.length === 6 ? `${color}FF` : color),
+    nozzle_temp_min: override?.setting?.nozzle_temp_min ?? null,
+    nozzle_temp_max: override?.setting?.nozzle_temp_max ?? null,
     tray_uuid: uuid,
     tag_uid: tagUid,
     cali_idx: override?.caliIdx ?? (position.material === null ? null : DEFAULT_CALI_IDX),
@@ -308,6 +311,7 @@ export function slotsOfReading(
 /** A position of the reading with what the mock wrote into it. */
 function withOverride<T extends ExternalSpool>(position: T, override: SlotOverride | undefined): T {
   if (!override) return position;
+  if (override.setting === null) return { ...position, ...NOTHING };
   return {
     ...position,
     material: override.setting.tray_type,
@@ -726,6 +730,25 @@ export function createSimulatedPrinterControl({
         cali_idx: choice.cali_idx,
       });
       return { confirmed_at: now(), k_profile: kProfile, nozzle_diameter: reading.nozzle_diameter ?? null };
+    },
+
+    async clearExternalHolder() {
+      const reading = requireReachable();
+      requireIdle();
+      // As the real service: never during a filament change (the mock's own, or one it simulates).
+      if (extended.filamentChanging()) throw conflict((m) => m.control.filamentChanging);
+      const holder = requireClearableExternalHolder({ state: reading.state, slots: detailsOf(reading) });
+      if (!holder) throw unavailable((m) => m.slots.printerUnknown);
+      if (externalHolderEmpty(holder)) return { status: 'already_empty', at: null };
+      // What the real printer gets; the simulated one takes it at once.
+      buildExternalHolderResetCommand('mock');
+      slotOverrides.set(slotKey(EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID), { setting: null, caliIdx: null });
+      log.info('Simulated printer confirmed command', {
+        command: 'ams_filament_setting',
+        ams_id: EXTERNAL_AMS_ID,
+        tray_id: EXTERNAL_TRAY_ID,
+      });
+      return { status: 'cleared', at: now() };
     },
 
     async checkSlotFeed(address) {

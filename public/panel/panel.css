@@ -823,6 +823,11 @@ svg.i {
   padding: 10.5px 11.5px;
 }
 
+/* A released job waits for the plate alone: the gate turns teal (to-do release-plate-clearance-prompt) */
+.queue-top.is-ready.is-armed {
+  border-color: var(--mark);
+}
+
 .top-inline {
   display: flex;
   align-items: center;
@@ -1406,6 +1411,12 @@ svg.i {
   color: var(--warn);
 }
 
+/* A released job waiting for the plate points to the hold in the gate above */
+.q-line.is-next {
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+
 /* History: one row per ended job, a tap opens its details */
 .h-row {
   flex: none;
@@ -1584,6 +1595,11 @@ svg.i {
 
 .modal-btn-primary {
   flex: 1.5;
+}
+
+/* The plate check after a release: its hold as tall as the gate's */
+#mj-work-actions .plate-hold {
+  min-height: 56px;
 }
 
 /* The run-out prompt: one line per spool that will likely run out */

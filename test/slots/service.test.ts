@@ -9,10 +9,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFakeApp, FAKE_APP_SPOOLS } from '../../src/adapters/app/fake.ts';
 import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
-import { AppError, gatewayTimeout } from '../../src/lib/errors.ts';
+import { AppError, conflict, gatewayTimeout } from '../../src/lib/errors.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import {
   createReadOnlyPrinterControl,
+  slotsAwaitedError,
   type PrinterControlService,
   type SlotWriteResult,
   type WriteSlotInput,
@@ -74,15 +75,23 @@ function fakeSource(initial: SlotObservation | null) {
   };
 }
 
-/** A control service whose `writeSlot` records the call and answers what the test says. */
-function fakeControl(answer: (input: WriteSlotInput) => Promise<SlotWriteResult>) {
+/**
+ * A control service whose `writeSlot` records the call and answers what the test says; `clearExternalHolder` is the
+ * read-only one's (503) unless the test gives its own.
+ */
+function fakeControl(
+  answer: (input: WriteSlotInput) => Promise<SlotWriteResult>,
+  clear?: PrinterControlService['clearExternalHolder'],
+) {
   const calls: WriteSlotInput[] = [];
+  const readOnly = createReadOnlyPrinterControl(silentLogger);
   const control: PrinterControlService = {
-    ...createReadOnlyPrinterControl(silentLogger),
+    ...readOnly,
     writeSlot: (input) => {
       calls.push(input);
       return answer(input);
     },
+    clearExternalHolder: clear ?? readOnly.clearExternalHolder,
   };
   return { control, calls };
 }
@@ -114,6 +123,7 @@ async function setup(
     readOnly?: boolean;
     slots?: SlotDetail[] | null;
     answer?: (input: WriteSlotInput) => Promise<SlotWriteResult>;
+    clear?: PrinterControlService['clearExternalHolder'];
     appOff?: boolean;
     log?: typeof silentLogger;
     /** The printer works on a print (`SlotObservation.printActive`). */
@@ -141,7 +151,7 @@ async function setup(
       ? null
       : { slots: options.slots ?? SLOTS, fresh: true, printActive: options.printActive ?? false },
   );
-  const { control, calls } = fakeControl(options.answer ?? (() => Promise.resolve(written)));
+  const { control, calls } = fakeControl(options.answer ?? (() => Promise.resolve(written)), options.clear);
   const service = createSlotService({
     db,
     source: feed.source,
@@ -604,7 +614,13 @@ describe('releasing', () => {
     await service.assign(at(0, 0), PETG);
     calls.length = 0;
 
-    expect(service.release(at(0, 0))).toMatchObject({ ams_id: 0, tray_id: 0, assignment: null, spool: null });
+    expect(await service.release(at(0, 0))).toMatchObject({
+      ams_id: 0,
+      tray_id: 0,
+      assignment: null,
+      spool: null,
+      printer_reset: null,
+    });
     expect(calls).toEqual([]);
     expect(events.at(-1)).toEqual({
       kind: 'released',
@@ -615,8 +631,89 @@ describe('releasing', () => {
       reason: 'released',
     });
     // Again: answered as it is.
-    expect(service.release(at(0, 0)).assignment).toBeNull();
-    expect(service.release(at(255, 254)).external).toBe(true);
+    expect((await service.release(at(0, 0))).assignment).toBeNull();
+    expect((await service.release(at(255, 254))).external).toBe(true);
+  });
+
+  it('never asks the printer to reset an AMS slot', async () => {
+    const clear = vi.fn(() => Promise.resolve({ status: 'cleared' as const, at: '2026-12-18T12:00:03Z' }));
+    const { service } = await setup({ clear });
+    await service.assign(at(0, 0), PETG);
+
+    expect((await service.release(at(0, 0))).printer_reset).toBeNull();
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  it('resets the external holder at the printer, then forgets its spool', async () => {
+    let assignedDuringReset: unknown = 'not asked';
+    const box: { service?: Awaited<ReturnType<typeof setup>>['service'] } = {};
+    const clear = vi.fn(() => {
+      assignedDuringReset = box.service?.list().slots.find((s) => s.external)?.assignment?.spool_id;
+      return Promise.resolve({ status: 'cleared' as const, at: '2026-12-18T12:00:03Z' });
+    });
+    const { service, events } = await setup({ clear });
+    box.service = service;
+    await service.assign(at(255, 254), PETG);
+
+    const released = await service.release(at(255, 254));
+    expect(clear).toHaveBeenCalledTimes(1);
+    // The reset comes first: a refusal keeps the assignment.
+    expect(assignedDuringReset).toBe(PETG);
+    expect(released).toMatchObject({
+      external: true,
+      assignment: null,
+      printer_reset: { status: 'cleared', at: '2026-12-18T12:00:03Z' },
+    });
+    expect(events.at(-1)).toMatchObject({ kind: 'released', ams_id: 255, tray_id: 254, reason: 'released' });
+    // Without an assignment too: the way out for a holder that still shows what an assignment wrote.
+    expect((await service.release(at(255, 254))).printer_reset?.status).toBe('cleared');
+    expect(clear).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the external holder assigned when the reset is refused (it feeds, a print may load it)', async () => {
+    const clear = vi.fn(() => Promise.reject(conflict((m) => m.slots.externalPrinting)));
+    const { service, events } = await setup({ clear });
+    await service.assign(at(255, 254), PETG);
+    const before = events.length;
+
+    const error = await rejection(service.release(at(255, 254)));
+    expect(error.status).toBe(409);
+    expect(text(error)).toContain('after the print');
+    expect(service.list().slots.find((s) => s.external)?.assignment?.spool_id).toBe(PETG);
+    expect(events.length).toBe(before);
+  });
+
+  it('keeps the external holder assigned in the seconds after a reconnect (awaiting_slots), for a retry', async () => {
+    const clear = vi.fn(() => Promise.reject(slotsAwaitedError()));
+    const { service, events } = await setup({ clear });
+    await service.assign(at(255, 254), PETG);
+    const before = events.length;
+
+    const error = await rejection(service.release(at(255, 254)));
+    expect(error.status).toBe(503);
+    expect(error.details?.[0]?.path).toBe('slots.awaiting_slots');
+    expect(service.list().slots.find((s) => s.external)?.assignment?.spool_id).toBe(PETG);
+    expect(events.length).toBe(before);
+  });
+
+  it('forgets the external holder’s spool when the printer cannot be reached or does not show it empty', async () => {
+    const { log, lines } = capturingLogger();
+    const unreachable = await setup({ log });
+    await unreachable.service.assign(at(255, 254), PETG);
+    expect(await unreachable.service.release(at(255, 254))).toMatchObject({
+      assignment: null,
+      printer_reset: { status: 'not_sent', at: null },
+    });
+    expect(lines.some((line) => line.msg.includes('without resetting it'))).toBe(true);
+
+    const ignored = await setup({
+      clear: () => Promise.resolve({ status: 'not_confirmed' as const, at: null }),
+    });
+    await ignored.service.assign(at(255, 254), PETG);
+    expect(await ignored.service.release(at(255, 254))).toMatchObject({
+      assignment: null,
+      printer_reset: { status: 'not_confirmed', at: null },
+    });
   });
 
   it('refuses a slot that is neither reported nor assigned', async () => {
@@ -753,7 +850,7 @@ describe('the watcher', () => {
     const { log, lines } = capturingLogger();
     const { service } = await setup({ log });
     await service.assign(at(0, 0), PETG);
-    service.release(at(0, 0));
+    await service.release(at(0, 0));
 
     expect(lines.map((line) => [line.msg, line.spool_id, line.reason ?? line.source])).toEqual([
       ['Assigned a spool to a slot', PETG, 'manual'],
@@ -1052,7 +1149,7 @@ describe('the OrcaSlicer preset per slot', () => {
     expect(presets(service)[0]).toBeNull();
     feed.report(WRITTEN);
     expect(presets(service)[0]).toBe('eSUN PETG @BBL P2S');
-    service.release(at(0, 0));
+    await service.release(at(0, 0));
     expect(presets(service)[0]).toBeNull();
 
     // The replay of a recording over the same database: its slots are no printer's now.

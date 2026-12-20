@@ -51,4 +51,12 @@ SOFTWARE.
 
 - **OpenBambuAPI** (https://github.com/Doridian/OpenBambuAPI, `mqtt.md`, GFDL-1.3): the printer's MQTT commands and
   report fields (`gcode_line`, the fields `target`, `curr_temp` and `tar_temp` of `ams_change_filament`, the fan
-  report fields). Facts only; no text of it is reproduced.
+  report fields, and the empty external tray – `tray_type` and `tray_info_idx` "", temperatures "0" – behind the
+  reset of the external holder). Facts only; no text of it is reproduced.
+- **Bambu Studio** (https://github.com/bambulab/BambuStudio, AGPL-3.0; `src/slic3r/GUI/AMSMaterialsSetting.cpp` and
+  `DeviceManager.cpp` on `master`, read on 2026-12-20): the values its "Reset" of a filament position sends in
+  `ams_filament_setting` (`tray_info_idx`, `setting_id` and `tray_type` empty, `tray_color` `FFFFFF00`, both nozzle
+  temperatures 0), used by the reset of the external holder (`EXTERNAL_RESET_SETTING` in
+  `src/services/printer/commands.ts`). Protocol facts only: no code, structure or comment was copied.
+- **ha-bambulab** (above): its `set_filament` service writes the external spool with `slot_id` 0, as the bridge does;
+  it has no reset of its own. Nothing more taken.

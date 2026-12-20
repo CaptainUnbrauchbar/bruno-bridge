@@ -217,6 +217,12 @@ export const en = {
       `A print is running from this slot, so the bridge writes nothing to it now. During the print it takes only a spool with the material and filament ID the slot is set to (${slotSetting}); this spool has ${spoolSetting}. Use a matching spool, or assign this one after the print.`,
     printFeedsUnknown:
       'A print is running from this slot, so the bridge writes nothing to it now, and the printer reports no material and filament ID for the slot to compare the spool with. Assign the spool after the print.',
+    externalPrinting:
+      'A print is running, so the bridge does not reset the filament setting of the external holder now. Remove the assignment after the print.',
+    externalStateUnknown:
+      'The printer reports a state the bridge does not know, so it does not reset the external holder now. Remove the assignment once the printer is idle.',
+    externalLoaded:
+      'Filament from the external holder is loaded in the printer. Unload it first, then remove the assignment.',
     slotEmpty: 'There is no spool in this slot.',
     slotNotReady: 'The AMS is still reading this slot. Wait a moment and try again.',
     spoolWithoutMaterial: (name: string) => `The spool “${name}” has no material. Set it in the app first.`,

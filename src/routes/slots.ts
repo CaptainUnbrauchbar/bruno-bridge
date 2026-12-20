@@ -22,6 +22,7 @@ import {
   SlotListSchema,
   SlotMockInsertSchema,
   SlotParamSchema,
+  SlotReleaseResultSchema,
   SlotRereadResultSchema,
   SlotSchema,
 } from '../shared/slots.ts';
@@ -121,21 +122,37 @@ export function slotRoutes({ slots, mock = null }: SlotRouteDeps) {
       tags: ['Slots'],
       summary: 'Forget the spool of a slot',
       description:
-        'Forgets which spool sits in the slot; nothing is sent to the printer. A slot without an assignment is ' +
-        'answered as it is. The bridge also forgets an AMS slot’s spool by itself once the AMS reports the slot ' +
-        'empty, never the external holder’s, which has no sensor.',
+        'Forgets which spool sits in the slot. For an AMS slot nothing is sent to the printer: the bridge also ' +
+        'forgets its spool by itself once the AMS reports the slot empty. The external holder has no sensor, so ' +
+        'the printer keeps the filament setting the assignment wrote: its release also sends ' +
+        '`ams_filament_setting` with empty values (no material, no filament ID, temperatures 0) once, unless the ' +
+        'holder reports empty already, and waits up to 10 s for a report showing it empty; `printer_reset` says ' +
+        'how that ended (`null` for an AMS slot). The external holder is reset with or without an assignment. ' +
+        'Refused (409, the assignment stays) unless the printer is in a known idle state (idle, finished, ' +
+        'failed: never during a print, never in a state the bridge does not know), while it feeds from the ' +
+        'external holder, during a filament change and while another printer command waits; 503 (the ' +
+        'assignment stays) in the seconds after a reconnect, before the printer has reported the slots. A ' +
+        'printer that is unreachable or silent, or that does not show the holder empty, does not keep the ' +
+        'assignment: `printer_reset.status` `not_sent` or `not_confirmed`. An AMS slot without an assignment is ' +
+        'answered as it is.',
       request: { params: SlotParamSchema },
       responses: {
-        200: jsonContent(SlotSchema, 'The slot afterwards'),
+        200: jsonContent(
+          SlotReleaseResultSchema,
+          'The slot afterwards, with the reset of the external holder',
+        ),
         400: errorResponses[400],
         404: { description: 'The printer reports no such slot (`not_found`)', content: errorContent },
+        409: errorResponses[409],
         503: {
-          description: 'The bridge replays a recording, whose slots cannot be changed (`unavailable`)',
+          description:
+            'The bridge replays a recording, whose slots cannot be changed, or the printer has not reported the ' +
+            'slots since the connection was made (external holder; `unavailable`)',
           content: errorContent,
         },
       },
     }),
-    (c) => c.json(service().release(c.req.valid('param')), 200),
+    async (c) => c.json(await service().release(c.req.valid('param')), 200),
   );
 
   const amsSlotErrors = {

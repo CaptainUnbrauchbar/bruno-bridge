@@ -653,7 +653,22 @@ when they need it. Read the section of the area you change; keep it current in t
   per spool the slot, the material, what is left and what the queue needs (`runoutLines`, a Bambu estimate marked;
   a spool that only falls short of the reserve of 20 g says "tight", and the title too when every spool is: `runoutTitle`),
   that the spool can be swapped during the print, **Release anyway** (or **Start anyway**) on the left, away from
-  Release, and **Cancel**; the confirm sends the same release with `acknowledge_runout: true` (`jobRetry`). A refused
+  Release, and **Cancel**; the confirm sends the same release with `acknowledge_runout: true` (`jobRetry`). **The
+  plate check after a release** (to-do `release-plate-clearance-prompt`, owner 2026-12-20): once a release (after its
+  run-out prompt, if the bridge asked one) leaves the job released while the plate is what its start waits for – it
+  is the job the confirmation starts and only the plate (`occupied` or `unknown`) stands between it and its start,
+  `waitsForPlate` over the job as the release answered it, `plateCheckOpens` –, its details turn into the plate check
+  at once (no closing and opening): the plate's state, the gate's guide and warm bed, the teal line "“x” is released
+  and starts once the plate is clear.", **Later** and the gate's holds, 1 s each, with the same `POST
+  /api/plate/confirm` and outcomes: **Plate is clear** and, after a print of the queue, **Print failed**
+  (`plateCheckHolds`, `plateConfirmOutcome`). A hold is tied to the check it began on: it stops when the check closes,
+  shows another job, or its job is no longer the one a confirmation starts (`plateCheckHoldBlock`, on top of the gate's
+  `plateHoldBlock`). The details close once the bridge confirmed; a refusal keeps them open, its message in the
+  banner. Not while another sheet is open; it closes by itself once the plate is no longer what the job waits for
+  (`plateCheckDone`, not before the queue after the release was read). It only asks: the plate becomes `clear` by a
+  hold alone. A job released with **Later**, or from the app, stays marked
+  while it waits: its card turns teal with the line "Waits for the plate: hold “Plate is clear” above", and the gate's
+  green border turns teal (a plate in doubt or after a failed print keeps its amber or red). A refused
   release (`releaseRefusal`) shows the blockers (the job keeps the fresh result; the note
   goes once a re-check gives another result: `preflightKey`) or, for a changed filament mapping, the bridge's
   message above the new mapping with the button still there for a second release; any other failure the bridge's
@@ -1911,7 +1926,37 @@ when they need it. Read the section of the area you change; keep it current in t
       `requireFitsPrint` answer the same for the load window. The `unverified` mark is in memory: after a restart
       of the bridge in the middle of such a print the watcher may end the assignment by the old tag fields – the
       rest of the print is then booked without a spool, never to a wrong one.
-    - **Release** (`DELETE`): forgets the assignment; nothing is sent to the printer.
+    - **Release** (`DELETE`): forgets the assignment. For an AMS slot nothing is sent to the printer (the AMS
+      reports its spool by itself). **The external holder** (to-do `external-holder-release-clears-printer`, owner
+      2026-12-19) has no sensor, so the printer kept the filament setting the assignment wrote, and the panel and the
+      app showed it as an unassigned spool: its release first resets the holder at the printer
+      (`clearExternalHolder`) – with or without an assignment – and only then forgets. The reset sends
+      `ams_filament_setting` addressed as the assignment writes the holder (`ams_id` 255, `tray_id` 0, `slot_id` 0)
+      with `tray_info_idx` "", `tray_type` "", `tray_color` `FFFFFF00`, `nozzle_temp_min` 0 and `nozzle_temp_max` 0
+      (`EXTERNAL_RESET_SETTING`), once, and counts it as done when a later report shows the holder with neither a
+      material nor a filament ID (10 s). Nothing is sent to a holder that reports empty already (`already_empty`).
+      **Refused** (409, the assignment stays, `requireClearableExternalHolder`, shared with the mock) – deny by
+      default: only in a known idle state (idle, finished, failed). So never during a print (preparing, printing,
+      paused; `externalPrinting`: remove the assignment after the print), whichever slot it feeds from – a print
+      started from the screen or a slicer may use the holder later – never in a state the bridge does not know
+      (`unknown`: an unnamed `gcode_state` such as INIT, or none; `externalStateUnknown`), never while the printer
+      feeds from the holder (loaded; `externalLoaded`: unload first), never during a filament change or while another
+      command waits. In the seconds after a reconnect, before the printer has reported the slots, it is refused with
+      503 `awaiting_slots` and **the assignment stays** (try again; panel and app show the hint). **A printer that
+      ignores or refuses it** (the report still shows a material or a filament ID after 10 s, a `FAIL` answer, a lost
+      connection, a failed publish) is logged with what the holder still shows and answered `not_confirmed`; the
+      bridge never sends it again by itself. A printer that is unreachable or silent (no report within 10 s), or
+      whose report does not name the holder, gets nothing (`not_sent`). **In both cases the assignment is forgotten
+      all the same**; `printer_reset` in the answer says how it ended, and the panel and the app say so. **Sources of the values:** the
+      reset Bambu Studio sends for a position (its AMS material settings' "Reset", and its own reset of a holder
+      with an unknown preset: empty `tray_info_idx`, `setting_id` and `tray_type`, colour `FFFFFF00` or `FFFFFFFF`,
+      temperatures 0 – read as protocol facts only, AGPL, no code taken), and the empty external tray OpenBambuAPI
+      documents in `mqtt.md` (`tray_type` "", `tray_info_idx` "", `tray_color` `00000000`, temperatures "0").
+      The bridge leaves out `setting_id`, as for every slot write (spike B), and the colour has no meaning without a
+      material: the model shows no material and no colour for the holder then. **Not tried at the P2S yet.**
+      **Live test:** `docs/PRINTER_TESTS.md`, last section (through the kiosk proxy on the server, after a print:
+      `DELETE /api/slots/255/254`, then `printer_reset.status` `cleared` and `GET /api/printer` with the holder's
+      material and filament ID `null`).
     - **Read-only** for the replay (`MOCK_PRINTER=replay`, the service's `readOnly`): the slots of a recording are
       no printer's now, so the watcher does not start and `PUT` and `DELETE` answer 503.
     - **Watcher** (fresh slot values only: every status report of a reachable printer once its connection's
@@ -1946,7 +1991,8 @@ when they need it. Read the section of the area you change; keep it current in t
     name is listed while it has an assignment; `reported.remain_percent` is a Bambu spool's fill level as the AMS
     estimates it (`null` for any other spool and while it estimates). `PUT /api/slots/{ams_id}/{tray_id}` with
     `{ spool_id }` – `{ slot, k_profile }`.
-    `DELETE /api/slots/{ams_id}/{tray_id}` – the slot afterwards. `POST /api/slots/{ams_id}/{tray_id}/check` –
+    `DELETE /api/slots/{ams_id}/{tray_id}` – the slot afterwards with `printer_reset` (`{ status, at }` for the
+    external holder: `cleared`, `already_empty`, `not_confirmed` or `not_sent`; `null` for an AMS slot). `POST /api/slots/{ams_id}/{tray_id}/check` –
     `{ moved_at, finished_at, slot }`; `POST /api/slots/{ams_id}/{tray_id}/reread` – `{ started_at, finished_at,
     slot }` (under `/api/slots`, not `/api/printer`: they act on one slot, answer with its `Slot` view and its
     assignment, and need the same token kinds as the slot routes). The live WebSocket sends `slots` messages to the

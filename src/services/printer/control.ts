@@ -21,6 +21,12 @@
 //     another command waits, and for an AMS slot only once the AMS reports it present and ready (`state` 11). The
 //     K profile is the printer's own one for the filament ID and the nozzle (`kprofile.ts`); a K step that fails
 //     leaves the written filament values as they are and says so in the result.
+//   - `clearExternalHolder` resets the external holder's filament setting to empty at the release of its spool (the
+//     holder has no sensor, so the printer keeps what the assignment wrote): only in a known idle state (idle,
+//     finished, failed – deny by default: never during any print, never in an unknown state), never while the
+//     printer feeds from it, never during a filament change or while another command waits, and not at all when it
+//     reports empty already. Sent once; a printer that does not show it empty
+//     within the slot write's time is logged and answered `not_confirmed`, never sent again.
 //   - `checkSlotFeed` (`ams_select_slot`) and `rereadSlot` (`ams_get_rfid`) act on an AMS slot only, never the
 //     external holder, and only outside a print and a filament change, while no other command waits, and for a slot
 //     that is present, ready (`state` 11, not being read) and not loaded. The re-read also needs an empty extruder
@@ -96,6 +102,7 @@ import {
   buildDetectPlateCommand,
   buildExtrusionCaliGetCommand,
   buildExtrusionCaliSelCommand,
+  buildExternalHolderResetCommand,
   buildLightCommand,
   buildPrintControlCommand,
   buildPrintSpeedCommand,
@@ -126,6 +133,7 @@ import {
 } from './kprofile.ts';
 import {
   EXTERNAL_AMS_ID,
+  EXTERNAL_TRAY_ID,
   SLOT_PARTS,
   TRAY_READ_STATES,
   TRAY_READY,
@@ -245,6 +253,44 @@ export function requireFeederSlot(
   if (action === 'reread' && printer.extruderEmpty !== true) throw conflict((m) => m.slots.extruderLoaded);
   if (slot.state !== TRAY_READY || slot.reading === true) throw conflict((m) => m.slots.slotNotReady);
   return slot;
+}
+
+/** How the reset of the external holder at its release ended (`clearExternalHolder`). */
+export type ExternalHolderClear = {
+  /**
+   * `cleared`: a later report showed the holder empty; `already_empty`: it reported no material and no filament ID,
+   * nothing was sent; `not_confirmed`: sent once, but no report within the time showed it empty (the printer ignored
+   * or refused it, or the connection dropped) – never sent again.
+   */
+  status: 'cleared' | 'already_empty' | 'not_confirmed';
+  /** When the report showed it empty; `null` otherwise. */
+  at: string | null;
+};
+
+/** The external holder reports no filament setting: neither a material nor a filament ID. */
+export function externalHolderEmpty(slot: SlotDetail): boolean {
+  return slot.tray_type === null && slot.tray_info_idx === null;
+}
+
+/** The printer states in which the external holder may be reset: no print, and the state known. */
+const EXTERNAL_RESET_STATES: ReadonlySet<PrinterStateName> = new Set(['idle', 'finished', 'failed']);
+
+/**
+ * The external holder `clearExternalHolder` may reset, from the latest report (`undefined` when the report does not
+ * name it); throws why not otherwise. Deny by default: only in a known idle state (idle, finished, failed) – never
+ * during a print, whichever slot it feeds from (a print started from the screen or a slicer may use the holder
+ * later), nor in a state the bridge does not know (`unknown`: an unnamed `gcode_state`, or none) – and never while
+ * the printer feeds from the holder (loaded). Shared by the real service and the simulation.
+ */
+export function requireClearableExternalHolder(printer: {
+  state: PrinterStateName;
+  slots: readonly SlotDetail[];
+}): SlotDetail | undefined {
+  if (ACTIVE_STATES.has(printer.state)) throw conflict((m) => m.slots.externalPrinting);
+  if (!EXTERNAL_RESET_STATES.has(printer.state)) throw conflict((m) => m.slots.externalStateUnknown);
+  const holder = findSlot(printer.slots, { amsId: EXTERNAL_AMS_ID, trayId: EXTERNAL_TRAY_ID });
+  if (holder?.in_use === true) throw conflict((m) => m.slots.externalLoaded);
+  return holder;
 }
 
 /** The AMS reads the slot's tag: a read state or its bit in `tray_reading_bits`. */
@@ -370,6 +416,15 @@ export interface PrinterControlService extends ExtendedPrinterControl {
    */
   writeSlot(input: WriteSlotInput): Promise<SlotWriteResult>;
   /**
+   * Resets the external holder's filament setting to empty (`ams_filament_setting` with empty values), for the
+   * release of its spool: sent once and confirmed by a later report showing it empty; a printer that ignores or
+   * refuses it answers `not_confirmed` (logged, never sent again). Nothing is sent to a holder that reports empty.
+   * Refused (409) unless the printer is in a known idle state (idle, finished, failed: never during a print, never in
+   * an unknown state), while it feeds from the holder, during a filament change and while another command waits;
+   * 503 like any slot command before it is sent.
+   */
+  clearExternalHolder(): Promise<ExternalHolderClear>;
+  /**
    * The feed check of an AMS slot (`ams_select_slot`): the feeder moves the filament a little. Confirmed by a report
    * showing it move (the slot's hall bit or `state` 27), done when the slot is ready again. Refused for the external
    * holder (400), during a print or a filament change, while another command waits, and for a slot that is empty,
@@ -462,6 +517,11 @@ const ACTIVE_STATES: ReadonlySet<PrinterStateName> = new Set(['preparing', 'prin
 export function slotsAwaitedError(): AppError {
   const text = (m: ApiMessages) => m.slots.awaitingSlots;
   return new AppError('unavailable', 503, text, [{ path: 'slots.awaiting_slots', message: text }]);
+}
+
+/** Whether an error is the refusal of `slotsAwaitedError`: the seconds after a (re)connect, worth a retry. */
+export function isSlotsAwaitedError(error: unknown): boolean {
+  return error instanceof AppError && error.details?.some((d) => d.path === 'slots.awaiting_slots') === true;
 }
 
 /**
@@ -1369,6 +1429,45 @@ export function createPrinterControlService({
       }
     },
 
+    async clearExternalHolder() {
+      const current = requireSlotValues();
+      if (busy()) throw conflict((m) => m.control.commandInProgress);
+      // requireReachable guarantees a status.
+      const status = current.status as PrinterStatus;
+      if (status.filament_changing) throw conflict((m) => m.control.filamentChanging);
+      const holder = requireClearableExternalHolder(status);
+      if (!holder) throw unavailable((m) => m.slots.printerUnknown);
+      if (externalHolderEmpty(holder)) return { status: 'already_empty', at: null };
+      const address = { amsId: EXTERNAL_AMS_ID, trayId: EXTERNAL_TRAY_ID };
+      const cmd = buildExternalHolderResetCommand(nextSequenceId());
+
+      writingSlot = true;
+      try {
+        const at = await sendAndConfirm(
+          cmd,
+          slotWriteTimeoutMs,
+          () => gatewayTimeout((m) => m.slots.timeoutWrite),
+          (next, confirmedAt) => {
+            const slot = findSlot(next.slots, address);
+            return slot && externalHolderEmpty(slot) ? confirmedAt : null;
+          },
+        );
+        log.info('Reset the external holder', { ams_id: address.amsId, tray_id: address.trayId });
+        return { status: 'cleared', at };
+      } catch (error) {
+        // Sent once: a printer that ignores or refuses the empty values keeps its own, and the bridge says so.
+        const after = findSlot(store.state().status?.slots ?? [], address);
+        log.warn('The printer did not show the external holder empty after its reset', {
+          reason: error instanceof AppError ? error.code : 'unknown',
+          tray_type: after?.tray_type ?? null,
+          tray_info_idx: after?.tray_info_idx ?? null,
+        });
+        return { status: 'not_confirmed', at: null };
+      } finally {
+        writingSlot = false;
+      }
+    },
+
     async checkSlotFeed(address) {
       validateAmsSlotAddress(address);
       const current = requireSlotValues();
@@ -1478,6 +1577,7 @@ export function createReadOnlyPrinterControl(log: Logger): PrinterControlService
     detectPlate: () => refuse('detect_plate'),
     startPrint: () => refuse('start'),
     writeSlot: () => refuse('write_slot'),
+    clearExternalHolder: () => refuse('clear_external_holder'),
     checkSlotFeed: () => refuse('check_slot_feed'),
     rereadSlot: () => refuse('reread_slot'),
     ...readOnlyExtendedControl(refuse),

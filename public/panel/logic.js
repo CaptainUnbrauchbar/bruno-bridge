@@ -273,6 +273,12 @@ export const TEXTS = {
     plateConfirmOutcomeGood: 'Good',
     plateConfirmOutcomeBad: 'Failed',
     plateConfirmStartsNext: (name) => `Starts right away: ${name}`,
+    // Right after a release the plate is what the start waits for: the job's details check the plate at once (owner,
+    // 2026-12-20); a job released with "Later" says on its card that it waits, and the gate is marked teal.
+    plateCheckTitle: 'Check the plate',
+    plateCheckReleased: (name) => `“${name}” is released and starts once the plate is clear.`,
+    plateCheckLater: 'Later',
+    plateWaitsCard: 'Waits for the plate: hold “Plate is clear” above',
     plateConfirmBusy: 'Confirming',
     platePickerTitle: 'Plate on the bed',
     platePickerHint: 'Only records the plate type. Never confirms the plate clear.',
@@ -468,6 +474,12 @@ export const TEXTS = {
     retry: 'Try again',
     releaseTitle: 'Remove assignment',
     releaseBody: (name, slot) => `The bridge forgets ${name} in ${slot}. Nothing changes at the printer.`,
+    releaseBodyExternal: (name) =>
+      `The bridge forgets ${name} on the external holder and resets the holder at the printer to empty: no material, no colour.`,
+    releaseExternalNotCleared:
+      'Assignment removed, but the printer still shows the filament of the external holder. Reset it at the printer.',
+    releaseExternalNotSent:
+      'Assignment removed. The printer could not be reached, so it still shows the filament of the external holder.',
     releaseConfirm: 'Remove',
     releaseReasons: {
       released: 'Assignment removed.',
@@ -753,6 +765,10 @@ export const TEXTS = {
     plateConfirmOutcomeGood: 'Gelungen',
     plateConfirmOutcomeBad: 'Misslungen',
     plateConfirmStartsNext: (name) => `Startet sofort danach: ${name}`,
+    plateCheckTitle: 'Platte prüfen',
+    plateCheckReleased: (name) => `„${name}“ ist freigegeben und startet, sobald die Platte frei ist.`,
+    plateCheckLater: 'Später',
+    plateWaitsCard: 'Wartet auf die Platte: oben „Platte ist frei“ halten',
     plateConfirmBusy: 'Bestätige',
     platePickerTitle: 'Platte auf dem Bett',
     platePickerHint: 'Ändert nur den Plattentyp. Bestätigt die Platte nicht als frei.',
@@ -947,6 +963,12 @@ export const TEXTS = {
     retry: 'Erneut',
     releaseTitle: 'Zuordnung entfernen',
     releaseBody: (name, slot) => `Die Bridge vergisst ${name} in ${slot}. Am Drucker ändert sich nichts.`,
+    releaseBodyExternal: (name) =>
+      `Die Bridge vergisst ${name} am externen Halter und setzt den Halter am Drucker auf leer zurück: kein Material, keine Farbe.`,
+    releaseExternalNotCleared:
+      'Zuordnung entfernt, aber der Drucker zeigt noch das Filament des externen Halters. Setze es am Drucker zurück.',
+    releaseExternalNotSent:
+      'Zuordnung entfernt. Der Drucker war nicht erreichbar und zeigt daher noch das Filament des externen Halters.',
     releaseConfirm: 'Entfernen',
     releaseReasons: {
       released: 'Zuordnung entfernt.',
@@ -1299,6 +1321,64 @@ export function selectNextJob(queue) {
 export function willStartAfterConfirm(queue) {
   const queued = selectQueuedJobs(queue);
   return queued.find((job) => !job.on_hold && job.preflight === 'passed') ?? null;
+}
+
+/**
+ * Whether the plate is what the start of `job` waits for (to-do `release-plate-clearance-prompt`): the job is
+ * released, it is the one a confirmation starts (`willStartAfterConfirm`), and the only thing between it and its start
+ * is the plate (`startOutlook` says `plate_occupied` or `plate_unknown`). Then the job's details check the plate right
+ * after its release, and its card and the gate are marked while it waits. Only shows: the plate becomes clear through
+ * a person's hold alone.
+ */
+export function waitsForPlate(job, queue, snapshot) {
+  if (!job || job.status !== 'QUEUED' || job.on_hold) return false;
+  if (willStartAfterConfirm(queue)?.id !== job.id) return false;
+  const { reason } = startOutlook(job, queue, snapshot);
+  return reason === 'plate_occupied' || reason === 'plate_unknown';
+}
+
+/**
+ * Whether the job's details open on the plate check right after its release: `job` is the job as the bridge answered
+ * the release (put into `queue` first, `withJob`), and the plate is what its start waits for (`waitsForPlate`). Not
+ * with no panel token (`stopped`) nor while another sheet is open (`otherSheetOpen`: it stays where the person is).
+ */
+export function plateCheckOpens({ job, queue, snapshot, otherSheetOpen = false, stopped = false }) {
+  if (stopped || otherSheetOpen) return false;
+  return waitsForPlate(job, queue, snapshot);
+}
+
+/**
+ * Whether the open plate check closes by itself: the plate is no longer what its job waits for (confirmed elsewhere,
+ * the job held or started, the printer gone). Not while its own confirmation runs (`confirming`) nor while the queue
+ * after the release is still being read (`settling`: an answer from before the release must not close it).
+ */
+export function plateCheckDone({ work, job, queue, snapshot, confirming = false, settling = false }) {
+  if (work?.kind !== 'plate-check' || confirming || settling) return false;
+  return !waitsForPlate(job, queue, snapshot);
+}
+
+/**
+ * Why a hold in the plate check may not start (`start`) or must stop (`keep`), or `null` when it may: the gate's
+ * reasons (`plateHoldBlock`), then `not_shown` when the check the hold began on (`token`, the job id at its start) is
+ * no longer the one shown, and `not_next` when that job is no longer the one a confirmation starts. The hold confirms
+ * what the person saw. `ctx`: `plateHoldBlock`'s, plus `{ workKind, inspectedJobId, queue }`.
+ */
+export function plateCheckHoldBlock(ctx, phase = 'start', token = null) {
+  const gate = plateHoldBlock(ctx, phase);
+  if (gate !== null) return gate;
+  if (ctx?.workKind !== 'plate-check' || !Number.isInteger(token) || ctx?.inspectedJobId !== token) {
+    return 'not_shown';
+  }
+  if (willStartAfterConfirm(ctx?.queue)?.id !== token) return 'not_next';
+  return null;
+}
+
+/**
+ * The holds of the plate check, as the gate offers them: **Plate is clear** always, **Print failed** only after a
+ * print of the queue (`selectLastJob`); each records its outcome through `plateConfirmOutcome`.
+ */
+export function plateCheckHolds(queue) {
+  return { clear: true, failed: selectLastJob(queue) !== null };
 }
 
 /** The ended job referenced by `queue.plate.last_job_id`, or `null`. */
@@ -3352,6 +3432,27 @@ export function kProfileOutcome(kProfile, t) {
     return { tone: 'muted', text: reason ? t.kResultDefault(reason) : t.kResult(t.kDefault) };
   }
   return { tone: 'warn', text: t.kResultFailed };
+}
+
+/**
+ * The confirm text of removing an assignment: the external holder is also reset at the printer (no sensor resets
+ * it), an AMS slot only forgotten.
+ */
+export function releaseConfirmText(amsId, trayId, name, slot, t) {
+  return amsId === EXTERNAL_AMS_ID && trayId === EXTERNAL_TRAY_ID
+    ? t.releaseBodyExternal(name)
+    : t.releaseBody(name, slot);
+}
+
+/**
+ * The line after the panel removed an assignment (`DELETE /api/slots/…`): the external holder's `printer_reset` says
+ * whether the printer shows it empty now; anything else, and an older bridge without it, reads as removed.
+ */
+export function releaseDoneText(result, t) {
+  const status = result?.printer_reset?.status;
+  if (status === 'not_confirmed') return t.releaseExternalNotCleared;
+  if (status === 'not_sent') return t.releaseExternalNotSent;
+  return t.releaseReasons.released;
 }
 
 /** The line for a release the panel did not start (a live `released` event); unknown reasons read as `released`. */
