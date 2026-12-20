@@ -543,7 +543,9 @@ when they need it. Read the section of the area you change; keep it current in t
     unit's own `MemoryMax` is 256M), refusing a file with a second name (a hard link) as anything else odd, then runs
     OrcaSlicer as `orca` through `systemd-run --wait --collect --pipe` with `PrivateNetwork`, `ProtectSystem=strict`,
     `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`, no capabilities, `ReadWritePaths` for
-    `work/<id>` only, the bridge's folders made inaccessible, `MemoryMax` 3G, `CPUWeight` 20, `IOWeight` 20, `Nice`
+    `work/<id>` only, the bridge's folders made inaccessible, `MemoryMax` 3G with `MemorySwapMax` 0 (without it the
+    limit only pushes OrcaSlicer into the server's swap – with 48M it ran nine times as long instead of ending; with
+    it systemd ends the run as `oom-kill`, which the bridge reads as `too_complex`), `CPUWeight` 20, `IOWeight` 20, `Nice`
     10, `RuntimeMaxSec` 900, inside `xvfb-run` when `thumbnails` is true (Mesa's software OpenGL), with the flags of
     spike D: `--orient 0|1 --arrange 1 --ensure-on-bed --rotate-x X --rotate-y Y --rotate Z [--filament-colour C]
     --curr-bed-type <bed> --slice 0 --export-statistics --export-3mf model.gcode.3mf`. It reads nothing outside
