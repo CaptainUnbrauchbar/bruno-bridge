@@ -1,12 +1,19 @@
 // A fake of the app's HTTP API on 127.0.0.1 for the tests of the app client: the inventory routes the bridge uses,
 // backed by the in-memory fake app, the intake for the outbox's deliveries under `/api/bridge/` (the fake app's
-// receiver, once per `Idempotency-Key`), the app's token check and error format, and scripted answers (a status, a
-// delay, a dropped connection) for the next requests.
+// receiver, once per `Idempotency-Key`), the model files of a print request (`/api/bridge/requests/{id}/files`), the
+// app's token check and error format, and scripted answers (a status, a delay, a dropped connection) for the next
+// requests.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { AppRequestError } from '../../src/adapters/app/client.ts';
-import { createFakeApp, type FakeAppControls, type SeedItem } from '../../src/adapters/app/fake.ts';
+import {
+  createFakeApp,
+  FAKE_APP_MODELS,
+  type FakeAppControls,
+  type FakeModel,
+  type SeedItem,
+} from '../../src/adapters/app/fake.ts';
 
 /** A made-up token in the app's form. */
 export const FAKE_APP_TOKEN = 'pq_' + 'T0k3nT0k3nT0k3nT0k3nT0k3nT0k3nT0k3nT0k3nT0k';
@@ -34,6 +41,14 @@ export type FakeAppServer = {
   setPaging(paging: boolean): void;
   /** `false`: the token is valid but its person is no admin (403). */
   setAdmin(admin: boolean): void;
+  /** The model files of every print request, and how they are sent. */
+  models: {
+    files: readonly FakeModel[];
+    /** `true`: a file is sent in chunks, without a `Content-Length`. */
+    chunked: boolean;
+    /** What the list answers instead of the files, when set. */
+    listing: unknown;
+  };
   close(): Promise<void>;
 };
 
@@ -58,6 +73,7 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
   const requests: FakeAppServer['requests'] = [];
   let admin = true;
   let paging = true;
+  const models: FakeAppServer['models'] = { files: FAKE_APP_MODELS, chunked: false, listing: undefined };
 
   async function answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = await readBody(req);
@@ -113,6 +129,36 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
       if (req.method === 'GET' && url.pathname === '/api/bridge/hello') {
         return json(res, 200, await delivery.hello());
       }
+      if (req.method === 'GET' && /^\/api\/bridge\/requests\/\d+\/files$/.test(url.pathname)) {
+        // The six fields the app sends (umbrella docs/BRIDGE_APP_CHANNEL.md, 12.1), oldest first.
+        const files = models.files.map(({ id, filename, data }) => ({
+          id,
+          kind: 'model',
+          filename,
+          content_type: 'model/stl',
+          size: data.length,
+          created_at: '2026-12-18T14:03:00Z',
+        }));
+        return json(res, 200, models.listing ?? { files });
+      }
+      const filePath = /^\/api\/bridge\/requests\/\d+\/files\/(\d+)$/.exec(url.pathname);
+      if (filePath && req.method === 'GET') {
+        const file = models.files.find((entry) => entry.id === Number(filePath[1]));
+        if (!file) return json(res, 404, { error: { code: 'not_found', message: 'File not found.' } });
+        res.writeHead(200, {
+          'Content-Type': 'model/stl',
+          'Content-Disposition': `attachment; filename="${file.filename}"`,
+          'X-Content-Type-Options': 'nosniff',
+          // As the app sends it: `no-transform` keeps the edge from compressing the body and dropping its length.
+          'Cache-Control': 'private, no-store, no-transform',
+          ...(models.chunked ? {} : { 'Content-Length': String(file.data.length) }),
+        });
+        // In two parts, so that a limit can be passed while the file arrives.
+        const half = Math.ceil(file.data.length / 2);
+        res.write(file.data.subarray(0, half));
+        res.end(file.data.subarray(half));
+        return;
+      }
       const progressPath = /^\/api\/bridge\/requests\/(\d+)\/progress$/.exec(url.pathname);
       if (progressPath && req.method === 'PUT') {
         return json(res, 200, await delivery.putProgress(Number(progressPath[1]), body as never));
@@ -153,6 +199,7 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
     setAdmin(value) {
       admin = value;
     },
+    models,
     close: () =>
       new Promise((resolve) => {
         server.closeAllConnections();

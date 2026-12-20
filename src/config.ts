@@ -78,6 +78,32 @@ export type PlugConfig = {
   eurPerKwh: number | null;
 };
 
+/**
+ * OrcaSlicer on the server for the slicing view of the app (AP-60). The bridge writes one folder per slicing below
+ * `workDir`, runs `command` for it and reads the result from the same folder; it never runs OrcaSlicer itself.
+ */
+export type SlicerConfig = {
+  /**
+   * `command`: the server's confined OrcaSlicer, started by `command`. `mock`: a stand-in inside the bridge that
+   * writes a plausible result (`MOCK_HARDWARE=true` without `SLICER_ENABLED`), with its folders below `DATA_DIR`.
+   */
+  kind: 'command' | 'mock';
+  /** One sub-folder per slicing (`<id>/in`, `<id>/out`); the bridge creates and removes them. */
+  workDir: string;
+  /** The server's own presets: `machine/`, `process/`, `filament/` with one JSON file per preset. Read only. */
+  baseDir: string;
+  /** The owner's OrcaSlicer user presets, mirrored from the desktop, in the same three folders. Read only. */
+  profilesDir: string;
+  /** OrcaSlicer's `bambu_filament_ids.json`: which system filament preset belongs to a filament ID. Read only. */
+  filamentIdsFile: string;
+  /** The words of the command that slices one folder, `{id}` in place of the slicing's id. Run without a shell. */
+  command: string[];
+  /** The words of the command that stops a slicing under way, `{id}` in place of its id. Run without a shell. */
+  stopCommand: string[];
+  /** After this many seconds the bridge stops a slicing itself; the server's own limit comes first. */
+  timeoutSeconds: number;
+};
+
 export type Config = {
   /** Address the HTTP server listens on. Loopback unless set otherwise. */
   host: string;
@@ -128,6 +154,11 @@ export type Config = {
    * plug stands in.
    */
   plug: PlugConfig | null;
+  /**
+   * `null`: the bridge slices nothing (`SLICER_ENABLED` not `true`, without mock hardware). With `MOCK_HARDWARE=true`
+   * and `SLICER_ENABLED` not set a mock slicer stands in.
+   */
+  slicer: SlicerConfig | null;
   logLevel: LogLevel;
 };
 
@@ -172,7 +203,22 @@ const TOPIC_FORM = 'must be an MQTT topic without + or #, spaces, or a / at the 
 const PLUG_USERNAME_FORM = 'must be 1 to 128 characters without spaces';
 const PLUG_AUTO_OFF_FORM = 'must be a whole number of minutes between 5 and 1440';
 const PLUG_PRICE_FORM = 'must be a price in euros per kWh between 0 and 10, such as 0.32';
+const SLICER_COMMAND_FORM =
+  'must be a command whose words are separated by spaces, with {id} in place of the id of the slicing (no quotes, no shell)';
+const SLICER_PATH_FORM = 'must be a path without control characters';
+const SLICER_TIMEOUT_FORM = 'must be a whole number of seconds between 30 and 7200';
 const GIB = 1024 * 1024 * 1024;
+/** Where the server's role puts the slicer's folders and its unit (`deploy/ansible`, role `orcaslicer`). */
+export const SLICER_DEFAULTS = {
+  workDir: '/var/lib/bruno-slicer/work',
+  baseDir: '/var/lib/bruno-slicer/base',
+  profilesDir: '/var/lib/bruno-slicer/profiles',
+  filamentIdsFile: '/opt/orcaslicer/current/squashfs-root/resources/printers/bambu_filament_ids.json',
+  command: 'systemctl start --wait bruno-slicer@{id}.service',
+  stopCommand: 'systemctl stop bruno-slicer@{id}.service',
+  /** The unit's own limit is about 900 s (exit code 124); the bridge's is the net behind it. */
+  timeoutSeconds: 960,
+} as const;
 /** Where go2rtc's API listens on the server (role go2rtc). */
 export const GO2RTC_DEFAULT_URL = 'http://127.0.0.1:1984';
 
@@ -234,6 +280,17 @@ const go2rtcUrl = z
   .string()
   .refine((value) => value === 'off' || isOrigin(value), { error: GO2RTC_URL_FORM })
   .transform((value) => (value === 'off' ? null : new URL(value).origin));
+
+const slicerPath = () => z.string().regex(/^[^\u0000-\u001f]+$/, { error: SLICER_PATH_FORM });
+/** A command as its words: split at spaces, never given to a shell; one of the words holds `{id}`. */
+const slicerCommand = () =>
+  z
+    .string()
+    .transform((value) => value.split(/\s+/).filter(Boolean))
+    .refine((words) => words.length > 0 && words.some((word) => word.includes('{id}')), {
+      error: SLICER_COMMAND_FORM,
+    })
+    .refine((words) => words.every((word) => !/["'`$\\]/.test(word)), { error: SLICER_COMMAND_FORM });
 
 const EnvSchema = z.object({
   HOST: hostName().default('127.0.0.1'),
@@ -318,6 +375,19 @@ const EnvSchema = z.object({
     .number({ error: PLUG_PRICE_FORM })
     .min(0, { error: PLUG_PRICE_FORM })
     .max(10, { error: PLUG_PRICE_FORM })
+    .optional(),
+  SLICER_ENABLED: z.enum(['true', 'false'], { error: 'must be true or false' }).optional(),
+  SLICER_WORK_DIR: slicerPath().optional(),
+  SLICER_BASE_DIR: slicerPath().optional(),
+  SLICER_PROFILES_DIR: slicerPath().optional(),
+  SLICER_FILAMENT_IDS: slicerPath().optional(),
+  SLICER_COMMAND: slicerCommand().optional(),
+  SLICER_STOP_COMMAND: slicerCommand().optional(),
+  SLICER_TIMEOUT_S: z.coerce
+    .number({ error: SLICER_TIMEOUT_FORM })
+    .int({ error: SLICER_TIMEOUT_FORM })
+    .min(30, { error: SLICER_TIMEOUT_FORM })
+    .max(7200, { error: SLICER_TIMEOUT_FORM })
     .optional(),
 });
 
@@ -412,7 +482,37 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     appSendBookings: data.APP_SEND_BOOKINGS === 'true',
     endedJobFiles: { keep: data.ENDED_JOB_FILES_KEEP, maxBytes: data.ENDED_JOB_FILES_MAX_GIB * GIB },
     plug: plugConfig(data, mockHardware),
+    slicer: slicerConfig(data, mockHardware),
     logLevel: data.LOG_LEVEL,
+  };
+}
+
+const words = (command: string) => command.split(' ');
+
+/**
+ * The slicer: the server's with `SLICER_ENABLED=true`; a mock inside the bridge with mock hardware unless
+ * `SLICER_ENABLED` says otherwise; else none. The mock's folders lie below `DATA_DIR` unless they are set.
+ */
+function slicerConfig(data: z.infer<typeof EnvSchema>, mockHardware: boolean): SlicerConfig | null {
+  const kind =
+    data.SLICER_ENABLED === 'true'
+      ? 'command'
+      : data.SLICER_ENABLED === undefined && mockHardware
+        ? 'mock'
+        : null;
+  if (kind === null) return null;
+  const mockDir = (name: string) => `${data.DATA_DIR.replace(/[\\/]+$/, '')}/slicer-mock/${name}`;
+  const dir = (given: string | undefined, name: 'work' | 'base' | 'profiles', preset: string) =>
+    given ?? (kind === 'mock' ? mockDir(name) : preset);
+  return {
+    kind,
+    workDir: dir(data.SLICER_WORK_DIR, 'work', SLICER_DEFAULTS.workDir),
+    baseDir: dir(data.SLICER_BASE_DIR, 'base', SLICER_DEFAULTS.baseDir),
+    profilesDir: dir(data.SLICER_PROFILES_DIR, 'profiles', SLICER_DEFAULTS.profilesDir),
+    filamentIdsFile: data.SLICER_FILAMENT_IDS ?? SLICER_DEFAULTS.filamentIdsFile,
+    command: data.SLICER_COMMAND ?? words(SLICER_DEFAULTS.command),
+    stopCommand: data.SLICER_STOP_COMMAND ?? words(SLICER_DEFAULTS.stopCommand),
+    timeoutSeconds: data.SLICER_TIMEOUT_S ?? SLICER_DEFAULTS.timeoutSeconds,
   };
 }
 

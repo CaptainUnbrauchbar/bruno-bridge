@@ -49,6 +49,7 @@ describe('loadConfig', () => {
       appSendBookings: false,
       endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
       plug: null,
+      slicer: null,
       logLevel: 'info',
     });
   });
@@ -478,6 +479,98 @@ describe('loadConfig: app access', () => {
   it.each(['0', '1441', '2.5', 'ten'])('rejects APP_SYNC_MINUTES=%s', (value) => {
     expect(problemsOf({ ...PRINTER, APP_SYNC_MINUTES: value })).toEqual([
       'APP_SYNC_MINUTES: must be a whole number of minutes between 1 and 1440',
+    ]);
+  });
+});
+
+describe('the slicer', () => {
+  const MOCK = { ...TOKENS, MOCK_HARDWARE: 'true' };
+
+  it('is off with real hardware unless SLICER_ENABLED=true', () => {
+    expect(loadConfig(PRINTER).slicer).toBeNull();
+    expect(loadConfig({ ...PRINTER, SLICER_ENABLED: 'false' }).slicer).toBeNull();
+  });
+
+  it("is the server's OrcaSlicer with SLICER_ENABLED=true, in the folders and with the unit of the role", () => {
+    expect(loadConfig({ ...PRINTER, SLICER_ENABLED: 'true' }).slicer).toEqual({
+      kind: 'command',
+      workDir: '/var/lib/bruno-slicer/work',
+      baseDir: '/var/lib/bruno-slicer/base',
+      profilesDir: '/var/lib/bruno-slicer/profiles',
+      filamentIdsFile: '/opt/orcaslicer/current/squashfs-root/resources/printers/bambu_filament_ids.json',
+      command: ['systemctl', 'start', '--wait', 'bruno-slicer@{id}.service'],
+      stopCommand: ['systemctl', 'stop', 'bruno-slicer@{id}.service'],
+      timeoutSeconds: 960,
+    });
+  });
+
+  it('takes its folders, commands and time limit from the environment', () => {
+    expect(
+      loadConfig({
+        ...PRINTER,
+        SLICER_ENABLED: 'true',
+        SLICER_WORK_DIR: '/srv/slicer/work',
+        SLICER_BASE_DIR: '/srv/slicer/base',
+        SLICER_PROFILES_DIR: '/srv/slicer/profiles',
+        SLICER_FILAMENT_IDS: '/srv/slicer/ids.json',
+        SLICER_COMMAND: '  /usr/local/bin/slice   {id}  ',
+        SLICER_STOP_COMMAND: '/usr/local/bin/slice --stop {id}',
+        SLICER_TIMEOUT_S: '120',
+      }).slicer,
+    ).toEqual({
+      kind: 'command',
+      workDir: '/srv/slicer/work',
+      baseDir: '/srv/slicer/base',
+      profilesDir: '/srv/slicer/profiles',
+      filamentIdsFile: '/srv/slicer/ids.json',
+      command: ['/usr/local/bin/slice', '{id}'],
+      stopCommand: ['/usr/local/bin/slice', '--stop', '{id}'],
+      timeoutSeconds: 120,
+    });
+  });
+
+  it('is a mock below DATA_DIR with mock hardware, unless SLICER_ENABLED says otherwise', () => {
+    expect(loadConfig({ ...MOCK, DATA_DIR: './dev-data/' }).slicer).toMatchObject({
+      kind: 'mock',
+      workDir: './dev-data/slicer-mock/work',
+      baseDir: './dev-data/slicer-mock/base',
+      profilesDir: './dev-data/slicer-mock/profiles',
+    });
+    expect(loadConfig({ ...MOCK, SLICER_ENABLED: 'false' }).slicer).toBeNull();
+    expect(loadConfig({ ...MOCK, SLICER_ENABLED: 'true' }).slicer).toMatchObject({
+      kind: 'command',
+      workDir: '/var/lib/bruno-slicer/work',
+    });
+  });
+
+  it('lets the mock read presets from a folder that is set', () => {
+    expect(loadConfig({ ...MOCK, SLICER_PROFILES_DIR: '/home/dev/orca/user/default' }).slicer).toMatchObject({
+      kind: 'mock',
+      profilesDir: '/home/dev/orca/user/default',
+      baseDir: './data/slicer-mock/base',
+    });
+  });
+
+  it.each(['yes', '1', 'on'])('rejects SLICER_ENABLED=%s', (value) => {
+    expect(problemsOf({ ...PRINTER, SLICER_ENABLED: value })).toEqual([
+      'SLICER_ENABLED: must be true or false',
+    ]);
+  });
+
+  it.each([
+    ['SLICER_COMMAND', 'systemctl start bruno-slicer.service'],
+    ['SLICER_COMMAND', 'sh -c "slice {id}"'],
+    ['SLICER_COMMAND', 'slice {id} $HOME'],
+    ['SLICER_STOP_COMMAND', 'systemctl stop'],
+  ])('rejects %s=%s: no {id}, or what only a shell would read', (key, value) => {
+    expect(problemsOf({ ...PRINTER, SLICER_ENABLED: 'true', [key]: value })).toEqual([
+      `${key}: must be a command whose words are separated by spaces, with {id} in place of the id of the slicing (no quotes, no shell)`,
+    ]);
+  });
+
+  it.each(['29', '7201', '1.5', 'long'])('rejects SLICER_TIMEOUT_S=%s', (value) => {
+    expect(problemsOf({ ...PRINTER, SLICER_ENABLED: 'true', SLICER_TIMEOUT_S: value })).toEqual([
+      'SLICER_TIMEOUT_S: must be a whole number of seconds between 30 and 7200',
     ]);
   });
 });
