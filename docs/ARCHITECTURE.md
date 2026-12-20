@@ -3180,7 +3180,8 @@ when they need it. Read the section of the area you change; keep it current in t
     `PLUG_MQTT_PASSWORD`).
 - Slicing service (AP-60, the bridge's side; to-do `slicer-bridge-service`; built 2026-12-20 against the mock slicer
   and the fake app, **not yet run through the bridge with OrcaSlicer on the server**: that needs this version
-  deployed there and the app's endpoints for model files): the bridge turns one STL of a print request in the app into an
+  deployed there, and an app with the routes for model files, `bruno-workshop` PR 136): the bridge turns one STL
+  of a print request in the app into an
   ordinary job of the queue, for the slicing view of the app (AP-61). The limits are the owner's
   (`../docs/DECISIONS.md`, "Slicing on the server"): one STL, one filament, one plate, the existing profiles, turning
   only. Three things hold whatever is added: **the result goes the way of every upload** (`queueSavedThreeMf`: on
@@ -3365,7 +3366,7 @@ when they need it. Read the section of the area you change; keep it current in t
     whose header says `mock:exit=<code>`, `mock:ended=oom-kill|signal` or `mock:delay=<ms>` ends or waits as told
     (the fake app's `unsliceable.stl`). Into an empty base folder it writes a printer preset and twelve profiles
     named as the server's.
-  - **Open:** a run through the bridge with OrcaSlicer on the server (this version deployed, and the app's two
-    endpoints for a model that comes from a request); how a kill at the memory limit and a crash arrive there; the
+  - **Open:** a run through the bridge with OrcaSlicer on the server (this version deployed, and an app that has
+    the two routes for a model that comes from a request); how a kill at the memory limit and a crash arrive there; the
     owner's real models and presets from the desktop; whether every filament of the owner has a system preset of
     the name the bridge derives.
