@@ -307,6 +307,9 @@ describe('the kind of nozzle a file is sliced for', () => {
     ['a TPU high-flow nozzle', [number('3'), filament('TPU High Flow')]],
     ["E3D's high-flow nozzle", [number('5'), nozzle('E3D High Flow')]],
     ['a word nobody knows', [filament('Turbo')]],
+    // A word that names something of every JavaScript object is no kind either.
+    ['a word of the language', [filament('constructor')]],
+    ['another word of the language', [number('toString')]],
     ['a number nobody knows', [number('9')]],
     ['no number at all', [number('x')]],
     // Statements that differ: never the one that fits.

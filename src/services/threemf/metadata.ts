@@ -141,8 +141,14 @@ function parseNozzleDiameter(raw: string | undefined): number | null {
  * of the same list (0 standard, 1 high flow, 2 hybrid, 3 TPU high flow, 5 E3D high flow, 6 extra high flow; "these
  * values are serialized as raw ints in 3mf plate metadata").
  */
-const FLOW_WORDS: Record<string, NozzleFlow> = { standard: 'standard', 'high flow': 'high_flow' };
-const FLOW_NUMBERS: Record<string, NozzleFlow> = { '0': 'standard', '1': 'high_flow' };
+const FLOW_WORDS: ReadonlyMap<string, NozzleFlow> = new Map([
+  ['standard', 'standard'],
+  ['high flow', 'high_flow'],
+]);
+const FLOW_NUMBERS: ReadonlyMap<string, NozzleFlow> = new Map([
+  ['0', 'standard'],
+  ['1', 'high_flow'],
+]);
 
 /**
  * One kind of nozzle out of everything a file says about it: the kind when every statement names the same one of
@@ -160,7 +166,7 @@ const NO_NOZZLE_FLOW: NozzleFlowSaid = { said: false, flow: null };
 /** The kind a text names in words (`High Flow`); an empty text names none, an unknown word no kind. */
 function flowInWords(raw: unknown): (NozzleFlow | null)[] {
   if (typeof raw !== 'string' || raw.trim() === '') return [];
-  return [FLOW_WORDS[raw.trim().toLowerCase()] ?? null];
+  return [FLOW_WORDS.get(raw.trim().toLowerCase()) ?? null];
 }
 
 /** The kinds a text names as numbers, one per nozzle (`0`, `1 1`). */
@@ -169,7 +175,7 @@ function flowsInNumbers(raw: unknown): (NozzleFlow | null)[] {
   return raw
     .split(/[\s,;]+/)
     .filter((part) => part !== '')
-    .map((part) => FLOW_NUMBERS[part] ?? null);
+    .map((part) => FLOW_NUMBERS.get(part) ?? null);
 }
 
 function parseBooleanString(value: string | undefined): boolean | null {
