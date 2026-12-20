@@ -2000,7 +2000,10 @@ when they need it. Read the section of the area you change; keep it current in t
       had not seen it), and **a slot that shows another tag once it is ready (state 11) was read** and is verified
       (`retagged`): the AMS reads every slot at the printer's boot, which may come before the bridge's first report
       – the smart plug switches the printer off after a print (AP-44), and a spool swapped in meanwhile would
-      otherwise have kept the spool assigned without a write. The stale values of a slot filled again are always the
+      otherwise have kept the spool assigned without a write. A slot that showed a Bambu tag and now, ready, reports
+      the tag fields as zeros (`bambu: false`) holds a third-party spool the AMS has read: verified too, so an original
+      Bambu spool assigned without a write is released (`tray_changed`); zeros before state 11 or while the AMS reads,
+      and tag fields not reported, clear nothing. The stale values of a slot filled again are always the
       tag it showed before, so they clear nothing. Without a known tag before (the slot was empty when the bridge
       first saw it) only a read verifies the slot: nothing is assigned by a tag that may be the spool's before. The
       external holder, which has no reader, never counts as unverified. A mark the database cannot take stays in

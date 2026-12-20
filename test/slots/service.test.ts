@@ -565,6 +565,70 @@ describe('assigning during a print (to-do print-multi-spool-runout, decision 3)'
     expect(events.map((e) => [e.kind, e.reason])).toEqual([['assigned', null]]);
   });
 
+  it('an original Bambu spool assigned so gives way when the AMS reads a third-party spool there at the boot', async () => {
+    const before = { bambu: true, tray_uuid: OTHER_UUID, tray_info_idx: 'GFA00' };
+    const { service, feed, events } = await setup({ slots: [slot(0, 1, { ...before })], printActive: true });
+    service.start();
+    const report = (state: number, change: Partial<SlotDetail> = {}) =>
+      feed.report([slot(0, 1, { state, ...change })]);
+    report(10, { present: false, tray_type: null, bambu: null });
+    report(27, { ...before, in_use: true });
+    await service.assign(at(0, 1), WHITE);
+    report(11, { ...before });
+    feed.printing(false);
+
+    // Zeros for a moment – not ready yet, or empty for a moment – end nothing and verify nothing.
+    const noTag = { bambu: false, tray_uuid: null, tag_uid: null };
+    report(3, { ...noTag, tray_type: null });
+    report(27, { ...noTag });
+    report(10, { ...noTag });
+    expect(service.list().slots[0]).toMatchObject({ unverified: true, assignment: { spool_id: WHITE } });
+
+    // The printer was off and a third-party spool was swapped in; the AMS read it at the boot, before the first
+    // report: ready, no tag, no read state. White has left the slot.
+    report(11, { ...noTag });
+    expect(service.list().slots[0]).toMatchObject({ unverified: false, assignment: null });
+    expect(events.map((e) => [e.kind, e.reason])).toEqual([
+      ['assigned', null],
+      ['released', 'tray_changed'],
+    ]);
+  });
+
+  it('a third-party spool assigned over the tag of the spool before stays when the AMS reads it at the boot', async () => {
+    const before = { bambu: true, tray_uuid: OTHER_UUID, tray_info_idx: 'GFL99' };
+    const { service, feed, events } = await setup({ slots: [slot(0, 1, { ...before })], printActive: true });
+    service.start();
+    const report = (state: number, change: Partial<SlotDetail> = {}) =>
+      feed.report([slot(0, 1, { state, ...change })]);
+    report(10, { present: false, tray_type: null, bambu: null });
+    report(27, { ...before, in_use: true });
+    await service.assign(at(0, 1), GREY);
+    feed.printing(false);
+
+    // Grey itself, read at the boot: verified, and it stays.
+    report(11);
+    expect(service.list().slots[0]).toMatchObject({ unverified: false, assignment: { spool_id: GREY } });
+    expect(events.map((e) => e.kind)).toEqual(['assigned']);
+  });
+
+  it('a third-party spool assigned in a slot that held one before: no tag says anything, only a read verifies', async () => {
+    const { service, feed, events } = await setup({ slots: [slot(0, 1)], printActive: true });
+    service.start();
+    const report = (state: number, change: Partial<SlotDetail> = {}) =>
+      feed.report([slot(0, 1, { state, ...change })]);
+    report(10, { present: false, tray_type: null, bambu: null });
+    report(27, { in_use: true });
+    await service.assign(at(0, 1), GREY);
+    feed.printing(false);
+    report(11);
+    expect(service.list().slots[0]).toMatchObject({ unverified: true, assignment: { spool_id: GREY } });
+
+    report(5, { tray_type: null, bambu: null });
+    report(11);
+    expect(service.list().slots[0]).toMatchObject({ unverified: false, assignment: { spool_id: GREY } });
+    expect(events.map((e) => e.kind)).toEqual(['assigned']);
+  });
+
   it('a third-party spool assigned so gives way once the AMS reads an original Bambu spool there', async () => {
     const { service, feed, events } = await setup({ slots: [slot(0, 1)], printActive: true });
     service.start();
