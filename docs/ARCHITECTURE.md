@@ -1970,9 +1970,11 @@ when they need it. Read the section of the area you change; keep it current in t
       whose report does not name the holder, gets nothing (`not_sent`). **In both cases the assignment is forgotten
       all the same**; `printer_reset` in the answer says how it ended, and the panel and the app say so.
       **Clear holder** (to-do `external-holder-reset-without-assignment`): the panel's slot details and the app's slot
-      sheet offer the same `DELETE` as "Clear holder" / "Halter leeren" whenever the external holder reports a
-      material, with or without an assignment (without one: a calm secondary button and its own confirm text, "only
-      the printer's setting"; the bridge's refusals show as it words them). **After a move:** when the holder's
+      sheet offer the same `DELETE` whenever the external holder reports a material or a filament ID. With an
+      assignment it is labelled as on an AMS slot ("Remove" / "Entfernen" in the app, "Remove assignment" on the
+      panel), and its confirmation says the holder is reset at the printer too; "Clear holder" / "Halter leeren" only
+      when there is no assignment (a calm secondary button and its own confirm text, "only the printer's setting").
+      The bridge's refusals show as it words them. **After a move:** when the holder's
       spool is assigned to an AMS slot (the holder's assignment ends with `moved` – through the API, a scan or the
       watcher), the slot service resets the holder in the background by the same rules; the assignment is done first
       and never fails because of it (the reset starts only after it is stored), and a refusal (a print, an unknown

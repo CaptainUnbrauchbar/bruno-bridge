@@ -2718,7 +2718,7 @@ export function spoolMissing(spool) {
  * spool the bridge assigned by itself); `enabled` with a `reason` key of `t.slotReasons` when it is not; `release`
  * when the slot has an assignment, or is the external holder reporting a filament (`DELETE` resets the holder at the
  * printer too, with or without an assignment: the bridge refuses it during a print and words why). `clear`: the
- * release is "Clear holder" – the external holder reporting a material or a filament ID.
+ * release is "Clear holder" – the external holder reporting a material or a filament ID without an assignment.
  * `ctx`: `{ slotsAvailable, reachable, appConfigured }` (`appConfigured` `null` while unknown).
  */
 export function slotActions(slot, ctx) {
@@ -2726,8 +2726,11 @@ export function slotActions(slot, ctx) {
     return { primary: 'assign', enabled: false, reason: 'slots_off', release: false, clear: false };
   }
   if (!slot) return { primary: null, enabled: false, reason: null, release: false, clear: false };
-  const clear = holderShowsFilament(slot);
-  const release = Boolean(slot.assignment) || clear;
+  const shows = holderShowsFilament(slot);
+  // With an assignment the release reads "Remove assignment", as on an AMS slot (its confirmation says the holder is
+  // reset too); "Clear holder" only when there is nothing to forget but the holder still shows filament.
+  const clear = shows && !slot.assignment;
+  const release = Boolean(slot.assignment) || shows;
   const bambu = slot.reported?.bambu === true;
   let primary = 'assign';
   if (bambu && slot.unknown_bambu_spool === true) primary = 'link';

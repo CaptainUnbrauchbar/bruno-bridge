@@ -1641,12 +1641,13 @@ describe('the spools in the slots (AP-33)', () => {
       expect(slotActions(null, ready).primary).toBeNull();
     });
 
-    it('offers "Clear holder" while the external holder reports a material, with or without an assignment', () => {
+    it('offers "Clear holder" while the external holder reports a material without an assignment, else "Remove"', () => {
       const external = slot({ ams_id: 255, tray_id: 254, external: true, present: null, state: null });
       expect(holderShowsFilament(external)).toBe(true);
       expect(slotActions(external, ready)).toMatchObject({ release: true, clear: true });
       const assigned = { ...external, assignment: { spool_id: 2, source: 'manual', cali_idx: 1 } };
-      expect(slotActions(assigned, ready)).toMatchObject({ release: true, clear: true });
+      // With an assignment: "Remove assignment", as on an AMS slot (the confirmation says the holder is reset too).
+      expect(slotActions(assigned, ready)).toMatchObject({ release: true, clear: false });
       // Without the printer too: the bridge says why it cannot (and forgets an assignment all the same).
       expect(slotActions(external, { ...ready, reachable: false })).toMatchObject({
         release: true,

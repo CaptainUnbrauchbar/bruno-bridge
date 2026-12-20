@@ -1982,7 +1982,7 @@ function renderSlotModal() {
   releaseBtn.hidden = !actions.release;
   releaseBtn.textContent = actions.clear ? t.clearHolder : t.removeAssignment;
   // Clearing a holder without an assignment loses nothing the bridge knows: a calm secondary button, not a danger one.
-  releaseBtn.className = `btn ${actions.clear && !info?.assignment ? 'btn-secondary' : 'btn-danger-line'} modal-btn`;
+  releaseBtn.className = `btn ${actions.clear ? 'btn-secondary' : 'btn-danger-line'} modal-btn`;
   releaseBtn.disabled = stopped || busy.slot;
   $('btn-slot-close').disabled = busy.slot;
 }
