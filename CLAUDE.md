@@ -4,7 +4,9 @@ Bridge between the web app (`../workshop`) and a Bambu Lab P2S with AMS 2 Pro, o
 server at the printer (NFC reader, Bluetooth, touch display). Submodule of `bruno` (`../`): its `CLAUDE.md`
 has the agent workflow (to-do list, worktrees in `../.work/`).
 
-> **Status (2026-12-20):** v0.7.0 – printer state and control (the stage's phase, AMS drying, the heat hold's
+> **Status (2026-12-20):** v0.8.0 – slicing on the server (AP-60: an STL of a print request sliced by a
+> sandboxed OrcaSlicer 2.5.4 with the server's and the synced desktop profiles, a layer preview, the result a job on
+> hold that replaces an earlier one), printer state and control (the stage's phase, AMS drying, the heat hold's
 > switch-off time), the machine queue with plate clearance and the automatic pre-flight re-check (colour by family, a
 > material mismatch blocks, the spools' remaining weight), the queue runner, the slicer upload, the touch panel and
 > kiosk (the queue is run from the panel, the plate is confirmed by a 1 s hold, a release applies to what was seen and
