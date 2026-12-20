@@ -380,6 +380,8 @@ export const en = {
       `The server has no printer preset for the P2S with the ${diameter} mm ${highFlow ? 'high-flow ' : ''}nozzle, so nothing can be sliced for it.`,
     nozzleUnknown:
       'The bridge does not know which nozzle is in the printer. Switch the printer on and wait until it reports its nozzle: the model is sliced for it.',
+    nozzleKindUnknown: (diameter: string) =>
+      `The printer reports a ${diameter} mm nozzle of a kind the bridge cannot read, so it does not know whether it is a standard or a high-flow one. Nothing can be sliced for it.`,
     profileWrongNozzle: (diameter: string) =>
       `This profile is not for the nozzle in the printer (${diameter} mm). Choose one of the profiles listed for it.`,
     unknownProfile:

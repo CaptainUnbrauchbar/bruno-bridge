@@ -324,21 +324,25 @@ export function profileVariant(name: string | null): string | null {
   return snake === '' ? null : snake;
 }
 
-const SPEEDS: Record<string, SlicingProfileSpeed> = { high_quality: 'high_quality', standard: 'standard' };
+// Maps, not plain objects: the words come from preset names, and one may name a member of every object.
+const SPEEDS: ReadonlyMap<string, SlicingProfileSpeed> = new Map([
+  ['high_quality', 'high_quality'],
+  ['standard', 'standard'],
+]);
 
 /** The variant as the two speeds a client from before `variant` knows; `null` for any other (`balanced_quality`). */
 export function profileSpeed(variant: string | null): SlicingProfileSpeed | null {
-  return SPEEDS[variant ?? ''] ?? null;
+  return SPEEDS.get(variant ?? '') ?? null;
 }
 
-const QUALITIES: Record<string, SlicingProfileQuality> = {
-  'extra fine': 'extra_fine',
-  fine: 'fine',
-  optimal: 'optimal',
-  standard: 'standard',
-  draft: 'draft',
-  'extra draft': 'extra_draft',
-};
+const QUALITIES: ReadonlyMap<string, SlicingProfileQuality> = new Map([
+  ['extra fine', 'extra_fine'],
+  ['fine', 'fine'],
+  ['optimal', 'optimal'],
+  ['standard', 'standard'],
+  ['draft', 'draft'],
+  ['extra draft', 'extra_draft'],
+]);
 
 /**
  * The word after the layer height in a preset's own name where it is one of OrcaSlicer's words for other printers
@@ -346,7 +350,7 @@ const QUALITIES: Record<string, SlicingProfileQuality> = {
  */
 export function profileQuality(name: string): SlicingProfileQuality | null {
   const word = /^\s*\d+(?:\.\d+)?\s*mm\s+([a-z ]+?)(?:\s*[-@,(]|$)/i.exec(name)?.[1];
-  return QUALITIES[(word ?? '').trim().toLowerCase()] ?? null;
+  return QUALITIES.get((word ?? '').trim().toLowerCase()) ?? null;
 }
 
 /** What the API says of a process preset. */
