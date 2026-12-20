@@ -20,7 +20,9 @@
 //     without a report saying so: the AMS reads every slot at the printer's boot, which may come before the bridge's
 //     first report (the smart plug switches the printer off after a print, AP-44). Only once the AMS has read it
 //     (state 11), and never when the bridge had not seen the tag before: a slot filled again during a print shows the
-//     tag of the spool before, which the bridge then cannot tell from a new one.
+//     tag of the spool before, which the bridge then cannot tell from a new one. A slot that showed a Bambu tag and
+//     now shows none, ready and with the tag fields reported as zeros (`bambu: false`), holds a third-party spool
+//     the AMS has read: retagged too (a stale tag would still show, and a read in progress is no state 11).
 
 import { EXTERNAL_AMS_ID, TRAY_READ_STATES, TRAY_READY, type SlotDetail } from '../printer/model.ts';
 import type { SlotReleaseReason } from '../../shared/slots.ts';
@@ -75,14 +77,21 @@ export function shownTag(slot: SlotDetail): SlotTag | null {
 
 /**
  * Whether an unverified slot shows a tag other than `before`, the one it showed before it was seen empty: then the
- * AMS has read it. Never when `before` is not known (`null`), and never on a tag field that is `null` now.
+ * AMS has read it. Never when `before` is not known (`null`). A tag field that is `null` now counts only when
+ * both are, the slot reports them as zeros (`bambu: false`: a spool without a tag) and `before` had one; never
+ * on fields not reported, nor before the slot is ready (`shownTag`).
  */
 export function retagged(slot: SlotDetail, before: SlotTag | null): boolean {
   if (before === null) return false;
   const shown = shownTag(slot);
   if (!shown) return false;
-  return (
+  const changed =
     (shown.tray_uuid !== null && shown.tray_uuid !== before.tray_uuid) ||
-    (shown.tag_uid !== null && shown.tag_uid !== before.tag_uid)
-  );
+    (shown.tag_uid !== null && shown.tag_uid !== before.tag_uid);
+  const vanished =
+    slot.bambu === false &&
+    shown.tray_uuid === null &&
+    shown.tag_uid === null &&
+    (before.tray_uuid !== null || before.tag_uid !== null);
+  return changed || vanished;
 }

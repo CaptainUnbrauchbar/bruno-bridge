@@ -142,8 +142,21 @@ describe('the rules of the watcher', () => {
     expect(retagged(slot(0, 1, { bambu: true, ...before }), before)).toBe(false);
     expect(retagged(slot(0, 1, { bambu: true, ...before, tray_uuid: other }), before)).toBe(true);
     expect(retagged(slot(0, 1, { bambu: true, ...before, tag_uid: 'AABBCCDDEEFF0011' }), before)).toBe(true);
-    // A spool without a tag says nothing against the one before; one with a tag after a spool without one does.
-    expect(retagged(slot(0, 1), before)).toBe(false);
+    // A spool without a tag read where one with a tag was before (both fields zeros, `bambu: false`): read too.
+    expect(retagged(slot(0, 1), before)).toBe(true);
+    expect(retagged(slot(0, 1), { tray_uuid: UUID, tag_uid: null })).toBe(true);
+    // But not on tag fields that are not reported, nor on zeros before the slot is ready or while the AMS reads.
+    expect(retagged(slot(0, 1, { bambu: null }), before)).toBe(false);
+    for (const change of [
+      { state: 10 },
+      { state: 10, present: false },
+      { state: 27 },
+      { state: 3 },
+      { reading: true },
+    ])
+      expect(retagged(slot(0, 1, change), before)).toBe(false);
+    // A spool without a tag after one without a tag: nothing new; one with a tag after a spool without one: read.
+    expect(retagged(slot(0, 1), { tray_uuid: null, tag_uid: null })).toBe(false);
     expect(retagged(slot(0, 1, { bambu: true, tray_uuid: other }), { tray_uuid: null, tag_uid: null })).toBe(
       true,
     );
