@@ -623,10 +623,25 @@ describe('the nozzle in the printer', () => {
       // The file is for that nozzle, and the job says so.
       const job = queue.job(done.jobId!);
       expect(job.nozzleDiameter).toBe(inPrinter.diameter_mm);
-      // The printer of these tests has the 0.4 mm nozzle: the job waits blocked, whatever it was sliced for.
-      expect(job.preflightResult?.blockers.map((blocker) => blocker.code)).toEqual(['nozzle_mismatch']);
+      expect(job.nozzleFlow).toBe(inPrinter.flow);
+      // The printer of these tests has the 0.4 mm standard nozzle: the job waits blocked, whatever it was sliced
+      // for.
+      expect(job.preflightResult?.blockers.map((blocker) => blocker.code)).toEqual(
+        inPrinter.flow === 'high_flow' ? ['nozzle_mismatch', 'nozzle_flow_mismatch'] : ['nozzle_mismatch'],
+      );
     },
   );
+
+  it('makes a job for a high-flow nozzle, which a standard nozzle of the same diameter never prints', async () => {
+    nozzle = { diameter_mm: 0.4, flow: 'high_flow', known: true };
+
+    const done = await sliced();
+
+    expect(done.params.nozzle).toEqual({ diameter_mm: 0.4, flow: 'high_flow' });
+    const job = queue.job(done.jobId!);
+    expect(job).toMatchObject({ nozzleDiameter: 0.4, nozzleFlow: 'high_flow', preflight: 'blocked' });
+    expect(job.preflightResult?.blockers.map((blocker) => blocker.code)).toEqual(['nozzle_flow_mismatch']);
+  });
 
   it('is read anew at every list and every start', async () => {
     nozzle = { diameter_mm: 0.6, flow: 'standard', known: true };

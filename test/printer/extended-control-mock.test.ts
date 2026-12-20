@@ -304,6 +304,7 @@ describe('loading and unloading a slot in the simulation', () => {
             printer_model_id: 'N7',
             printer_model: null,
             nozzle_diameter: 0.4,
+            nozzle_flow: 'standard',
             plate_type: 'textured_plate',
             filaments: [],
           },

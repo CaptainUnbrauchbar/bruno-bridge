@@ -1113,10 +1113,27 @@ when they need it. Read the section of the area you change; keep it current in t
   `H` and `E`, as both of them map the letters); a code the bridge does not know – `U`, the TPU high-flow nozzle,
   and `B`, E3D's, which OrcaSlicer slices with settings of their own, any other letter, no code of four
   characters – is `null`, never taken for standard. No recording has a high-flow nozzle yet: `HH01` is what both
-  sources expect of the owner's 0.8 mm one. Every check must pass or the
+  sources expect of the owner's 0.8 mm one. **A sliced file names its nozzle's kind too** (`threemf/metadata.ts`;
+  OrcaSlicer 2.5.4, from files of its command line): per plate in `slice_info.config` as a number
+  (`<metadata key="nozzle_volume_type" value="0"/>`, one per nozzle: 0 standard, 1 high flow, 2 hybrid, 3 TPU high
+  flow, 5 E3D high flow, 6 extra high flow; words there – `Standard`, `High Flow`, by a comma per nozzle – are
+  read as well, as another version may write them) and in words on every filament and nozzle
+  (`volume_type="High Flow"`),
+  and as `nozzle_volume_type` (`["High Flow"]`) in the project settings. The parser takes the plate's statements,
+  all of them, and gives a kind only when every one names the same of the two the bridge prints with; the
+  project's setting stands in only for a plate that says nothing at all (`nozzle_flow` of a plate: `standard`,
+  `high_flow`, or `null` – nothing said, statements that differ, or another kind). The job keeps it
+  (`jobs.nozzle_flow`, migration 0024; the job answers carry `nozzle_flow`), and the pre-flight compares it with
+  the printer's as it compares the diameter: `nozzle_flow_mismatch`, `nozzle_flow_unknown_in_file`,
+  `nozzle_flow_unknown_on_printer`, all of the job's scope, so they decide the release and the start alike, and the
+  kind is part of the fingerprint a release applies to and the re-check watches. Unknown on either side blocks –
+  never a fallback, never "standard unless said" (`docs/QUEUE.md`, "A job for another nozzle never starts" and
+  "Unknown nozzles block"). The jobs from before the column are read from their files once more at the start of the
+  bridge, before the printer is opened (`backfillNozzleFlow` in `queue/intake.ts`: the open jobs that name no kind;
+  a job whose file is gone or says none stays blocked). Every check must pass or the
   result is `blocked` with typed blockers: printer reachable and ready (`idle`, `finished`, `failed`), plate
   confirmed `clear`, USB stick present (addition 2), printer model match (`N7` ↔ `Bambu Lab P2S` etc.), nozzle
-  diameter match, plate type of the file vs. the plate set on the bed (addition 20, B16 – fails while unset), and
+  diameter and kind match, plate type of the file vs. the plate set on the bed (addition 20, B16 – fails while unset), and
   every used filament mapped to a loaded tray or the external spool.
 - **Scope and phase:** every blocker and warning carries a `scope`, fixed per code (`PREFLIGHT_BLOCKER_SCOPES`,
   `PREFLIGHT_WARNING_SCOPES` in `src/shared/preflight.ts`): `job` – does the job fit the printer (model, nozzle,
@@ -3332,8 +3349,10 @@ when they need it. Read the section of the area you change; keep it current in t
     is read at every list and at every start, and a slicing keeps what it was sliced for
     (`nozzle: { diameter_mm, flow }`; a row from before shows the 0.4 mm standard nozzle, which every slicing was
     for then). In the moments after a reconnect the reading may still show the nozzle of before the outage; a model
-    sliced then is for that nozzle, and its job waits blocked (`nozzle_mismatch`) – **what is kept here is never
-    read for a start:** the pre-flight compares the file with the printer's report of the moment.
+    sliced then is for that nozzle, and its job waits blocked (`nozzle_mismatch`, `nozzle_flow_mismatch`) – **what
+    is kept here is never read for a start:** the pre-flight compares the file – its diameter and its kind, which
+    OrcaSlicer writes into it and the job keeps – with the printer's report of the moment, at the release and
+    again right before the send (`docs/QUEUE.md`, "A job for another nozzle never starts").
   - **The filament:** the slicing names a slot (`target`, as a job's `filament_overrides` do). What is in it comes
     from what the printer reports of the slot first (the pre-flight compares the file with that) and from the spool
     the bridge assigned, while that spool's material is the slot's. The bridge writes a preset of its own for the

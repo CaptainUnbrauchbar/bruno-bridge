@@ -80,6 +80,9 @@ export async function queueSavedThreeMf({
         weightGrams: chosen.weight_grams,
         plateType: chosen.plate_type,
         nozzleDiameter: chosen.nozzle_diameter ?? parsed.nozzle_diameter,
+        // The plate's own word, the project's only where the plate says nothing (the parser's rule): never the
+        // project's kind over a plate that names another or none clearly.
+        nozzleFlow: chosen.nozzle_flow,
         printerModelId: chosen.printer_model_id ?? parsed.printer_model_id,
         printerModel: parsed.printer_model,
         md5: chosen.md5,
@@ -91,6 +94,64 @@ export async function queueSavedThreeMf({
     files.removeFile(saved.filePath);
     if (thumbnailPath) files.removeFile(thumbnailPath);
     throw err;
+  }
+}
+
+/**
+ * The jobs from before the bridge read the kind of nozzle from the file (migration 0024): the file of every job
+ * that has not ended and says no kind is read once more, and the kind its plate names is filled in. Run once at
+ * the start of the bridge, before anything looks at the queue – without it such a job would wait blocked
+ * (`nozzle_flow_unknown_in_file`) until it is uploaded again, though its file says what it is for. A job whose
+ * file is gone or cannot be read, or says no clear kind, stays as it is, blocked. Never throws; returns how many
+ * jobs it filled in. Later starts find nothing to do: a job added since has its kind from the intake.
+ */
+export async function backfillNozzleFlow({
+  queue,
+  files,
+  log,
+  parse = parseThreeMf,
+}: {
+  queue: Pick<QueueService, 'openJobs' | 'fillNozzleFlow'>;
+  files: Pick<JobFileStore, 'resolvePath'>;
+  log: Logger;
+  parse?: typeof parseThreeMf;
+}): Promise<number> {
+  let filled = 0;
+  for (const job of queue.openJobs()) {
+    if (await fillNozzleFlowFromFile({ job, queue, files, log, parse })) filled += 1;
+  }
+  if (filled > 0) log.info('Read the kind of nozzle of the jobs from before it was kept', { jobs: filled });
+  return filled;
+}
+
+/**
+ * Reads the kind of nozzle of one job from its file where the job says none – a job from before the kind was
+ * kept, or one requeued from such a job (a requeue copies the row, not the file's word) – and keeps the kind its
+ * plate names (`fillNozzleFlow`, never over one that is there). Whether it filled one in; a file that is gone or
+ * cannot be read is logged with the job and leaves it as it is (blocked by `nozzle_flow_unknown_in_file`).
+ * Never throws.
+ */
+export async function fillNozzleFlowFromFile({
+  job,
+  queue,
+  files,
+  log,
+  parse = parseThreeMf,
+}: {
+  job: JobRecord;
+  queue: Pick<QueueService, 'fillNozzleFlow'>;
+  files: Pick<JobFileStore, 'resolvePath'>;
+  log: Logger;
+  parse?: typeof parseThreeMf;
+}): Promise<boolean> {
+  if (job.nozzleFlow !== null) return false;
+  try {
+    const parsed = await parse(files.resolvePath(job.filePath));
+    const flow = parsed.plates.find((plate) => plate.index === job.plate)?.nozzle_flow ?? null;
+    return flow !== null && queue.fillNozzleFlow(job.id, flow);
+  } catch (err) {
+    log.warn('The kind of nozzle of a job could not be read from its file again', { job: job.id, err });
+    return false;
   }
 }
 
@@ -127,6 +188,7 @@ export function evaluateJobReleasePreflight(
         printer_model_id: job.printerModelId,
         printer_model: job.printerModel,
         nozzle_diameter: job.nozzleDiameter,
+        nozzle_flow: job.nozzleFlow,
         plate_type: job.plateType,
         filaments: job.filaments,
       },

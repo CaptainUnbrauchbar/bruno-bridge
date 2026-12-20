@@ -336,6 +336,12 @@ export const de = {
       nozzle_unknown_on_printer: 'Die Bridge kennt den eingesetzten Düsendurchmesser des Druckers nicht.',
       nozzle_mismatch: (expected: string, actual: string) =>
         `Diese Datei braucht eine ${comma(expected)}-mm-Düse, eingesetzt ist aber ${comma(actual)} mm.`,
+      nozzle_flow_unknown_in_file:
+        'In der Datei steht nicht, ob sie für eine Standard- oder eine High-Flow-Düse geslict ist. Slice sie neu.',
+      nozzle_flow_unknown_on_printer:
+        'Die Bridge erkennt nicht, ob im Drucker eine Standard- oder eine High-Flow-Düse sitzt.',
+      nozzle_flow_mismatch: (fileHighFlow: boolean, printerHighFlow: boolean) =>
+        `Diese Datei ist für eine ${fileHighFlow ? 'High-Flow' : 'Standard'}-Düse geslict, im Drucker sitzt aber eine ${printerHighFlow ? 'High-Flow' : 'Standard'}-Düse. Slice sie neu für die Düse im Drucker.`,
       bed_plate_type_unset: 'Am Drucker ist noch keine Druckplatte eingestellt. Wähle die eingelegte Platte.',
       file_plate_type_unknown: 'In der Datei fehlt der Typ der Druckplatte.',
       plate_type_mismatch: (expected: string, actual: string) =>

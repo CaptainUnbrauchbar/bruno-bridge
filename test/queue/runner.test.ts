@@ -74,6 +74,7 @@ function readyReport(patch: Record<string, unknown> = {}) {
       gcode_state: 'IDLE',
       sdcard: true,
       nozzle_diameter: 0.4,
+      nozzle_type: 'HS01',
       ams: WHITE_PLA_IN_SLOT_0,
       ...patch,
     },
@@ -109,6 +110,8 @@ async function harness(
     abortRetryMaxMs?: number;
     /** What is left on the spools in the slots (the runner's `spools`). */
     spools?: () => readonly SpoolRemainingInfo[];
+    /** How long a job waits for the reports since a reconnect before the queue says so. */
+    reportsShownMs?: number;
   } = {},
 ) {
   const fake: FakePrinter = await startFakePrinter();
@@ -229,6 +232,7 @@ async function harness(
       abortTries: options.abortTries,
       abortRetryMs: options.abortRetryMs,
       abortRetryMaxMs: options.abortRetryMaxMs,
+      reportsShownMs: options.reportsShownMs,
     });
   let runner: QueueRunner = newRunner();
 
@@ -257,7 +261,15 @@ async function harness(
     {
       filaments = [WHITE_PLA],
       mapping = SLOT_0,
-    }: { filaments?: ParsedFilament[]; mapping?: PrintAmsMapping } = {},
+      nozzleDiameter = 0.4,
+      nozzleFlow = 'standard',
+    }: {
+      filaments?: ParsedFilament[];
+      mapping?: PrintAmsMapping;
+      /** The nozzle the file is sliced for: 0.4 mm, standard, unless given. */
+      nozzleDiameter?: number | null;
+      nozzleFlow?: 'standard' | 'high_flow' | null;
+    } = {},
   ) => {
     fileCount += 1;
     const filePath = `files/${name}-${fileCount}.gcode.3mf`;
@@ -270,7 +282,8 @@ async function harness(
       metadata: {
         md5: VALID_MD5,
         printerModel: 'Fake P2S',
-        nozzleDiameter: 0.4,
+        nozzleDiameter,
+        nozzleFlow,
         plateType: 'textured_plate',
         filaments,
       },
@@ -716,6 +729,152 @@ describe('a start that fails before the send', () => {
   });
 });
 
+// Owner, 2026-12-20: a sliced file for another nozzle than the one in the printer must never be started – it risks
+// the hardware. A job is released against the nozzle of that moment; the start looks at the printer again, right
+// before it sends. Every start goes this way – the release at the panel, the one in the app and the queue runner
+// all end in `control.startPrint`, and nothing else sends `project_file`.
+describe('a nozzle that is not the one the file is sliced for', () => {
+  /** What a refused start leaves: the job back on hold with the reason, nothing sent, the plate still clear. */
+  const expectNeverStarted = async (h: Harness, jobId: number, blockers: string[]) => {
+    await waitFor(() => expect(h.queue.job(jobId).holdReason).toBe('preflight_blocked'));
+    const back = h.queue.job(jobId);
+    expect(back).toMatchObject({
+      status: 'QUEUED',
+      onHold: true,
+      preflight: 'blocked',
+      preflightResult: { phase: 'start', status: 'blocked' },
+    });
+    expect(back.preflightResult?.blockers.map((blocker) => blocker.code)).toEqual(blockers);
+    expect(back.preflightResult?.blockers.every((blocker) => blocker.scope === 'job')).toBe(true);
+    await h.quiet();
+    // The control was asked once and refused: no `project_file` went to the printer.
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.starts).toHaveLength(1);
+    expect(h.queue.plate().state).toBe('clear');
+    // Nothing is tried again by itself: the job stays on hold.
+    await pause(100);
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.starts).toHaveLength(1);
+    expect(h.queue.job(jobId)).toMatchObject({ status: 'QUEUED', onHold: true });
+  };
+
+  it.each([
+    ['of another diameter', { nozzle_diameter: 0.6 }, ['nozzle_mismatch']],
+    ['of the other kind: high flow', { nozzle_type: 'HH01' }, ['nozzle_flow_mismatch']],
+    [
+      'of another diameter and the other kind',
+      { nozzle_diameter: 0.8, nozzle_type: 'HH01' },
+      ['nozzle_mismatch', 'nozzle_flow_mismatch'],
+    ],
+    ['of a kind the bridge cannot read', { nozzle_type: 'HU01' }, ['nozzle_flow_unknown_on_printer']],
+    ['without a code for its kind', { nozzle_type: null }, ['nozzle_flow_unknown_on_printer']],
+  ] as const)(
+    'never starts a released job when the nozzle was changed after the release to one %s',
+    async (_name, nozzle, blockers) => {
+      const h = await harness();
+      // Released while the 0.4 mm standard nozzle was in the printer.
+      const job = h.releasedJob();
+      h.fake.report(readyReport(nozzle));
+      await waitFor(() => expect(h.store.state().status).toMatchObject(statusOf(nozzle)));
+      // The plate is confirmed, at the panel or in the app: the runner would start now.
+      h.confirmPlate();
+
+      await expectNeverStarted(h, job.id, [...blockers]);
+    },
+  );
+
+  it.each([
+    ['a high-flow nozzle', { nozzleFlow: 'high_flow' }, ['nozzle_flow_mismatch']],
+    ['another diameter', { nozzleDiameter: 0.6 }, ['nozzle_mismatch']],
+    ['a kind of nozzle it does not name', { nozzleFlow: null }, ['nozzle_flow_unknown_in_file']],
+    [
+      'a nozzle it does not name at all',
+      { nozzleDiameter: null, nozzleFlow: null },
+      ['nozzle_unknown_in_file', 'nozzle_flow_unknown_in_file'],
+    ],
+  ] as const)(
+    'never starts a job whose file is for %s, even if it was released somehow',
+    async (_name, file, blockers) => {
+      const h = await harness();
+      const job = h.releasedJob('cube', file);
+      h.confirmPlate();
+
+      await expectNeverStarted(h, job.id, [...blockers]);
+    },
+  );
+
+  it('starts the job once the nozzle it is for is back and a person releases it again', async () => {
+    const h = await harness();
+    const job = h.releasedJob();
+    h.fake.report(readyReport({ nozzle_diameter: 0.6 }));
+    await waitFor(() => expect(h.store.current().nozzle_diameter).toBe(0.6));
+    h.confirmPlate();
+    await expectNeverStarted(h, job.id, ['nozzle_mismatch']);
+
+    h.fake.report(readyReport());
+    await waitFor(() => expect(h.store.current().nozzle_diameter).toBe(0.4));
+    // Still nothing by itself; the release is a person's.
+    await pause(100);
+    expect(h.projectFiles()).toEqual([]);
+    h.queue.setPreflight(job.id, 'passed', SLOT_0);
+    h.queue.release(job.id);
+
+    await waitFor(() => expect(h.projectFiles()).toHaveLength(1));
+    expect(h.queue.job(job.id).holdReason).toBeNull();
+  });
+
+  it('waits after a reconnect for the nozzle this connection reports, and never starts from the one of before', async () => {
+    const h = await harness();
+    // The connection drops; the first report of the new one names neither the AMS nor the nozzle. Meanwhile the
+    // nozzle was changed: the merged report still shows the 0.4 mm one.
+    await h.reconnectPartially();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await h.quiet();
+    await pause(100);
+    expect(h.store.current().nozzle_diameter).toBe(0.4);
+    expect(h.uploads).toEqual([]);
+    expect(h.starts).toEqual([]);
+    expect(h.projectFiles()).toEqual([]);
+
+    // Now the whole report of this connection comes, with the nozzle that is in the printer.
+    h.fake.report(readyReport({ nozzle_diameter: 0.8, nozzle_type: 'HH01' }));
+
+    await expectNeverStarted(h, job.id, ['nozzle_mismatch', 'nozzle_flow_mismatch']);
+  });
+
+  it('waits for the kind of nozzle too when the reports after a reconnect name only the diameter', async () => {
+    const h = await harness();
+    await h.reconnectPartially();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    // Everything a start reads but the code of the nozzle.
+    const { nozzle_type: _code, ...withoutCode } = readyReport().print;
+    h.fake.report({ print: withoutCode });
+    await waitFor(() => expect(h.store.state().report_parts).toContain('nozzle_diameter'));
+    await h.quiet();
+    await pause(100);
+
+    expect(h.control.startAwaitsReports()).toBe(true);
+    expect(h.starts).toEqual([]);
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'QUEUED', onHold: false });
+
+    // It comes, and it is a high-flow nozzle now.
+    h.fake.report({ print: { command: 'push_status', nozzle_type: 'HH01' } });
+
+    await expectNeverStarted(h, job.id, ['nozzle_flow_mismatch']);
+  });
+});
+
+/** What the state model reads of a nozzle patch of a report. */
+function statusOf(nozzle: { nozzle_diameter?: number; nozzle_type?: string | null }) {
+  return {
+    ...(nozzle.nozzle_diameter === undefined ? {} : { nozzle_diameter: nozzle.nozzle_diameter }),
+    ...(nozzle.nozzle_type === undefined ? {} : { nozzle_type: nozzle.nozzle_type }),
+  };
+}
+
 describe('a busy printer control (a slot write, a plate scan)', () => {
   it('leaves the job as it is while the control is busy, and starts it once the control is free', async () => {
     const h = await harness();
@@ -833,6 +992,36 @@ describe('fresh after a reconnect: a start waits for the reports of the new conn
     expect(h.starts).toHaveLength(1);
     expect(h.projectFiles()).toHaveLength(1);
     expect(String(h.projectFiles()[0]?.task_id)).toBe(h.queue.job(job.id).printRef);
+  });
+
+  it('says after a while in the queue that it waits for the reports, and never starts meanwhile', async () => {
+    const h = await harness({ reportsShownMs: 150 });
+    await h.reconnectPartially();
+    const job = h.releasedJob();
+    h.confirmPlate();
+
+    await waitFor(() => expect(h.queue.decision()).toEqual({ action: 'wait', reason: 'reports_awaited' }));
+    expect(h.lines).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        msg: expect.stringContaining('have not carried what a start reads') as unknown,
+      }),
+    );
+    await pause(100);
+    expect(h.uploads).toEqual([]);
+    expect(h.starts).toEqual([]);
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'QUEUED', onHold: false, holdReason: null });
+
+    // The reports come: the queue no longer says so, and the job starts once.
+    h.fake.report(readyReport());
+    await waitFor(() => expect(h.projectFiles()).toHaveLength(1));
+    await h.quiet();
+    expect(h.queue.decision()).not.toEqual({ action: 'wait', reason: 'reports_awaited' });
+    expect(h.starts).toHaveLength(1);
+    expect(h.lines).toContainEqual(
+      expect.objectContaining({ msg: 'The queue runner no longer waits for the reports since the connect' }),
+    );
   });
 
   it('waits with its file on the stick through a reconnect during the upload, and starts once without a second upload', async () => {

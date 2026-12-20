@@ -53,6 +53,7 @@ function makeThreeMf(plates: number[] = [1], options: { withThumbnail?: boolean 
     plateXml.push(
       `  <plate>`,
       `    <metadata key="index" value="${n}"/>`,
+      `    <metadata key="nozzle_volume_type" value="0"/>`,
       `    <metadata key="printer_model_id" value="N7"/>`,
       `    <metadata key="nozzle_diameters" value="0.4"/>`,
       `    <metadata key="prediction" value="${600 * n}"/>`,
@@ -286,6 +287,7 @@ describe('Job upload and thumbnail API (POST /api/jobs, GET /api/jobs/{id}/thumb
       weight_grams: 12.5,
       plate_type: 'textured_plate',
       nozzle_diameter: 0.4,
+      nozzle_flow: 'standard',
       printer_model_id: 'N7',
       printer_model: 'Bambu Lab P2S',
     });

@@ -314,6 +314,12 @@ export const en = {
       nozzle_unknown_on_printer: 'The bridge does not know the nozzle diameter installed on the printer.',
       nozzle_mismatch: (expected: string, actual: string) =>
         `This file requires a ${expected} mm nozzle, but the printer has ${actual} mm.`,
+      nozzle_flow_unknown_in_file:
+        'The file does not say whether it is sliced for a standard or a high-flow nozzle. Slice it again.',
+      nozzle_flow_unknown_on_printer:
+        'The bridge cannot tell whether the nozzle in the printer is a standard or a high-flow one.',
+      nozzle_flow_mismatch: (fileHighFlow: boolean, printerHighFlow: boolean) =>
+        `This file is sliced for a ${fileHighFlow ? 'high-flow' : 'standard'} nozzle, but the printer has a ${printerHighFlow ? 'high-flow' : 'standard'} one. Slice it again for the nozzle in the printer.`,
       bed_plate_type_unset: 'No build plate type is set on the printer yet. Set which plate is on the bed.',
       file_plate_type_unknown: 'The file does not state which build plate type it was sliced for.',
       plate_type_mismatch: (expected: string, actual: string) =>

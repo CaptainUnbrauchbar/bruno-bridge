@@ -16,6 +16,7 @@ import { isoNow } from '../../lib/time.ts';
 import type { JobPrintOptions } from '../../shared/control.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import type { PlateType } from '../../shared/plate.ts';
+import type { NozzleFlow } from '../../shared/printer.ts';
 import {
   isStartWarning,
   type ManualFilamentMapping,
@@ -54,10 +55,12 @@ import {
   type PrinterView,
   type QueueJob,
   type Refusal,
+  type StartHold,
 } from './machine.ts';
 import {
   countEndedJobs,
   deleteJob,
+  fillNozzleFlow,
   findActiveJob,
   findJob,
   insertJob,
@@ -141,8 +144,17 @@ export type QueueService = {
   endedJobCount(): number;
   job(id: number): JobRecord;
   plate(): PlateRecord;
-  /** Whether a job may start now, and which – or why not. */
+  /**
+   * Whether a job may start now, and which – or why not: by the queue's rules, and `reports_awaited` in place of a
+   * start while the runner says it holds starts back for that (`noteStartHeld`).
+   */
   decision(): Decision<number>;
+  /**
+   * The runner holds every start back for a while now, for the reason given, or no longer (`null`): the decision
+   * shows it in place of a start. Tells the subscribers when it changes. Nothing else changes; `beginStart` goes by
+   * the queue's rules alone.
+   */
+  noteStartHeld(cause: StartHold | null): void;
   /** The job that is being uploaded, started or printed, if there is one. */
   activeJob(): JobRecord | null;
   /** What the queue last saw of the printer; `null` until its first look since the start of the bridge. */
@@ -244,6 +256,12 @@ export type QueueService = {
     warnings?: readonly StartWarning[],
   ): JobRecord;
   startTimedOut(id: number): JobRecord;
+  /**
+   * Fills in the kind of nozzle a job's file is sliced for, for a job from before the bridge read it from the file
+   * (`backfillNozzleFlow`): only where the job says none, never over one that is there. Returns whether it changed
+   * the job. The job's pre-flight is not run by it.
+   */
+  fillNozzleFlow(id: number, flow: NozzleFlow): boolean;
 };
 
 /**
@@ -536,6 +554,15 @@ export function createQueueService({
     return after;
   };
 
+  /** What the runner told it holds starts back for (`noteStartHeld`). */
+  let startHeld: StartHold | null = null;
+  const shownDecision = (): Decision<number> => {
+    const decision = currentDecision();
+    return startHeld !== null && decision.action === 'start'
+      ? { action: 'wait', reason: startHeld }
+      : decision;
+  };
+
   const currentDecision = (): Decision<number> =>
     decide({
       // The jobs that have not ended, in the order of the queue; no ended one is read (there are thousands in time).
@@ -606,7 +633,12 @@ export function createQueueService({
     endedJobCount: () => countEndedJobs(db),
     job: mustFind,
     plate: () => readPlate(db),
-    decision: currentDecision,
+    decision: shownDecision,
+    noteStartHeld: (cause) => {
+      if (cause === startHeld) return;
+      startHeld = cause;
+      notify();
+    },
     activeJob: () => findActiveJob(db, corrupt) ?? null,
     printerView: () => view,
     subscribe: (listener) => {
@@ -837,6 +869,7 @@ export function createQueueService({
               weightGrams: job.weightGrams,
               plateType: job.plateType,
               nozzleDiameter: job.nozzleDiameter,
+              nozzleFlow: job.nozzleFlow,
               printerModelId: job.printerModelId,
               printerModel: job.printerModel,
               md5: job.md5,
@@ -948,6 +981,8 @@ export function createQueueService({
       }),
 
     startTimedOut: (id) => db.transaction(() => apply(mustFind(id), { type: 'start_timed_out' })),
+
+    fillNozzleFlow: (id, flow) => fillNozzleFlow(db, id, flow, now()),
   };
 
   // Every change is told to the listeners once its transaction is over (reading is not a change).
@@ -972,6 +1007,7 @@ export function createQueueService({
     'startAborted',
     'startSent',
     'startTimedOut',
+    'fillNozzleFlow',
   ] as const satisfies readonly (keyof QueueService)[];
   const notified: Record<string, unknown> = { ...service };
   for (const name of MUTATIONS) notified[name] = changing(service[name] as (...args: unknown[]) => unknown);

@@ -26,6 +26,7 @@ import { allow } from '../lib/auth.ts';
 import { drainingBodyLimit, UPLOAD_DRAIN_BYTES, UPLOAD_DRAIN_MS } from '../lib/body-limit.ts';
 import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
 import { requestLanguage, requestMessages } from '../lib/language.ts';
+import { silentLogger, type Logger } from '../lib/log.ts';
 import {
   createRouter,
   errorResponses,
@@ -39,6 +40,7 @@ import type { PrinterService } from '../services/printer/snapshot.ts';
 import type { JobFileStore } from '../services/queue/files.ts';
 import {
   deleteJobWithFiles,
+  fillNozzleFlowFromFile,
   queueUploadedThreeMf,
   releasePreflightCheck,
   releaseRunoutForecast,
@@ -79,6 +81,8 @@ export type JobRouteDeps = {
    * the copy while the app cannot be reached), so that its weights and the run-out forecast are the app's.
    */
   freshSpools?: () => Promise<unknown>;
+  /** Where a file that cannot be read again is said (a requeued job's kind of nozzle); silent unless given. */
+  log?: Logger;
 };
 
 /** Who may read the queue (`GET /api/queue`); the live feed's `queue` messages go to the same kinds. */
@@ -121,6 +125,7 @@ export function jobRoutes({
   hms,
   cancel = async (id) => queue.cancel(id),
   freshSpools = async () => undefined,
+  log = silentLogger,
 }: JobRouteDeps) {
   const app = createRouter();
   /** A job for the response, its texts in the language of the request; whether its file is still stored. */
@@ -650,9 +655,12 @@ export function jobRoutes({
         },
       },
     }),
-    (c) => {
+    async (c) => {
       const { id } = c.req.valid('param');
-      return c.json(jobOf(c)(queue.requeue(id)), 201);
+      const job = queue.requeue(id);
+      // A job from before the kind of nozzle was kept passes on none: the file says it.
+      await fillNozzleFlowFromFile({ job, queue, files, log });
+      return c.json(jobOf(c)(queue.job(job.id)), 201);
     },
   );
 

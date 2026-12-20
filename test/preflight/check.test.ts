@@ -27,6 +27,7 @@ function okFile(overrides: Partial<PreflightFileInfo> = {}): PreflightFileInfo {
     printer_model_id: 'N7',
     printer_model: 'Bambu Lab P2S',
     nozzle_diameter: 0.4,
+    nozzle_flow: 'standard',
     plate_type: 'textured_plate',
     filaments: [
       {
@@ -51,6 +52,7 @@ function okPrinter(overrides: Partial<PreflightPrinterInfo> = {}): PreflightPrin
     usb_stick: true,
     printer_model: 'Bambu Lab P2S',
     nozzle_diameter: 0.4,
+    nozzle_flow: 'standard',
     ams: [
       {
         id: 0,
@@ -190,6 +192,148 @@ describe('runPreflight', () => {
         (b) => b.code,
       ),
     ).toEqual(['nozzle_unknown_on_printer']);
+  });
+
+  describe('the kind of nozzle: a file for a high-flow nozzle never runs on a standard one, nor the reverse', () => {
+    const codes = (
+      file: Partial<PreflightFileInfo>,
+      printer: Partial<PreflightPrinterInfo>,
+      phase?: 'release',
+    ) =>
+      runPreflight({ file: okFile(file), printer: okPrinter(printer) }, phase ? { phase } : {}).blockers.map(
+        (blocker) => blocker.code,
+      );
+
+    it.each([
+      ['standard', 'standard'],
+      ['high_flow', 'high_flow'],
+    ] as const)('passes a %s file on a %s nozzle', (file, printer) => {
+      expect(
+        runPreflight({ file: okFile({ nozzle_flow: file }), printer: okPrinter({ nozzle_flow: printer }) }),
+      ).toMatchObject({ status: 'passed', blockers: [] });
+    });
+
+    it.each([
+      ['high_flow', 'standard'],
+      ['standard', 'high_flow'],
+    ] as const)('blocks a %s file on a %s nozzle of the same diameter', (file, printer) => {
+      const result = runPreflight({
+        file: okFile({ nozzle_flow: file }),
+        printer: okPrinter({ nozzle_flow: printer }),
+      });
+
+      expect(result.status).toBe('blocked');
+      expect(result.blockers).toEqual([
+        { code: 'nozzle_flow_mismatch', scope: 'job', expected: file, actual: printer },
+      ]);
+      // No mapping is ever handed out for a blocked job as one to send.
+      expect(result.status).not.toBe('passed');
+    });
+
+    it('never takes an unknown kind for a match: on the file, on the printer, on both', () => {
+      for (const flow of ['standard', 'high_flow'] as const) {
+        expect(codes({ nozzle_flow: null }, { nozzle_flow: flow })).toEqual(['nozzle_flow_unknown_in_file']);
+        expect(codes({ nozzle_flow: flow }, { nozzle_flow: null })).toEqual([
+          'nozzle_flow_unknown_on_printer',
+        ]);
+      }
+      // The file's side is named first: it is the one a person can do something about.
+      expect(codes({ nozzle_flow: null }, { nozzle_flow: null })).toEqual(['nozzle_flow_unknown_in_file']);
+    });
+
+    it('is checked beside the diameter, each with its own blocker', () => {
+      expect(
+        codes(
+          { nozzle_diameter: 0.8, nozzle_flow: 'high_flow' },
+          { nozzle_diameter: 0.4, nozzle_flow: 'standard' },
+        ),
+      ).toEqual(['nozzle_mismatch', 'nozzle_flow_mismatch']);
+      expect(codes({ nozzle_diameter: null, nozzle_flow: null }, {})).toEqual([
+        'nozzle_unknown_in_file',
+        'nozzle_flow_unknown_in_file',
+      ]);
+      expect(codes({}, { nozzle_diameter: null, nozzle_flow: null })).toEqual([
+        'nozzle_unknown_on_printer',
+        'nozzle_flow_unknown_on_printer',
+      ]);
+    });
+
+    it('decides the release as well as the start: it is of the job, not of the moment', () => {
+      expect(codes({ nozzle_flow: 'high_flow' }, {}, 'release')).toEqual(['nozzle_flow_mismatch']);
+      expect(codes({ nozzle_flow: null }, {}, 'release')).toEqual(['nozzle_flow_unknown_in_file']);
+      expect(codes({}, { nozzle_flow: null }, 'release')).toEqual(['nozzle_flow_unknown_on_printer']);
+      for (const code of [
+        'nozzle_flow_mismatch',
+        'nozzle_flow_unknown_in_file',
+        'nozzle_flow_unknown_on_printer',
+        'nozzle_mismatch',
+        'nozzle_unknown_in_file',
+        'nozzle_unknown_on_printer',
+      ] as const) {
+        expect(PREFLIGHT_BLOCKER_SCOPES[code]).toBe('job');
+      }
+    });
+
+    it('is read from the snapshot as the printer reports it, never from a fallback', () => {
+      const snapshot = (
+        nozzle: Pick<PreflightSnapshot, 'nozzle_diameter' | 'nozzle_flow'>,
+      ): PreflightSnapshot => ({
+        connection: { reachable: true, since: null, last_report_at: null },
+        state: 'idle' as const,
+        usb_stick: true,
+        firmware: {
+          printer: '01.03.00.00',
+          modules: [{ name: 'ota', product: 'Bambu Lab P2S', version: '01.03.00.00' }],
+        },
+        ams: [],
+        external_spool: null,
+        plate: { state: 'clear' as const, type: 'textured_plate' as const },
+        ...nozzle,
+      });
+
+      expect(
+        preflightPrinterFromSnapshot(snapshot({ nozzle_diameter: 0.8, nozzle_flow: 'high_flow' })),
+      ).toMatchObject({ nozzle_diameter: 0.8, nozzle_flow: 'high_flow' });
+      // A printer that says nothing of its nozzle's kind: unknown, whatever is known of the diameter.
+      expect(
+        preflightPrinterFromSnapshot(snapshot({ nozzle_diameter: 0.4 }), { nozzle_diameter: 0.4 }),
+      ).toMatchObject({ nozzle_diameter: 0.4, nozzle_flow: null });
+      expect(preflightPrinterFromSnapshot(snapshot({ nozzle_flow: null }))).toMatchObject({
+        nozzle_flow: null,
+      });
+    });
+
+    it('is part of what a release applies to: another kind of nozzle is another printer state', () => {
+      const snapshot = (flow: 'standard' | 'high_flow' | null) => ({
+        connection: { reachable: true, since: null, last_report_at: null },
+        state: 'idle' as const,
+        usb_stick: true,
+        firmware: { printer: '01.03.00.00', modules: [] },
+        nozzle_diameter: 0.4,
+        nozzle_flow: flow,
+        ams: [],
+        external_spool: null,
+        plate: { state: 'clear' as const, type: 'textured_plate' as const },
+      });
+      const print = (flow: 'standard' | 'high_flow' | null) =>
+        preflightInputFingerprint(snapshot(flow), new Map());
+
+      expect(print('standard')).toBe(print('standard'));
+      expect(print('high_flow')).not.toBe(print('standard'));
+      expect(print(null)).not.toBe(print('standard'));
+    });
+
+    it('says in both languages what the file is for and what is in the printer', () => {
+      const blocker = (expected: string, actual: string) =>
+        ({ code: 'nozzle_flow_mismatch', scope: 'job', expected, actual }) as const;
+
+      expect(formatPreflightBlocker(blocker('high_flow', 'standard'), API_MESSAGES.en)).toBe(
+        'This file is sliced for a high-flow nozzle, but the printer has a standard one. Slice it again for the nozzle in the printer.',
+      );
+      expect(formatPreflightBlocker(blocker('standard', 'high_flow'), API_MESSAGES.de)).toBe(
+        'Diese Datei ist für eine Standard-Düse geslict, im Drucker sitzt aber eine High-Flow-Düse. Slice sie neu für die Düse im Drucker.',
+      );
+    });
   });
 
   it('blocks when bed plate type is unset, unknown in file, or mismatches (addition 20, B16)', () => {

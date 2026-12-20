@@ -210,8 +210,8 @@ and re-checks every `QUEUED` job (debounced, 500 ms) once after the first fresh 
 whenever the printer comes back in sight (after a disconnect or a silent gap longer than `REPORT_STALE_MS`), and
 whenever a fingerprint of the release inputs changes: plate type on the bed, AMS and external-spool trays
 (`present`, `material`, `color_hex`, `filament_id`) with the spools' tag ids from the slot details (a tag read a
-report after the contents brings a re-check, so the stored value has it before a release), nozzle diameter,
-printer model, and what the copy of the app's spools says is left on the spools in the slots (a booking, a weighing
+report after the contents brings a re-check, so the stored value has it before a release), the nozzle – its
+diameter and its kind, standard or high flow –, printer model, and what the copy of the app's spools says is left on the spools in the slots (a booking, a weighing
 or an assignment; the slot service tells the re-checker, as no printer report brings it). A Bambu spool's own fill
 level is not an input (it changes with every few percent of a print): its estimate follows the next re-check. It
 never runs while the
@@ -396,6 +396,7 @@ A job starts only if all of this holds; otherwise the queue waits and says why.
 | The plate is `clear` | `plate_unknown`, `plate_occupied` |
 | A job is queued | `queue_empty` |
 | A queued job is released and its pre-flight passed | `nothing_released` |
+| The printer's reports since a reconnect have carried what a start reads, or the runner has waited less than a minute for them | `reports_awaited` |
 
 The first released job in the order of the queue is taken. The pre-flight check is run again right before the
 start, in the phase `start` (AP-23): a blocker of scope `job` puts the job back on hold and the queue goes on to
@@ -425,6 +426,24 @@ the rules of the queue and of the control in order; it has none of its own about
   on, and a K profile that could not be selected again is kept as a warning `k_profile_not_selected` in the job's
   `preflight_result` (`docs/ARCHITECTURE.md`, "AMS slots and spool assignment"). Such a warning never stops the
   start.
+- **A job for another nozzle never starts** (owner, 2026-12-20: it risks the hardware). A file is sliced for one
+  nozzle: a diameter, and a kind – standard or high flow (`nozzle_diameter`, `nozzle_flow` of the job, read from
+  the file at the intake; a high-flow file asks a standard nozzle of the same diameter for about twice the plastic
+  it can melt). The pre-flight compares both with the nozzle the printer reports, as blockers of the job's scope:
+  `nozzle_mismatch`, `nozzle_flow_mismatch`, and – **unknown is never a match** – `nozzle_unknown_in_file`,
+  `nozzle_unknown_on_printer`, `nozzle_flow_unknown_in_file` (the file names no kind, differing kinds, or one the
+  bridge does not print with) and `nozzle_flow_unknown_on_printer` (the printer reports no code for its nozzle, or
+  one the bridge cannot read). So such a job is neither released (409 with `preflight.<code>`, at the panel and in
+  the app alike) nor, released on the right nozzle and waiting for the plate, started after the nozzle was
+  changed: the pre-flight of phase `start` runs in `control.startPrint`, in the same tick as the send, on the
+  printer's report of that moment – and after a reconnect only on reports of the new connection that carried the
+  nozzle, its diameter and its code (`START_PARTS`, below; the merged report would still show the nozzle of before
+  the outage). The job goes back on hold (`preflight_blocked`) with the blockers as its pre-flight result, nothing
+  is sent, the plate stays clear, and nothing is tried again by itself. There is no other way to a start: the
+  runner is the only caller of `startPrint`, and `startPrint` the only sender of `project_file`
+  (`test/queue/runner.test.ts`, "a nozzle that is not the one the file is sliced for"). The re-check above takes a
+  release back as soon as a report shows the other nozzle, so a person usually sees the reason before the start
+  would refuse.
 - **A busy control is no failure:** while the control has a command sequence under way (a command waiting for its
   confirmation, a plate scan, a slot write: `control.busy()`), the runner takes no job and looks again every second.
   When the control turns busy during the upload, the job waits in `UPLOADING` with its file on the stick (nothing is
@@ -437,7 +456,7 @@ the rules of the queue and of the control in order; it has none of its own about
   run into the 2 minutes; the rules of the start are untouched.
 - **Fresh reports after a reconnect are no failure either:** the control refuses a start until the status reports
   of the current connection have carried what it reads – the slots, the feed, `gcode_state`, `ams_status`, the
-  nozzle, the USB stick (`START_PARTS`; the merged report would still show those of before the outage, so a
+  nozzle (its diameter and the code of its kind), the USB stick (`START_PARTS`; the merged report would still show those of before the outage, so a
   filament could be mapped to a slot whose spool was swapped meanwhile; `docs/ARCHITECTURE.md`, "Fresh after a
   reconnect"). The runner treats it as a busy control: while `control.startAwaitsReports()` it takes no job (the
   job stays released, nothing is uploaded) and looks again every second; with the file on the stick it waits in
@@ -445,7 +464,11 @@ the rules of the queue and of the control in order; it has none of its own about
   (logged with `cause: reports_awaited`). A start the control refuses for it after all (`ReportsAwaitedError`, a
   reconnect while it chose K profiles again; nothing was sent) is waited out the same way and tried again with
   the same `task_id`, never put on hold for it. Nothing is uploaded or sent twice. In practice the answer to
-  `pushall` ends the wait within a second of the connect.
+  `pushall` ends the wait within a second of the connect. **A wait that does not end is shown:** after a minute of
+  it with a job that may start (`RUNNER_REPORTS_SHOWN_MS`) the runner tells the queue (`noteStartHeld`), whose
+  decision then says `reports_awaited` in place of the start – in `GET /api/queue` and on the panel (EN/DE); the
+  app shows it as a wait for a reason it does not know yet – and the log warns once; the job stays released and nothing starts. The first look that no longer
+  waits for it takes it back (`beginStart` goes by the queue's own rules alone).
 - **Before the send** anything else that fails puts the job back on hold with its reason (table above); a refused
   start pre-flight is kept as the job's `preflight_result`, so a person sees why. Nothing is tried again by itself.
 - **When the hold cannot be written** (`startAborted` fails – a database error, typically right after `startSent`
@@ -594,6 +617,14 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   has no second step, while the app keeps its confirmation sheet.
   A press on the dimmed display holds; a touch on the standby image or the black screen only wakes the display.
   The rules here do not change: it is the same `POST /api/plate/confirm`, refused in the same cases.
+
+- **Unknown nozzles block** (2026-12-20, with the owner's rule that a file for another nozzle never starts). A
+  file that does not say for which kind of nozzle it is sliced, and a printer whose nozzle is of a kind the bridge
+  cannot read, are treated as a mismatch, not as "probably standard": the one wrong guess that matters – a
+  high-flow file on a standard nozzle – is the one a guess would let through. It costs little: every slicer that
+  knows the P2S writes the kind (OrcaSlicer and Bambu Studio, `nozzle_volume_type`), and the jobs from before the
+  bridge kept it are read from their files once more at its first start (`backfillNozzleFlow`), as is a job
+  requeued from such a job (`POST /api/jobs/{id}/requeue`, `fillNozzleFlowFromFile`).
 
 ## Settled at the hardware and still open
 

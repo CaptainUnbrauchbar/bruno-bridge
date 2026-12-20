@@ -67,6 +67,7 @@ function statusReport(patch: Record<string, unknown> = {}) {
       gcode_state: 'IDLE',
       sdcard: true,
       nozzle_diameter: 0.4,
+      nozzle_type: 'HS01',
       ams: amsWith(
         [{ id: '0', tray_type: 'PLA', tray_color: 'FFFFFFFF', tray_info_idx: 'GFA00', state: 11 }],
         '1',
@@ -158,6 +159,7 @@ function addJob(
     filaments?: ParsedFilament[];
     plateType?: string | null;
     nozzleDiameter?: number | null;
+    nozzleFlow?: 'standard' | 'high_flow' | null;
     printerModelId?: string | null;
     printerModel?: string | null;
   } = {},
@@ -171,6 +173,7 @@ function addJob(
       printerModelId: overrides.printerModelId === undefined ? 'N7' : overrides.printerModelId,
       printerModel: overrides.printerModel === undefined ? 'Bambu Lab P2S' : overrides.printerModel,
       nozzleDiameter: overrides.nozzleDiameter === undefined ? 0.4 : overrides.nozzleDiameter,
+      nozzleFlow: overrides.nozzleFlow === undefined ? 'standard' : overrides.nozzleFlow,
       plateType: overrides.plateType === undefined ? 'textured_plate' : overrides.plateType,
       filaments: overrides.filaments ?? [WHITE_PLA],
     },
@@ -319,6 +322,49 @@ describe('automatic release pre-flight re-check', () => {
     });
     expect(queue.release(job.id)).toMatchObject({ onHold: false, holdReason: null });
   });
+
+  it.each([
+    ['another diameter', { nozzle_diameter: 0.6 }, ['nozzle_mismatch']],
+    ['the other kind, a high-flow one', { nozzle_type: 'HH01' }, ['nozzle_flow_mismatch']],
+    ['a kind the bridge cannot read', { nozzle_type: 'HU01' }, ['nozzle_flow_unknown_on_printer']],
+  ] as const)(
+    'takes a release back as soon as the printer reports a nozzle of %s, and never gives it back by itself',
+    (_name, changed, blockers) => {
+      setup();
+      queue.setPlateType('textured_plate');
+      connect();
+      send(P2S_VERSION);
+      send(statusReport());
+      advance(200);
+      const job = addJob('clip');
+      advance(200);
+      expect(queue.job(job.id)).toMatchObject({ preflight: 'passed', nozzleFlow: 'standard' });
+      queue.release(job.id);
+      expect(queue.job(job.id)).toMatchObject({ onHold: false, holdReason: null });
+
+      // The nozzle is changed while the job waits for the plate.
+      advance(1_000);
+      send(statusReport(changed));
+      advance(200);
+
+      expect(queue.job(job.id)).toMatchObject({
+        onHold: true,
+        preflight: 'blocked',
+        holdReason: 'preflight_blocked',
+      });
+      expect(queue.job(job.id).preflightResult?.blockers.map((b) => b.code)).toEqual([...blockers]);
+
+      // The nozzle it was sliced for is back: it passes again, and stays on hold until a person releases it.
+      advance(1_000);
+      send(statusReport());
+      advance(200);
+      expect(queue.job(job.id)).toMatchObject({
+        onHold: true,
+        preflight: 'passed',
+        holdReason: 'preflight_blocked',
+      });
+    },
+  );
 
   it('puts a released job back on hold when its spool moves to another slot, while keeping unaffected released jobs released', () => {
     setup();
