@@ -8,9 +8,10 @@
 // the files go; where it ends at a name no file has, that name is a system preset, packed inside OrcaSlicer, which
 // the bridge cannot read. So a value is "what the files say", and may be unknown.
 
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SlicingProfile, SlicingProfileSource } from '../../shared/slicing.ts';
+import { FILAMENT_FILE, JOB_FILE } from './workdir.ts';
 
 export const PRESET_KINDS = ['machine', 'process', 'filament'] as const;
 export type PresetKind = (typeof PRESET_KINDS)[number];
@@ -108,8 +109,23 @@ async function readKind(
 }
 
 /**
- * Reads the presets of both folders. The server's come first, so that a name both have is the server's (the slicer
- * looks a file name up in that order as well). Never throws: a folder or file that cannot be read is left out.
+ * The plain file names the slicer finds in a slicing's own `in/` before it looks among the presets: a preset file
+ * of such a name is never the one it would take.
+ */
+const IN_FOLDER_FILES: ReadonlySet<string> = new Set([JOB_FILE, FILAMENT_FILE]);
+
+const exists = (path: string) =>
+  lstat(path).then(
+    () => true,
+    () => false,
+  );
+
+/**
+ * Reads the presets of both folders. The server's come first, so that a name both have is the server's. A preset is
+ * handed to the slicer by its path below the kind's folder, and the slicer looks that path up in the slicing's own
+ * `in/`, then among the server's presets, then the desktop's – so a file the slicer would resolve to another one is
+ * left out: one named like a file of `in/`, and a desktop file at a path the server's folder has as well. Never
+ * throws: a folder or file that cannot be read is left out.
  */
 export async function readPresetLibrary(dirs: {
   baseDir: string;
@@ -121,6 +137,14 @@ export async function readPresetLibrary(dirs: {
     const desktop = await readKind(dirs.profilesDir, 'desktop', kind, true);
     const names = new Set<string>();
     for (const preset of [...server, ...desktop]) {
+      if (IN_FOLDER_FILES.has(preset.file)) continue;
+      // Also below a sub-folder of the server's, which the bridge does not list but the slicer would search.
+      if (
+        preset.source === 'desktop' &&
+        (await exists(join(dirs.baseDir, kind, ...preset.file.split('/'))))
+      ) {
+        continue;
+      }
       if (names.has(preset.name)) continue;
       names.add(preset.name);
       library[kind].push(preset);

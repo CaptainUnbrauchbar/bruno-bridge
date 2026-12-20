@@ -1,5 +1,7 @@
 // The command that slices, with a small Node script in place of `systemctl`: what the bridge makes of its end.
 
+import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -123,4 +125,123 @@ describe('the command that slices', () => {
     });
     await expect(broken.stop(ID)).resolves.toBeUndefined();
   });
+});
+
+describe('a command that waits and is ended from outside', () => {
+  type End = [code: number | null, signal: NodeJS.Signals | null];
+
+  /** A `spawn` whose children end as told, one entry per call: the command first, then the stop. */
+  function scripted(ends: (() => End)[]) {
+    const calls: string[][] = [];
+    const spawn = ((file: string, args: readonly string[]) => {
+      calls.push([file, ...args]);
+      const end = ends[calls.length - 1] ?? ((): End => [0, null]);
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill: () => true,
+      });
+      setImmediate(() => child.emit('close', ...end()));
+      return child as unknown as ChildProcess;
+    }) as unknown as typeof nodeSpawn;
+    return { spawn, calls };
+  }
+
+  const leave = (code: number) => {
+    mkdirSync(join(dir, ID, 'out'), { recursive: true });
+    writeFileSync(join(dir, ID, 'out', 'exit_code'), `${code}\n`);
+  };
+
+  function killed(ends: (() => End)[]) {
+    const { log, lines } = capturingLogger();
+    const { spawn, calls } = scripted(ends);
+    const runner = createCommandSlicer({
+      command: ['systemctl', 'start', '--wait', 'unit@{id}.service'],
+      stopCommand: ['systemctl', 'stop', 'unit@{id}.service'],
+      workDir: dir,
+      timeoutMs: 5000,
+      log,
+      spawn,
+    });
+    return { run: runner.run(ID, { signal: new AbortController().signal }), calls, lines };
+  }
+
+  it('stops the unit and is interrupted: a restart of the bridge takes the waiting command along', async () => {
+    const { run, calls, lines } = killed([
+      () => [null, 'SIGTERM'],
+      () => {
+        // The wrapper's answer to the stop.
+        leave(143);
+        return [0, null];
+      },
+    ]);
+
+    expect(await run).toEqual({ kind: 'interrupted' });
+    expect(calls).toEqual([
+      ['systemctl', 'start', '--wait', `unit@${ID}.service`],
+      ['systemctl', 'stop', `unit@${ID}.service`],
+    ]);
+    expect(
+      lines.find((line) => line.msg.startsWith('The command that waits for the slicer was ended')),
+    ).toMatchObject({ level: 'warn', slicing: ID, signal: 'SIGTERM' });
+    // Never "the slicer could not be run": the server is fine.
+    expect(lines.some((line) => line.msg === 'The slicer could not be run')).toBe(false);
+  });
+
+  it('is interrupted as well when the stop leaves no code at all', async () => {
+    const { run, calls } = killed([() => [null, 'SIGKILL'], () => [1, null]]);
+
+    expect(await run).toEqual({ kind: 'interrupted' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('keeps the end of a unit that had ended by itself', async () => {
+    // The unit was done before the waiting command died: nothing to stop.
+    const done = killed([
+      () => {
+        leave(0);
+        return [null, 'SIGTERM'];
+      },
+    ]);
+    expect(await done.run).toEqual({ kind: 'exited', code: 0 });
+    expect(done.calls).toHaveLength(1);
+
+    // It ended between the kill and the stop: its own code stands, not the stop's.
+    rmSync(join(dir, ID, 'out'), { recursive: true });
+    const late = killed([
+      () => [null, 'SIGTERM'],
+      () => {
+        leave(251);
+        return [0, null];
+      },
+    ]);
+    expect(await late.run).toEqual({ kind: 'exited', code: 251 });
+    expect(late.calls).toHaveLength(2);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'holds for a real process killed by a signal (Windows knows no signals: there it is an exit code)',
+    async () => {
+      const { log } = capturingLogger();
+      const pids: number[] = [];
+      const runner = createCommandSlicer({
+        command: [process.execPath, script, dir, 'hang', '{id}'],
+        stopCommand: [process.execPath, script, dir, 'stop', '{id}'],
+        workDir: dir,
+        timeoutMs: 20_000,
+        log,
+        spawn: ((...args: Parameters<typeof nodeSpawn>) => {
+          const child = nodeSpawn(...args);
+          if (child.pid !== undefined) pids.push(child.pid);
+          return child;
+        }) as typeof nodeSpawn,
+      });
+      const running = runner.run(ID, { signal: new AbortController().signal });
+      await expect.poll(() => pids.length).toBe(1);
+      setTimeout(() => process.kill(pids[0]!, 'SIGTERM'), 200);
+
+      expect(await running).toEqual({ kind: 'interrupted' });
+      expect(stopped()).toBe(true);
+    },
+  );
 });

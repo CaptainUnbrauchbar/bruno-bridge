@@ -180,5 +180,11 @@ describe('how a run ended', () => {
     });
     // Stopped by the bridge: no failure of the slicer, the caller knows why.
     expect(failureOf({ kind: 'aborted' }, null)).toBeNull();
+    // The command that waited was ended from outside, and the slicer stopped: no fault of the server's.
+    expect(failureOf({ kind: 'interrupted' }, null)).toEqual({
+      code: 'interrupted',
+      detail: null,
+      exitCode: null,
+    });
   });
 });
