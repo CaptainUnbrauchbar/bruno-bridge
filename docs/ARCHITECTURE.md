@@ -486,9 +486,9 @@ when they need it. Read the section of the area you change; keep it current in t
   - **`/var/lib/bruno-slicer/profiles.git`**: the bare repository the desktop pushes its OrcaSlicer user folder to
     over SSH, as the server's admin, who owns it (to-do `slicer-profiles-sync`). Its `pre-receive` hook refuses only
     what is unsafe, so that one odd preset never stops the sync: another branch than `main`, deleting `main`, and in
-    any new commit of the push a link, a submodule, a path with an empty, `.` or `..` part, a file larger than 1 MiB
-    (its size read before its content) or a preset file that is no JSON object (a byte order mark is fine), naming
-    the paths. Its `post-receive` hook mirrors the presets of `main` into **`/var/lib/bruno-slicer/profiles/`** (the
+    any new commit of the push a link, a submodule, a path with an empty, `.` or `..` part or a preset file that is
+    no JSON object (a byte order mark is fine), and at the tip a file larger than 1 MiB (its size read before its
+    content), naming the paths. Its `post-receive` hook mirrors the presets of `main` into **`/var/lib/bruno-slicer/profiles/`** (the
     admin's, group `bruno-slicer`, files 0640): `{machine,process,filament}/[<folder>/…]<name>.json`, at most three
     folders deep, no part with a leading `.`, a control character or `;` (it separates presets on OrcaSlicer's
     command line), file names up to 200 characters. Anything else stays in the repository and is left out of the
@@ -517,8 +517,12 @@ when they need it. Read the section of the area you change; keep it current in t
     systemctl asks systemd over D-Bus (a Unix socket; the bridge's unit allows `AF_UNIX`), and the polkit rule
     `/etc/polkit-1/rules.d/49-bruno-slicer.rules` lets `bruno` start and stop `bruno-slicer@<id>.service` with such
     an id, nothing else – never a transient unit of that name (`systemd-run --unit=bruno-slicer@<id>.service` asks
-    polkit the same action, unit and verb, and would run any command as root: the rule refuses a request whose
-    message is a transient unit's, tried on the server; systemd refuses the name anyway while the template exists).
+    polkit the same action, unit and verb, and would run any command as root). The rule fails closed: it allows
+    only the exact messages of a start and a stop of an existing unit (systemd 257/259, untranslated, with the
+    placeholder `$(unit)`), so a transient unit or a reworded message is refused (tried on the server); systemd
+    refuses the name anyway while the template exists. After a systemd upgrade the README's check applies. A later
+    replacement without polkit could be socket activation (`bruno-slicer.socket`, `Accept=yes`, `SocketUser=bruno`,
+    mode 0600; not built).
     The bridge's unit has `ReadWritePaths=-/var/lib/bruno-slicer/work` for the work folder.
     **A cancel** is `systemctl stop bruno-slicer@<id>.service`; the waiting `start` returns at once ("canceled"),
     the `stop` once the slicing has ended, and `out/exit_code` is there after the `stop` returns. systemctl reports

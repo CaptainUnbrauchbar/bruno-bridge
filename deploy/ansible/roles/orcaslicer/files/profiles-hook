@@ -8,8 +8,11 @@ such as `filament/base/`, where OrcaSlicer keeps filaments made with "Create fil
 
 pre-receive   refuses only what is unsafe, so that one odd preset never stops the sync: a branch other than
               `main`, deleting `main`, and in any new commit of the push a link, a submodule, a path with an empty,
-              `.` or `..` part, a file larger than 1 MiB (its size is read before its content), or a preset file
-              (one that would be exported, below) that is not a JSON object. The reasons and paths are named.
+              `.` or `..` part, or a preset file (one that would be exported, below) that is not a JSON object,
+              and at the tip a file larger than 1 MiB (its size is read before its content; one that a later
+              commit deleted again does not block). The reasons and paths are named. A refused commit is refused
+              again at every push that carries it: the desktop's sync then needs its mirror deleted (it rebuilds
+              it on top of the server's history; tools/profile-sync/README.md).
 post-receive  exports the presets of `main` into the profiles folder (default /var/lib/bruno-slicer/profiles):
               `<machine|process|filament>/[<folder>/...]<name>.json`, at most three folders deep, every part
               without a leading `.`, a control character or `;` (it separates presets on OrcaSlicer's command
@@ -82,8 +85,9 @@ def check_content(data):
     return None
 
 
-def unsafe(mode, kind, obj, path, cache):
-    """None if the entry may be in the repository, else the reason the push is refused."""
+def unsafe(mode, kind, obj, path, cache, at_tip):
+    """None if the entry may be in the repository, else the reason the push is refused. The size is refused only
+    at the tip: a large file the desktop deleted again must not block every later push of the same history."""
     if mode == "120000":
         return "a link"
     if kind != "blob":
@@ -94,7 +98,7 @@ def unsafe(mode, kind, obj, path, cache):
     if "size" not in info:
         info["size"] = int(git("cat-file", "-s", obj))  # before the content is loaded
     if info["size"] > MAX_BYTES:
-        return "larger than 1 MiB"
+        return "larger than 1 MiB" if at_tip else None  # never loaded
     if unusable(path) is None:
         if "content" not in info:
             info["content"] = check_content(git("cat-file", "blob", obj, data=True))
@@ -118,7 +122,7 @@ def pre_receive(lines):
             continue
         for commit in new_commits(new):
             for mode, kind, obj, path in tree_entries(commit):
-                reason = unsafe(mode, kind, obj, path, cache)
+                reason = unsafe(mode, kind, obj, path, cache, at_tip=commit == new)
                 if reason:
                     line = f"{path}: {reason}"
                     refused.append(f"{line} (commit {commit[:10]})")

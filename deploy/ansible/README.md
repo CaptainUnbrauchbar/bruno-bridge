@@ -272,8 +272,17 @@ interface with the bridge (paths, `job.json`, exit codes) is in `docs/ARCHITECTU
   20, `orcaslicer_nice` 10), its own `MemoryMax` (`orcaslicer_wrapper_memory_max`, 256M), unloaded when it ends,
   also after a failure.
 - `/etc/polkit-1/rules.d/49-bruno-slicer.rules`: `bruno` may start and stop `bruno-slicer@<id>.service` for an id
-  of `^[a-z0-9-]{8,64}$`, nothing else and never as a transient unit (polkit reloads its rules by itself). Check:
-  `sudo -u bruno systemd-run --unit=bruno-slicer@aaaaaaaa.service /bin/true` must fail.
+  of `^[a-z0-9-]{8,64}$`, nothing else and never as a transient unit (polkit reloads its rules by itself). The rule
+  fails closed: it allows only the exact messages systemd sends with a start and a stop of an existing unit
+  (systemd 257 and 259: `Authentication is required to start '$(unit)'.` and `… to stop …`); a transient unit of
+  that name comes with another message, and so would anything a later systemd words differently.
+
+  **After a systemd or Debian upgrade, check the rule:** the manual slicing below (a start as `bruno`) and
+  `sudo -u bruno systemctl stop bruno-slicer@manual-test-1.service` must work, and
+  `sudo -u bruno systemd-run --unit=bruno-slicer@aaaaaaaa.service /bin/true` must be refused. If systemd changed
+  its messages, slicing stops with "Interactive authentication required" (safe, but the rule then needs the new
+  text). A possible later replacement without polkit: socket activation, `bruno-slicer.socket` with `Accept=yes`,
+  `SocketUser=bruno` and mode 0600, its service reading the id from the connection – not built.
 
 No sudoers entry: the bridge's unit cannot use sudo and does not need to. The spike's OrcaSlicer in
 `/opt/orca-spike` and `/var/lib/orca-spike` is not touched; remove it by hand when it is not needed any more
@@ -288,7 +297,9 @@ the same names (`resources/profiles/BBL/process/` of OrcaSlicer's repository at 
 **The profile repository** for the desktop (to-do `slicer-profiles-sync`): push the OrcaSlicer user folder
 `user/default/{machine,process,filament}` (no `.info` files) to `<admin>@<server>:/var/lib/bruno-slicer/profiles.git`,
 branch `main`. An unsafe push is refused and a preset the server cannot use is left out, both named in the push's
-output.
+output. A refused commit is refused again with every push that carries it (the desktop's history keeps it): then
+delete the sync tool's mirror on the desktop, which rebuilds it on top of the server's history
+(`tools/profile-sync/README.md`). A file over 1 MiB that a later commit deleted again does not block.
 
 **Try a slicing** on the server, as the bridge does it (no print starts; the folder is deleted at the end):
 

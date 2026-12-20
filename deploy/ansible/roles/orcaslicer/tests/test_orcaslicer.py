@@ -392,7 +392,9 @@ class HookRoundTrip(unittest.TestCase):
         refused = self.commit_and_push({"process/big.txt": b"x" * (hook.MAX_BYTES + 1)})
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("process/big.txt: larger than 1 MiB", refused.stderr)
-        self.git("-C", str(self.clone), "reset", "-q", "--hard", "HEAD~1")
+        # Deleted again before the push: the history carries it, the tip does not – accepted.
+        done = self.commit_and_push({"process/big.txt": None})
+        self.assertEqual(done.returncode, 0, done.stderr)
 
         done = self.commit_and_push({"process/a.json": None, "filament/base/f.json": b'{"name": "f"}'})
         self.assertEqual(done.returncode, 0, done.stderr)
