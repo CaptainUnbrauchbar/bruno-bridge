@@ -596,6 +596,14 @@ when they need it. Read the section of the area you change; keep it current in t
   and stops with a notice on a `schema_version` other than 1, so a change that raises it needs a new plug-in too. Install
   guide, the fields it reads and the `slicer_preset` contract: `orca-plugin/README.md`; tests:
   `python -m unittest` in that folder.
+- Profile sync (AP-60, `tools/profile-sync/`, not part of the build; tests in `npm run check`): a Node program on the
+  owner's desktop, started at logon by a scheduled task, that watches OrcaSlicer's user folder and pushes every
+  user preset (`{machine,process,filament}/**/*.json`, without the `.info` files and without the print host's
+  `print_host*`/`printhost_*` keys and `post_process`) through a local git mirror over SSH to `/var/lib/bruno-slicer/profiles.git`,
+  branch `main`, one way and never forced; the repository's hook checks it out to the `SLICER_PROFILES_DIR` the
+  slicer reads. A failed push stays committed and is retried; a sync that would empty the server is refused. All user presets go, the bridge filters by
+  compatibility. Own environment (`BRUNO_PROFILE_SYNC_*`), not the bridge's `src/config.ts`. Setup and removal:
+  `tools/profile-sync/README.md`.
 - Touch panel (AP-45, `touch-panel-layout` done 2026-12-18, B12): `GET /panel` serves the kiosk page for the 8-inch display
   next to the printer (Waveshare 8DP-CAPLCD, landscape `1280 × 800` at `kiosk_scale: 1.5` → `853 × 533` CSS px;
   the scale is Chromium's page zoom, the output of cage stays at 1 so that text is sharp).
