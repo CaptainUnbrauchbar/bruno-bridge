@@ -286,6 +286,27 @@ describe('the slot values of the current connection', () => {
     expect(slotPartsHeld({ device: { nozzle: { info: { diameter: 0.4 } } } })).toEqual([]);
   });
 
+  it("count the nozzle's values at the top as fresh while its own entry of this connection names both", () => {
+    // A firmware that sends the nozzle only in its own entry: the values at the top stay from before, read by nothing.
+    const { nozzle_diameter: _diameter, nozzle_type: _type, ...entryOnly } = full();
+    let state = run(connected(1), report(full(), 2), disconnected(3), connected(10));
+    state = reducePrinterState(state, report(entryOnly, 11));
+
+    expect(slotPartsMissing(state)).toEqual([]);
+    expect(reportPartsMissing(state, START_PARTS)).toEqual([]);
+    expect(state.slots_as_of).toBe(t(11));
+    expect(state.status).toMatchObject({ nozzle_diameter: 0.4, nozzle_type: 'HS01' });
+
+    // An entry without the type: the values at the top are read again, and they are of before the connection.
+    state = reducePrinterState(
+      state,
+      report({ command: 'push_status', device: { nozzle: { info: [{ diameter: 0.6 }] } } }, 12),
+    );
+    expect(slotPartsMissing(state)).toEqual(['nozzle_diameter', 'nozzle_type']);
+    expect(reportPartsMissing(state, START_PARTS)).toEqual(['nozzle_diameter', 'nozzle_type']);
+    expect(state.slots_as_of).toBe(t(11));
+  });
+
   it('keep the time of the last report that left nothing missing: the slot list is as of then', () => {
     const fresh = run(
       connected(1),

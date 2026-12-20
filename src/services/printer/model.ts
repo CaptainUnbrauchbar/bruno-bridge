@@ -49,8 +49,10 @@
 //   door              bit 0x00800000 of p.stat (a hex string, longer than 32 bits). Confirmed at the printer on
 //                     2026-12-17: opened and closed twice, the bit followed each time within a report (stat
 //                     40258000 closed, 40A58000 open)
-//   nozzle            p.nozzle_diameter, falling back to p.device.nozzle.info[0].diameter (mm, e.g. 0.4)
-//   nozzle type       p.device.nozzle.info[0].type, falling back to p.nozzle_type: a code of four characters, `HS01`
+//   nozzle            diameter (mm, e.g. 0.4) and type from one place, never one from each: the nozzle's own entry
+//                     p.device.nozzle.info[0] (`diameter`, `type`) where it names both, else p.nozzle_diameter and
+//                     p.nozzle_type; where neither names both, the diameter as one of them says, without a type
+//   nozzle type       a code of four characters, `HS01`
 //                     in every recording (the 0.4 mm hardened steel nozzle the P2S comes with). Its second
 //                     character is the flow type, its last two the material: `S` standard, `H` high flow; `00`
 //                     stainless steel, `01` hardened steel, `05` tungsten carbide – as ha-bambulab (MIT,
@@ -780,6 +782,10 @@ function positiveNum(value: Json | undefined): number | null {
  *   nozzle_type         p.nozzle_type, the nozzle's code where `nozzle_info` names none: the flow type the start's
  *                       pre-flight compares the file with (a file for the other kind of nozzle must not start)
  *
+ * `nozzle_diameter` and `nozzle_type` are read only where the nozzle's own entry does not name both
+ * (`decodeNozzle`): while one carried by this connection does, they count as fresh (`partsSuperseded`), so that a
+ * firmware that stops sending them keeps nothing waiting on values nobody reads.
+ *
  * A piece is one value of the merge (./report.ts): an array or a plain value, which a report replaces whole, or –
  * `vt_tray`, and `vir_slot` where it is no array – an object, which a report may also change key by key.
  */
@@ -870,6 +876,23 @@ export function reportPartsCarried(report: JsonObject, merged: JsonObject): Repo
   });
 }
 
+/** Whether the nozzle's own entry (`device.nozzle.info[0]`) names both its diameter and its type. */
+function nozzleEntryComplete(p: JsonObject): boolean {
+  return (
+    positiveNum(at(p, 'device', 'nozzle', 'info', 0, 'diameter')) !== null &&
+    str(at(p, 'device', 'nozzle', 'info', 0, 'type')) !== null
+  );
+}
+
+/**
+ * The report parts the merged report holds but nothing is decoded from while `carried` – the parts the current
+ * connection has carried – holds what is read in their place: the diameter and the type at the top while the
+ * nozzle's own entry names both and is of this connection (`decodeNozzle`). They count as fresh.
+ */
+export function partsSuperseded(p: JsonObject, carried: readonly ReportPart[]): ReportPart[] {
+  return carried.includes('nozzle_info') && nozzleEntryComplete(p) ? ['nozzle_diameter', 'nozzle_type'] : [];
+}
+
 /** What a merged status report (the `print` object) means. Missing fields are `null`, never a guess. */
 /** `upgrade_state.dis_state` while the printer shows an update under way (0 none, 1 available, 3 finished). */
 const DIS_STATE_UPGRADING = 2;
@@ -914,6 +937,24 @@ export function decodeNozzleFlow(type: string | null): NozzleFlow | null {
   return null;
 }
 
+/**
+ * The nozzle's diameter and type, both from the same place: a type read beside another place's diameter may be of
+ * another nozzle (one of the two left over from before a swap), and the type decides which files may start. The
+ * nozzle's own entry (`device.nozzle.info[0]`) where it names both, else the two values beside each other at the
+ * top; where neither place names both, the diameter as one of them says (the top's first) and no type.
+ */
+export function decodeNozzle(p: JsonObject): { diameter: number | null; type: string | null } {
+  const entry = {
+    diameter: positiveNum(at(p, 'device', 'nozzle', 'info', 0, 'diameter')),
+    type: str(at(p, 'device', 'nozzle', 'info', 0, 'type')),
+  };
+  // As `nozzleEntryComplete`, which `partsSuperseded` goes by.
+  if (entry.diameter !== null && entry.type !== null) return entry;
+  const top = { diameter: positiveNum(p.nozzle_diameter), type: str(p.nozzle_type) };
+  if (top.diameter !== null && top.type !== null) return top;
+  return { diameter: top.diameter ?? entry.diameter, type: null };
+}
+
 export function decodeStatus(p: JsonObject): PrinterStatus {
   const gcodeState = str(p.gcode_state);
   const state = GCODE_STATES.get(gcodeState ?? '') ?? 'unknown';
@@ -921,10 +962,7 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
   const stick = bool(p.sdcard);
   const chamber = num(p.chamber_temper);
   const amsStatus = nonNegativeInt(p.ams_status);
-  const nozzleDiameter =
-    positiveNum(p.nozzle_diameter) ?? positiveNum(at(p, 'device', 'nozzle', 'info', 0, 'diameter'));
-  // The nozzle's own entry first: it is the one the diameter falls back to as well.
-  const nozzleType = str(at(p, 'device', 'nozzle', 'info', 0, 'type')) ?? str(p.nozzle_type);
+  const { diameter: nozzleDiameter, type: nozzleType } = decodeNozzle(p);
   const detectedPlateId = str(at(p, 'device', 'plate', 'cur_id'));
   const { units, slots } = decodeUnits(p, feed);
   const holder = externalHolder(p);

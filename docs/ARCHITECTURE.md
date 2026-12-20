@@ -1103,7 +1103,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `schema_version` stays 1) so pre-flight reads both the printer model (`firmware.modules` `ota.product`) and the
   installed nozzle directly from the live snapshot (`preflightPrinterFromSnapshot`). **The kind of nozzle** (to-do
   `slicing-nozzle-profiles`, 2026-12-20): the printer names its nozzle by a code of four characters as well –
-  `device.nozzle.info[0].type`, and `nozzle_type` beside the diameter; `HS01` in every recording, the 0.4 mm
+  `device.nozzle.info[0].type`, and `nozzle_type` beside the diameter (the diameter and the type are read from
+  one place, never one from each: the nozzle's own entry where it names both, else the pair at the top, else the
+  diameter without a type); `HS01` in every recording, the 0.4 mm
   hardened steel nozzle the P2S comes with. Its second character is the flow type (`S` standard, `H` high flow),
   its last two the material (`00` stainless steel, `01` hardened steel, `05` tungsten carbide), as ha-bambulab
   (MIT, `Info._nozzle_type_name`) and OrcaSlicer's device code read it. The reading carries the code as it comes
@@ -1854,7 +1856,8 @@ when they need it. Read the section of the area you change; keep it current in t
     is idle, started at its screen) and the nozzle (`nozzle_diameter`, `device.nozzle.info`: the K profile of a
     written slot is chosen for it, and with the nozzle of before an outage the wrong one would be selected
     without a word; and `nozzle_type`, the nozzle's code beside the diameter, whose flow type a start compares
-    the file with). Each piece is one value of
+    the file with; the two at the top count as fresh while the nozzle's own entry of this connection names both,
+    since nothing reads them then). Each piece is one value of
     the merge: an array or a plain value, which a report replaces whole – so a report that carries the AMS units
     leaves no unit and no tray of before behind, and **a unit it does not name is gone from the slot list, not
     kept** – or, for `vt_tray`, an object, which counts only when the report leaves out none of the keys the
