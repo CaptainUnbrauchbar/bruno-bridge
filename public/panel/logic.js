@@ -1315,6 +1315,50 @@ export function waitsForPlate(job, queue, snapshot) {
   return reason === 'plate_occupied' || reason === 'plate_unknown';
 }
 
+/**
+ * Whether the job's details open on the plate check right after its release: `job` is the job as the bridge answered
+ * the release (put into `queue` first, `withJob`), and the plate is what its start waits for (`waitsForPlate`). Not
+ * with no panel token (`stopped`) nor while another sheet is open (`otherSheetOpen`: it stays where the person is).
+ */
+export function plateCheckOpens({ job, queue, snapshot, otherSheetOpen = false, stopped = false }) {
+  if (stopped || otherSheetOpen) return false;
+  return waitsForPlate(job, queue, snapshot);
+}
+
+/**
+ * Whether the open plate check closes by itself: the plate is no longer what its job waits for (confirmed elsewhere,
+ * the job held or started, the printer gone). Not while its own confirmation runs (`confirming`) nor while the queue
+ * after the release is still being read (`settling`: an answer from before the release must not close it).
+ */
+export function plateCheckDone({ work, job, queue, snapshot, confirming = false, settling = false }) {
+  if (work?.kind !== 'plate-check' || confirming || settling) return false;
+  return !waitsForPlate(job, queue, snapshot);
+}
+
+/**
+ * Why a hold in the plate check may not start (`start`) or must stop (`keep`), or `null` when it may: the gate's
+ * reasons (`plateHoldBlock`), then `not_shown` when the check the hold began on (`token`, the job id at its start) is
+ * no longer the one shown, and `not_next` when that job is no longer the one a confirmation starts. The hold confirms
+ * what the person saw. `ctx`: `plateHoldBlock`'s, plus `{ workKind, inspectedJobId, queue }`.
+ */
+export function plateCheckHoldBlock(ctx, phase = 'start', token = null) {
+  const gate = plateHoldBlock(ctx, phase);
+  if (gate !== null) return gate;
+  if (ctx?.workKind !== 'plate-check' || !Number.isInteger(token) || ctx?.inspectedJobId !== token) {
+    return 'not_shown';
+  }
+  if (willStartAfterConfirm(ctx?.queue)?.id !== token) return 'not_next';
+  return null;
+}
+
+/**
+ * The holds of the plate check, as the gate offers them: **Plate is clear** always, **Print failed** only after a
+ * print of the queue (`selectLastJob`); each records its outcome through `plateConfirmOutcome`.
+ */
+export function plateCheckHolds(queue) {
+  return { clear: true, failed: selectLastJob(queue) !== null };
+}
+
 /** The ended job referenced by `queue.plate.last_job_id`, or `null`. */
 export function selectLastJob(queue) {
   const lastId = queue?.plate?.last_job_id;
