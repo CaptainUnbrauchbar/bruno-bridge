@@ -435,13 +435,10 @@ describe('the slot assignment on the store’s source', () => {
   it('says in its list whether the slots are the printer’s now, and if not why and as of when', async () => {
     const a = await assignment();
     const said = () => {
-      const {
-        slots: _slots,
-        spools_stale: _stale,
-        spools_synced_at: _synced,
-        ...freshness
-      } = a.service.list();
-      expect(a.service.freshness()).toEqual(freshness);
+      const { slots: _slots, ...listFreshness } = a.service.list();
+      // The live feed compares the copy's state too.
+      expect(a.service.freshness()).toEqual(listFreshness);
+      const { spools_stale: _stale, spools_synced_at: _synced, ...freshness } = listFreshness;
       return freshness;
     };
     expect(said()).toEqual({ fresh: false, stale_since: null, stale_reason: 'no_report' });

@@ -752,7 +752,7 @@ describe('clearExternalHolder', () => {
       h.report();
       const error = await rejection(h.control.clearExternalHolder());
       expect(error.status, gcode).toBe(409);
-      expect(text(error), gcode).toContain('Remove the assignment after the print');
+      expect(text(error), gcode).toContain('clear the holder after the print');
       expect(h.published, gcode).toEqual([]);
     }
   });

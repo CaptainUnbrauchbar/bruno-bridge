@@ -21,6 +21,9 @@
 //     assigned all the same, without a word to the printer (`k_profile` `null`): the spool swapped in after a
 //     run-out. Any other spool is refused (409) with what the slot is set to. Until the AMS reads such a slot again
 //     (it reads no tag during a print, `unverified`) its tag fields are the spool's before and end no assignment.
+//   - When the holder's spool is assigned to an AMS slot (it moves, `moved`, through the API, a scan or the watcher),
+//     the holder is reset in the background by the same rules; the assignment never fails because of it, and a
+//     refusal or `not_confirmed` is only logged.
 //   - The load window after an NFC scan (../spool-load/) assigns through `assign` too, with the source `scan`: the
 //     same rules, the same write.
 //   - The feed check and the re-read of an AMS slot go through the control service (`checkSlotFeed`, `rereadSlot`).
@@ -56,6 +59,7 @@ import type {
   SlotFeedCheckResult,
   SlotFreshness,
   SlotList,
+  SlotListFreshness,
   SlotParam,
   SlotReleaseReason,
   SlotReleaseResult,
@@ -153,7 +157,7 @@ export interface SlotService {
    */
   spoolRemaining(): SpoolRemainingInfo[];
   /** Whether the slot values are the printer's right now, and if not why and since when; `list()` carries the same. */
-  freshness(): SlotFreshness;
+  freshness(): SlotListFreshness;
   /**
    * Whether a running print feeds from this slot so that `assign` writes nothing to it and takes only a spool with
    * the slot's material and filament ID (see the rules above, "During a print"). `false` without a fresh report of
@@ -193,6 +197,9 @@ function filamentIdOf(spool: Spool | null): string | null {
     return null;
   }
 }
+
+/** A watcher's move of the holder's spool within this long after the holder was written skips the holder's reset. */
+export const HOLDER_WRITE_SETTLE_MS = 10_000;
 
 const isExternal = (amsId: number, trayId: number) =>
   amsId === EXTERNAL_AMS_ID && trayId === EXTERNAL_TRAY_ID;
@@ -259,6 +266,10 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
    * tag gets a mark without one, which only a read clears.
    */
   const seenTags = new Map<string, SlotTag>();
+  /** What the watcher last saw the external holder report (material and filament ID); `null` before a report. */
+  let holderSeen: string | null = null;
+  /** When the bridge last wrote the external holder for an assignment (ms); a watcher's move right after skips the reset. */
+  let holderWrittenAtMs: number | null = null;
 
   function requireWritable(): void {
     if (options.readOnly) throw unavailable((m) => m.slots.readOnly);
@@ -405,7 +416,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     });
   }
 
-  function put(row: AssignmentRow): void {
+  function put(row: AssignmentRow, { byWatcher = false }: { byWatcher?: boolean } = {}): void {
     const { moved, replaced } = store.put(row);
     if (moved) noteReleased(moved, 'moved');
     if (replaced) noteReleased(replaced, 'replaced');
@@ -424,6 +435,51 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       reason: null,
     });
     refreshSpools();
+    // The holder's spool went into an AMS slot: the holder, which has no sensor, would keep its values.
+    if (moved && isExternal(moved.ams_id, moved.tray_id) && !isExternal(row.ams_id, row.tray_id)) {
+      resetHolderAfterMove(moved.spool_id, byWatcher);
+    }
+  }
+
+  /**
+   * Resets the external holder in the background after its spool was assigned to an AMS slot (`moved`), by the rules
+   * of its release (`clearExternalHolder`). The assignment is done and never fails because of it: a refusal (a print,
+   * an unknown state, the holder loaded, a command waiting), a printer out of sight and `not_confirmed` are logged.
+   */
+  function resetHolderAfterMove(spoolId: number, byWatcher: boolean): void {
+    if (options.readOnly) return;
+    // The watcher taking an original Bambu spool back to the AMS slot that shows it, right after it was assigned to
+    // the holder (and the holder written): the holder is written again by the next assignment anyway – one write and
+    // one reset saved.
+    if (
+      byWatcher &&
+      holderWrittenAtMs !== null &&
+      now().getTime() - holderWrittenAtMs < HOLDER_WRITE_SETTLE_MS
+    ) {
+      log.info(
+        'Kept the external holder as it is: its spool went back to the AMS right after it was written',
+        {
+          spool_id: spoolId,
+        },
+      );
+      return;
+    }
+    // Never synchronously: a throw must not fail the assignment just stored.
+    void Promise.resolve()
+      .then(() => control.clearExternalHolder())
+      .then(
+        (cleared) => {
+          if (cleared.status === 'cleared') {
+            log.info('Reset the external holder after its spool moved to an AMS slot', { spool_id: spoolId });
+          }
+        },
+        (error: unknown) => {
+          log.info('Kept the external holder as it is after its spool moved to an AMS slot', {
+            spool_id: spoolId,
+            reason: error instanceof AppError ? error.code : 'unknown',
+          });
+        },
+      );
   }
 
   /**
@@ -522,6 +578,20 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     }
   }
 
+  /**
+   * What the printer reports of the external holder is in the list (the panel and the app offer "Clear holder" by
+   * it), but a change of reported values sends no list by itself: the watcher sends it (event `null`, as for a change
+   * of the copy) when the holder's material or filament ID changed – a reset, a write, a setting at the printer.
+   */
+  function noteHolder(observation: SlotObservation): void {
+    const holder = findSlot(observation.slots, { amsId: EXTERNAL_AMS_ID, trayId: EXTERNAL_TRAY_ID });
+    if (!holder) return;
+    const seen = `${holder.tray_type ?? ''}|${holder.tray_info_idx ?? ''}`;
+    const before = holderSeen;
+    holderSeen = seen;
+    if (before !== null && before !== seen) emit(null);
+  }
+
   /** The watcher: one fresh report. */
   function observe(observation: SlotObservation): void {
     if (!observation.fresh) return;
@@ -557,17 +627,21 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         const holderSlot =
           holder && findSlot(observation.slots, { amsId: holder.ams_id, trayId: holder.tray_id });
         if (holderSlot && bambuSpoolIdOf(holderSlot) === uuid) continue;
-        put({
-          ams_id: slot.ams_id,
-          tray_id: slot.tray_id,
-          spool_id: spool.id,
-          source: 'bambu',
-          tray_uuid: uuid,
-          assigned_at: isoNow(now()),
-          cali_idx: null,
-          cali_nozzle: null,
-        });
+        put(
+          {
+            ams_id: slot.ams_id,
+            tray_id: slot.tray_id,
+            spool_id: spool.id,
+            source: 'bambu',
+            tray_uuid: uuid,
+            assigned_at: isoNow(now()),
+            cali_idx: null,
+            cali_nozzle: null,
+          },
+          { byWatcher: true },
+        );
       }
+      noteHolder(observation);
       failing = false;
     } catch (err) {
       if (!failing) log.error('The slot assignment could not take a printer report', { err });
@@ -629,6 +703,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
 
       const setting = slotSettingOfSpool(spool);
       const written = await control.writeSlot({ amsId, trayId, setting });
+      if (isExternal(amsId, trayId)) holderWrittenAtMs = now().getTime();
       // The choice and the nozzle it was made for are kept together: no choice (a failure), no nozzle.
       const chosen = written.k_profile.status !== 'failed' && written.k_profile.cali_idx !== null;
       put({
@@ -748,7 +823,14 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       };
     },
 
-    freshness: () => freshnessOf(source.current()),
+    freshness: () => {
+      const copy = spools.status();
+      return {
+        ...freshnessOf(source.current()),
+        spools_stale: copy.stale,
+        spools_synced_at: copy.syncedAt,
+      };
+    },
 
     feedsPrint({ ams_id: amsId, tray_id: trayId }) {
       if (options.readOnly) return false;

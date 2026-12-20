@@ -110,8 +110,11 @@ export interface LiveSlotSource {
   list(): SlotList;
   /** `event` is `null` when only the spools of the copy changed. */
   subscribe(listener: (event: SlotEvent | null, list: SlotList) => void): () => void;
-  /** Whether the list is the printer's now, read every tick; without it only the events send the list. */
-  freshness?(): SlotFreshness;
+  /**
+   * Whether the list is the printer's now and its spools the app's, read every tick; without it only the events send
+   * the list.
+   */
+  freshness?(): SlotFreshness & Partial<Pick<SlotList, 'spools_stale' | 'spools_synced_at'>>;
   /** Asks the app for the spools' current data in the background, as a client that shows the slots connects. */
   freshen?(): void;
 }
@@ -335,9 +338,20 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     return JSON.stringify({ type: 'slots', event, ...list } satisfies PrinterLiveMessage);
   }
 
-  /** The freshness of a slot list as compared: whether, why and since when. */
-  const freshnessKey = (freshness: SlotFreshness): string =>
-    `${freshness.fresh}|${freshness.stale_reason}|${freshness.stale_since}`;
+  /**
+   * The freshness of a slot list as compared: whether, why and since when, and whether the spools' copy is the app's
+   * and as of when (a source without those counts as not stale, never synced).
+   */
+  const freshnessKey = (
+    freshness: SlotFreshness & Partial<Pick<SlotList, 'spools_stale' | 'spools_synced_at'>>,
+  ) =>
+    [
+      freshness.fresh,
+      freshness.stale_reason,
+      freshness.stale_since,
+      freshness.spools_stale ?? false,
+      freshness.spools_synced_at ?? null,
+    ].join('|');
 
   /** Sends the slot list to one client and notes what it now knows of its freshness. */
   function sendSlots(entry: Entry, list: SlotList, text: string) {

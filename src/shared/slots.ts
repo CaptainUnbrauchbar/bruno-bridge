@@ -224,6 +224,11 @@ export const SlotListSchema = z
   })
   .meta({ id: 'SlotList' });
 export type SlotList = z.infer<typeof SlotListSchema>;
+/** What the live feed compares to send the list again: its freshness and that of the spools' copy. */
+export type SlotListFreshness = Pick<
+  SlotList,
+  'fresh' | 'stale_since' | 'stale_reason' | 'spools_stale' | 'spools_synced_at'
+>;
 
 export const SlotAssignResultSchema = z
   .object({

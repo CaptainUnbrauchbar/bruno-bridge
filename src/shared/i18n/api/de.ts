@@ -233,11 +233,11 @@ export const de = {
     printFeedsUnknown:
       'Aus diesem Fach läuft gerade ein Druck, deshalb schreibt die Bridge jetzt nichts hinein, und der Drucker meldet für das Fach kein Material und keine Filament-ID, mit denen sich die Spule vergleichen ließe. Weise die Spule nach dem Druck zu.',
     externalPrinting:
-      'Es läuft ein Druck. Deshalb setzt die Bridge die Filament-Einstellung des externen Halters jetzt nicht zurück. Entferne die Zuordnung nach dem Druck.',
+      'Es läuft ein Druck. Deshalb setzt die Bridge die Filament-Einstellung des externen Halters jetzt nicht zurück. Entferne die Zuordnung oder leere den Halter nach dem Druck.',
     externalStateUnknown:
-      'Der Drucker meldet einen Zustand, den die Bridge nicht kennt. Deshalb setzt sie den externen Halter jetzt nicht zurück. Entferne die Zuordnung, sobald der Drucker bereit ist.',
+      'Der Drucker meldet einen Zustand, den die Bridge nicht kennt. Deshalb setzt sie den externen Halter jetzt nicht zurück. Versuch es erneut, sobald der Drucker bereit ist.',
     externalLoaded:
-      'Filament aus dem externen Halter ist im Drucker geladen. Entlade es zuerst, dann entferne die Zuordnung.',
+      'Filament aus dem externen Halter ist im Drucker geladen. Entlade es zuerst, dann versuch es erneut.',
     slotEmpty: 'In diesem Fach steckt keine Spule.',
     slotNotReady: 'Das AMS liest dieses Fach noch. Warte einen Moment und versuch es noch einmal.',
     spoolWithoutMaterial: (name: string) =>

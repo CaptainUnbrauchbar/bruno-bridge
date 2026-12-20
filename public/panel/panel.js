@@ -1980,7 +1980,9 @@ function renderSlotModal() {
   $('ms-reason').textContent = reason ?? '';
   const releaseBtn = $('btn-slot-release');
   releaseBtn.hidden = !actions.release;
-  releaseBtn.textContent = t.removeAssignment;
+  releaseBtn.textContent = actions.clear ? t.clearHolder : t.removeAssignment;
+  // Clearing a holder without an assignment loses nothing the bridge knows: a calm secondary button, not a danger one.
+  releaseBtn.className = `btn ${actions.clear ? 'btn-secondary' : 'btn-danger-line'} modal-btn`;
   releaseBtn.disabled = stopped || busy.slot;
   $('btn-slot-close').disabled = busy.slot;
 }
@@ -2004,17 +2006,13 @@ function renderSlotWork(code) {
 
   if (work.kind === 'confirm-release') {
     setLed(led, '', '');
-    $('ms-work-spool').textContent = t.releaseTitle;
-    text.textContent = releaseConfirmText(
-      inspectedSlot?.amsId,
-      inspectedSlot?.trayId,
-      spoolName || t.slotTagLabel,
-      code,
-      t,
-    );
+    $('ms-work-spool').textContent = work.holderOnly ? t.clearHolder : t.releaseTitle;
+    text.textContent = work.holderOnly
+      ? t.clearHolderBody
+      : releaseConfirmText(inspectedSlot?.amsId, inspectedSlot?.trayId, spoolName || t.slotTagLabel, code, t);
     back.textContent = t.cancelAction;
-    main.textContent = t.releaseConfirm;
-    main.className = 'btn btn-danger modal-btn modal-btn-primary';
+    main.textContent = work.holderOnly ? t.clearHolderConfirm : t.releaseConfirm;
+    main.className = `btn ${work.holderOnly ? 'btn-primary' : 'btn-danger'} modal-btn modal-btn-primary`;
     return;
   }
 
@@ -3676,7 +3674,7 @@ function confirmPicker() {
   void runSlotAction(mode, spool);
 }
 
-async function runSlotAction(action, spool) {
+async function runSlotAction(action, spool, { holderOnly = false } = {}) {
   if (stopped || busy.slot || !inspectedSlot) return;
   const { amsId, trayId } = inspectedSlot;
   const info = slotInfo(amsId, trayId);
@@ -3714,7 +3712,7 @@ async function runSlotAction(action, spool) {
       mergeSlot(slot);
       knownKProfiles.delete(slotKey(amsId, trayId));
       slotWork = null;
-      slotNote = { key: slotKey(amsId, trayId), text: releaseDoneText(slot, t) };
+      slotNote = { key: slotKey(amsId, trayId), text: releaseDoneText(slot, t, holderOnly) };
     }
     clearNotice('action');
   } catch (error) {
@@ -3728,7 +3726,7 @@ async function runSlotAction(action, spool) {
       void refreshSlots();
     } else {
       const message = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
-      slotWork = { kind: 'error', action, spool, message };
+      slotWork = { kind: 'error', action, spool, message, holderOnly };
     }
   } finally {
     if (ticker !== null) clearInterval(ticker);
@@ -4417,8 +4415,9 @@ $('btn-slot-reread').addEventListener('click', () => void runSlotAction('reread'
 $('btn-slot-release').addEventListener('click', () => {
   if (!inspectedSlot || busy.slot) return;
   const info = slotInfo(inspectedSlot.amsId, inspectedSlot.trayId);
-  if (!info?.assignment) return;
-  slotWork = { kind: 'confirm-release', spool: info.spool ?? null };
+  if (!slotActions(info, slotContext()).release) return;
+  // No assignment: only the external holder's filament setting is reset ("Clear holder").
+  slotWork = { kind: 'confirm-release', spool: info.spool ?? null, holderOnly: !info.assignment };
   renderSlotModal();
 });
 $('btn-work-back').addEventListener('click', () => {
@@ -4429,10 +4428,11 @@ $('btn-work-back').addEventListener('click', () => {
 $('btn-work-main').addEventListener('click', () => {
   if (busy.slot || !slotWork) return;
   if (slotWork.kind === 'confirm-release') {
-    void runSlotAction('release', slotWork.spool);
+    void runSlotAction('release', slotWork.spool, { holderOnly: slotWork.holderOnly === true });
   } else if (slotWork.kind === 'error') {
     const again = ['release', 'check', 'reread'].includes(slotWork.action) || slotWork.spool;
-    if (again) void runSlotAction(slotWork.action, slotWork.spool);
+    if (again)
+      void runSlotAction(slotWork.action, slotWork.spool, { holderOnly: slotWork.holderOnly === true });
   } else {
     slotWork = null;
     renderSlotModal();

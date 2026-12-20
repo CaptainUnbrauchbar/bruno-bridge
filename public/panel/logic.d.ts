@@ -495,6 +495,8 @@ export type SlotActions = {
   enabled: boolean;
   reason: SlotBlockReason | null;
   release: boolean;
+  /** The release is "Clear holder": the external holder reports a material. */
+  clear: boolean;
 };
 export type SpoolFill = { grams: string | null; total: string | null; percent: number | null; low: boolean };
 export type SpoolCandidate = {
@@ -646,7 +648,8 @@ export function releaseConfirmText(
   slot: string,
   t: Record<string, unknown>,
 ): string;
-export function releaseDoneText(result: unknown, t: Record<string, unknown>): string;
+export function releaseDoneText(result: unknown, t: Record<string, unknown>, holderOnly?: boolean): string;
+export function holderShowsFilament(slot: PanelSlot | null | undefined): boolean;
 export function releaseReasonText(reason: unknown, t: Record<string, unknown>): string;
 export const RELOAD_IDLE_MS: number;
 export const RELOAD_RECHECK_MS: number;

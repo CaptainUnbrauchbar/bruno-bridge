@@ -477,10 +477,15 @@ export const TEXTS = {
     releaseBodyExternal: (name) =>
       `The bridge forgets ${name} on the external holder and resets the holder at the printer to empty: no material, no colour.`,
     releaseExternalNotCleared:
-      'Assignment removed, but the printer still shows the filament of the external holder. Reset it at the printer.',
+      'The printer still shows the filament of the external holder. Reset it at the printer.',
     releaseExternalNotSent:
-      'Assignment removed. The printer could not be reached, so it still shows the filament of the external holder.',
+      'The printer could not be reached, so it still shows the filament of the external holder.',
     releaseConfirm: 'Remove',
+    clearHolder: 'Clear holder',
+    clearHolderBody:
+      'The bridge resets the external holder at the printer to empty: no material, no colour. No spool is assigned to it.',
+    clearHolderConfirm: 'Clear',
+    holderCleared: 'External holder cleared.',
     releaseReasons: {
       released: 'Assignment removed.',
       removed: 'Slot reported empty: assignment removed.',
@@ -966,10 +971,15 @@ export const TEXTS = {
     releaseBodyExternal: (name) =>
       `Die Bridge vergisst ${name} am externen Halter und setzt den Halter am Drucker auf leer zurück: kein Material, keine Farbe.`,
     releaseExternalNotCleared:
-      'Zuordnung entfernt, aber der Drucker zeigt noch das Filament des externen Halters. Setze es am Drucker zurück.',
+      'Der Drucker zeigt noch das Filament des externen Halters. Setze es am Drucker zurück.',
     releaseExternalNotSent:
-      'Zuordnung entfernt. Der Drucker war nicht erreichbar und zeigt daher noch das Filament des externen Halters.',
+      'Der Drucker war nicht erreichbar und zeigt daher noch das Filament des externen Halters.',
     releaseConfirm: 'Entfernen',
+    clearHolder: 'Halter leeren',
+    clearHolderBody:
+      'Die Bridge setzt den externen Halter am Drucker auf leer zurück: kein Material, keine Farbe. Ihm ist keine Spule zugeordnet.',
+    clearHolderConfirm: 'Leeren',
+    holderCleared: 'Externer Halter geleert.',
     releaseReasons: {
       released: 'Zuordnung entfernt.',
       removed: 'Fach leer gemeldet: Zuordnung entfernt.',
@@ -2706,20 +2716,39 @@ export function spoolMissing(spool) {
 /**
  * Which actions the slot details offer: `primary` is `assign`, `link` (an unknown Bambu spool) or `null` (a Bambu
  * spool the bridge assigned by itself); `enabled` with a `reason` key of `t.slotReasons` when it is not; `release`
- * when the slot has an assignment (forgetting it sends nothing to the printer, so it is always allowed).
+ * when the slot has an assignment, or is the external holder reporting a filament (`DELETE` resets the holder at the
+ * printer too, with or without an assignment: the bridge refuses it during a print and words why). `clear`: the
+ * release is "Clear holder" – the external holder reporting a material or a filament ID without an assignment.
  * `ctx`: `{ slotsAvailable, reachable, appConfigured }` (`appConfigured` `null` while unknown).
  */
 export function slotActions(slot, ctx) {
-  if (!ctx?.slotsAvailable) return { primary: 'assign', enabled: false, reason: 'slots_off', release: false };
-  if (!slot) return { primary: null, enabled: false, reason: null, release: false };
-  const release = Boolean(slot.assignment);
+  if (!ctx?.slotsAvailable) {
+    return { primary: 'assign', enabled: false, reason: 'slots_off', release: false, clear: false };
+  }
+  if (!slot) return { primary: null, enabled: false, reason: null, release: false, clear: false };
+  const shows = holderShowsFilament(slot);
+  // With an assignment the release reads "Remove assignment", as on an AMS slot (its confirmation says the holder is
+  // reset too); "Clear holder" only when there is nothing to forget but the holder still shows filament.
+  const clear = shows && !slot.assignment;
+  const release = Boolean(slot.assignment) || shows;
   const bambu = slot.reported?.bambu === true;
   let primary = 'assign';
   if (bambu && slot.unknown_bambu_spool === true) primary = 'link';
   else if (bambu && slot.assignment) primary = null;
-  if (primary === null) return { primary, enabled: false, reason: null, release };
+  if (primary === null) return { primary, enabled: false, reason: null, release, clear };
   const reason = actionBlock(slot, primary, ctx);
-  return { primary, enabled: reason === null, reason, release };
+  return { primary, enabled: reason === null, reason, release, clear };
+}
+
+/**
+ * The external holder reports a material or a filament ID: the printer keeps them until it is reset (the holder has
+ * no sensor).
+ */
+export function holderShowsFilament(slot) {
+  if (!slot || (slot.external !== true && slot.ams_id !== EXTERNAL_AMS_ID)) return false;
+  // The bridge's own rule for an empty holder: neither a material nor a filament ID.
+  const filled = (value) => typeof value === 'string' && value.trim() !== '';
+  return filled(slot.reported?.tray_type) || filled(slot.reported?.tray_info_idx);
 }
 
 function actionBlock(slot, action, ctx) {
@@ -3467,14 +3496,15 @@ export function releaseConfirmText(amsId, trayId, name, slot, t) {
 }
 
 /**
- * The line after the panel removed an assignment (`DELETE /api/slots/…`): the external holder's `printer_reset` says
- * whether the printer shows it empty now; anything else, and an older bridge without it, reads as removed.
+ * The line after the panel removed an assignment or cleared the external holder (`DELETE /api/slots/…`): the
+ * holder's `printer_reset` says whether the printer shows it empty now; anything else, and an older bridge without
+ * it, reads as removed – or cleared, when there was no assignment (`holderOnly`).
  */
-export function releaseDoneText(result, t) {
+export function releaseDoneText(result, t, holderOnly = false) {
   const status = result?.printer_reset?.status;
   if (status === 'not_confirmed') return t.releaseExternalNotCleared;
   if (status === 'not_sent') return t.releaseExternalNotSent;
-  return t.releaseReasons.released;
+  return holderOnly ? t.holderCleared : t.releaseReasons.released;
 }
 
 /** The line for a release the panel did not start (a live `released` event); unknown reasons read as `released`. */

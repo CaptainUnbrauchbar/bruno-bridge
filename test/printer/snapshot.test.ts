@@ -216,7 +216,7 @@ describe('the texts of the printer codes in the snapshot (AP-43)', () => {
 });
 
 describe('the OrcaSlicer preset per slot in the snapshot (AP-37)', () => {
-  // The simulated AMS: slots 0–2 occupied, slot 3 empty; the external holder empty.
+  // The simulated AMS: slots 0–2 occupied, slot 3 empty; the external holder of unknown presence.
   const reading = simulatedReading(Date.parse('2026-12-18T10:00:00Z'), 0);
   const source = { kind: 'printer' as const, current: () => structuredClone(reading) };
   const names: Record<string, string> = {
@@ -237,7 +237,15 @@ describe('the OrcaSlicer preset per slot in the snapshot (AP-37)', () => {
       [true, null],
       [false, null], // the lookup names one, but the position is empty
     ]);
-    expect(snapshot.external_spool).toMatchObject({ present: false, slicer_preset: null });
+    // The simulated holder reports no presence (it has no sensor), so it keeps its name; once
+    // the printer says the holder is empty, it gets none.
+    const empty = { ...reading, external_spool: { ...reading.external_spool!, present: false } };
+    const emptied = createPrinterService({
+      source: { kind: 'printer', current: () => empty },
+      plate: () => plate,
+      slicerPresets: lookup,
+    }).snapshot();
+    expect(emptied.external_spool).toMatchObject({ present: false, slicer_preset: null });
   });
 
   it('names the external holder while its presence is unknown: it has no sensor', () => {
