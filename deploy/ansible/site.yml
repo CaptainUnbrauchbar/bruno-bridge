@@ -12,6 +12,8 @@
       tags: [node]
     - role: bridge
       tags: [bridge]
+    - role: orcaslicer
+      tags: [orcaslicer]
     - role: tailscale_serve
       tags: [tailscale_serve]
     - role: backup

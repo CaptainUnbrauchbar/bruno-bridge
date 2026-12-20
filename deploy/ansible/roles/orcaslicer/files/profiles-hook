@@ -1,0 +1,161 @@
+#!/usr/bin/python3 -I
+# Managed by Ansible (role orcaslicer). Installed twice, as hooks/pre-receive and hooks/post-receive of
+# /var/lib/bruno-slicer/profiles.git; what it does depends on the name it is called by.
+"""The desktop's OrcaSlicer profiles, pushed over SSH, for slicing on the server (AP-60).
+
+The repository mirrors the desktop's user folder `user/default/{machine,process,filament}/*.json`.
+
+pre-receive   refuses a push that the server would not use: a branch other than `main`, deleting `main`, or a
+              commit of `main` whose tree holds anything but `<machine|process|filament>/<name>.json` files with a
+              JSON object in them (a top-level `.gitignore`, `.gitattributes` or `README.md` is allowed and not
+              exported). Links, submodules, hidden files, other folders: refused, with the paths named.
+post-receive  exports `main` into the profiles folder (default /var/lib/bruno-slicer/profiles): every file is
+              replaced through a temporary file and a rename, files no longer in `main` are removed, and nothing
+              else is written there. The folder is readable by the group bruno-slicer (the bridge and the slicer).
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+PROFILES_DIR = os.environ.get("BRUNO_SLICER_PROFILES_DIR", "/var/lib/bruno-slicer/profiles")
+BRANCH = "refs/heads/main"
+ZERO = re.compile(r"0{40}|0{64}")
+TYPES = ("machine", "process", "filament")
+# The same rule as the slicing wrapper's for a preset's file name: no hidden file, no control character, no ';'.
+NAME = re.compile(r"[^./;\x00-\x1f\x7f][^/;\x00-\x1f\x7f]{0,195}\.json")
+IGNORED = (".gitignore", ".gitattributes", "README.md")
+MAX_BYTES = 1024 * 1024
+
+
+def git(*args, data=False):
+    out = subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL).stdout
+    return out if data else out.decode("utf-8", "surrogateescape")
+
+
+def tree_entries(commit):
+    """(mode, kind, object, path) for every entry of the commit's tree, recursively."""
+    raw = git("ls-tree", "-r", "-z", "--full-tree", commit)
+    for record in filter(None, raw.split("\0")):
+        meta, path = record.split("\t", 1)
+        mode, kind, obj = meta.split(" ")
+        yield mode, kind, obj, path
+
+
+def check_path(mode, kind, path):
+    """None if the entry is a preset file or an allowed extra, else the reason."""
+    if path in IGNORED and kind == "blob" and mode in ("100644", "100755"):
+        return None
+    parts = path.split("/")
+    if len(parts) != 2 or parts[0] not in TYPES:
+        return "only machine/, process/ and filament/ with *.json files in them"
+    try:
+        parts[1].encode("utf-8", "strict")
+    except UnicodeEncodeError:
+        return "the file name is not UTF-8"
+    if not NAME.fullmatch(parts[1]):
+        return "not a preset file name (<name>.json, no hidden file, no ';')"
+    if kind != "blob" or mode not in ("100644", "100755"):
+        return "not a regular file (link or submodule)"
+    return None
+
+
+def check_content(data):
+    if len(data) > MAX_BYTES:
+        return "larger than 1 MiB"
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return "not valid JSON"
+    if not isinstance(value, dict):
+        return "not a JSON object"
+    return None
+
+
+def wanted_files(commit):
+    """{(type, name): blob} of the commit's presets, and the problems with the reasons."""
+    files, problems = {}, []
+    for mode, kind, obj, path in tree_entries(commit):
+        reason = check_path(mode, kind, path)
+        if reason is None and path not in IGNORED:
+            reason = check_content(git("cat-file", "blob", obj, data=True))
+            if reason is None:
+                kind_dir, name = path.split("/")
+                files[(kind_dir, name)] = obj
+        if reason:
+            problems.append(f"{path}: {reason}")
+    return files, problems
+
+
+def pre_receive(lines):
+    refused = []
+    for old, new, ref in lines:
+        if ref != BRANCH:
+            refused.append(f"{ref}: only {BRANCH} is accepted")
+        elif ZERO.fullmatch(new):
+            refused.append(f"{ref}: deleting it is not allowed")
+        else:
+            _files, problems = wanted_files(new)
+            refused += problems
+    if refused:
+        print("bruno-slicer: push refused:", file=sys.stderr)
+        for line in refused:
+            print(f"  {line}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def export(commit, target):
+    files, _problems = wanted_files(commit)  # pre-receive refused problems already; skip any defensively
+    os.umask(0o027)
+    written = removed = 0
+    for kind in TYPES:
+        folder = os.path.join(target, kind)
+        os.makedirs(folder, mode=0o2750, exist_ok=True)
+        keep = {name for (k, name) in files if k == kind}
+        for name in sorted(keep):
+            data = git("cat-file", "blob", files[(kind, name)], data=True)
+            path = os.path.join(folder, name)
+            try:
+                with open(path, "rb") as current:
+                    if current.read() == data:
+                        continue
+            except FileNotFoundError:
+                pass
+            temporary = os.path.join(folder, f".{name}.tmp")
+            with open(temporary, "wb") as out:
+                out.write(data)
+            os.chmod(temporary, 0o640)
+            os.replace(temporary, path)
+            written += 1
+        for entry in os.listdir(folder):
+            if entry not in keep:
+                path = os.path.join(folder, entry)
+                if os.path.isfile(path) or os.path.islink(path):
+                    os.unlink(path)
+                    removed += 1
+    print(f"bruno-slicer: profiles exported ({len(files)} presets, {written} written, {removed} removed)")
+
+
+def post_receive(lines):
+    for _old, new, ref in lines:
+        if ref == BRANCH and not ZERO.fullmatch(new):
+            export(new, PROFILES_DIR)
+    return 0
+
+
+def main():
+    lines = [tuple(line.split()) for line in sys.stdin.read().splitlines() if line.strip()]
+    hook = os.path.basename(sys.argv[0])
+    if hook == "pre-receive":
+        return pre_receive(lines)
+    if hook == "post-receive":
+        return post_receive(lines)
+    print(f"bruno-slicer: unknown hook {hook}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

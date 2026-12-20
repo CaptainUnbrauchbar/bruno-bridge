@@ -1,0 +1,656 @@
+#!/usr/bin/python3 -I
+# Managed by Ansible (role orcaslicer).
+"""Slices one job of the bridge with OrcaSlicer, in a sandbox (AP-60).
+
+    slice <id>
+
+Run as root by the unit bruno-slicer@<id>.service, never by hand and never through sudo: the bridge starts the
+unit (`systemctl start --wait bruno-slicer@<id>.service`, allowed for the bridge's account by a polkit rule) and
+reads the exit code from work/<id>/out/exit_code, because systemctl reports only success or failure.
+
+Reads work/<id>/in/job.json, composes an OrcaSlicer data folder in work/<id>/datadir from the base presets, the
+desktop's profiles and the job's own files, and runs OrcaSlicer as the account `orca` through systemd-run: no
+network, read-only system, write access to work/<id> only, limited memory, low priority, a time limit, and a virtual
+display for the pictures. One slicing at a time.
+
+Exit codes (also written to out/exit_code): OrcaSlicer's own (0 = sliced), 124 = time limit, 125 = refused (an
+invalid id, work folder, job.json, preset or model), 126 = another slicing runs, 143 = stopped (`systemctl stop`,
+the bridge's cancel), 1 = the wrapper failed.
+
+It reads nothing outside base/, profiles/, the OrcaSlicer installation and work/<id>/. Files in work/<id>, which
+the bridge's account owns, are opened through directory descriptors without following links, so a link planted
+there cannot make root read or write elsewhere. The interface: docs/ARCHITECTURE.md, "Slicing on the server".
+"""
+
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+try:
+    import fcntl
+    import grp
+    import pwd
+except ImportError:  # not on Windows, where only the tests load this file
+    fcntl = grp = pwd = None
+
+# Fixed by the interface with the bridge (docs/ARCHITECTURE.md); the role installs these paths.
+SLICER_ROOT = "/var/lib/bruno-slicer"
+WORK_DIR = SLICER_ROOT + "/work"
+BASE_DIR = SLICER_ROOT + "/base"
+PROFILES_DIR = SLICER_ROOT + "/profiles"
+ORCA_DIR = "/opt/orcaslicer/current/squashfs-root"
+SYSTEM_BUNDLES = ("BBL.opc", "OrcaFilamentLibrary.opc", "Custom.opc")
+SLICER_USER = "orca"
+SLICER_GROUP = "bruno-slicer"
+LOCK_FILE = "/run/bruno-slicer.lock"
+# Paths OrcaSlicer must never see, even where the permissions would already keep it out.
+HIDDEN_PATHS = ("/etc/bruno-bridge", "/var/lib/bruno-bridge", SLICER_ROOT + "/profiles.git")
+
+PRESET_TYPES = ("machine", "process", "filament")
+MODEL_NAMES = ("model.stl", "model.3mf")
+OUTPUT_3MF = "model.gcode.3mf"
+# The plate types OrcaSlicer 2.5.4 takes for --curr-bed-type (an unknown one ends its run with 254).
+BED_TYPES = (
+    "Cool Plate",
+    "Engineering Plate",
+    "High Temp Plate",
+    "Textured PEI Plate",
+    "Textured Cool Plate",
+    "Supertack Plate",
+)
+JOB_REQUIRED = ("model", "machine", "process", "filament")
+JOB_DEFAULTS = {
+    "rotate": {"x": 0, "y": 0, "z": 0},
+    "orient": False,
+    "bed_type": "Textured PEI Plate",
+    "thumbnails": True,
+    # The command line takes no colour from a filament preset; without one the 3MF says #FFFFFF.
+    "filament_colour": None,
+}
+COLOUR_PATTERN = re.compile(r"#[0-9A-Fa-f]{6}")
+
+ID_PATTERN = re.compile(r"[a-z0-9-]{8,64}")
+# A preset's file name: no folder, no hidden file, no control character, no ';' (it separates the presets on
+# OrcaSlicer's command line).
+PRESET_PATTERN = re.compile(r"[^./;\x00-\x1f\x7f][^/;\x00-\x1f\x7f]{0,195}\.json")
+
+JOB_MAX_BYTES = 64 * 1024
+PRESET_MAX_BYTES = 1024 * 1024
+MODEL_MAX_BYTES = 1024 * 1024 * 1024
+
+EXIT_FAILED = 1
+EXIT_TIMEOUT = 124
+EXIT_REFUSED = 125
+EXIT_BUSY = 126
+EXIT_STOPPED = 143
+
+O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+
+
+class Refused(Exception):
+    """The job cannot be sliced as given (exit code 125)."""
+
+
+class Stopped(Exception):
+    """systemd stops the unit (the bridge's cancel): SIGTERM."""
+
+
+def _on_sigterm(_signum, _frame):
+    raise Stopped()
+
+
+def limits_from_env(env):
+    """The sandbox's limits, set by the unit from the role's variables; checked so no property can be injected."""
+
+    def pick(name, default, pattern):
+        value = env.get(name, default)
+        if not re.fullmatch(pattern, value):
+            raise ValueError(f"{name} has an invalid value")
+        return value
+
+    return {
+        "memory_max": pick("SLICER_MEMORY_MAX", "3G", r"[1-9][0-9]{0,5}[KMG]"),
+        "runtime_max_sec": int(pick("SLICER_RUNTIME_MAX_SEC", "900", r"[1-9][0-9]{1,4}")),
+        "cpu_weight": pick("SLICER_CPU_WEIGHT", "20", r"[1-9][0-9]{0,3}"),
+        "nice": pick("SLICER_NICE", "10", r"(1[0-9]|[0-9])"),
+    }
+
+
+# --- job.json --------------------------------------------------------------------------------------------------
+
+
+def _no_duplicates(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise Refused(f"job.json: the key {key!r} appears twice")
+        result[key] = value
+    return result
+
+
+def _no_constant(name):
+    raise Refused(f"job.json: {name} is not a number")
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def parse_job(raw):
+    """Checks job.json (bytes) and returns it complete, with the defaults filled in. Raises Refused."""
+    if len(raw) > JOB_MAX_BYTES:
+        raise Refused("job.json is too large")
+    try:
+        job = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise Refused(f"job.json is not valid JSON: {error}") from None
+    if not isinstance(job, dict):
+        raise Refused("job.json is not an object")
+    unknown = sorted(set(job) - set(JOB_REQUIRED) - set(JOB_DEFAULTS))
+    if unknown:
+        raise Refused(f"job.json has unknown keys: {', '.join(unknown)}")
+    missing = [key for key in JOB_REQUIRED if key not in job]
+    if missing:
+        raise Refused(f"job.json lacks: {', '.join(missing)}")
+
+    result = {**JOB_DEFAULTS, **job}
+    if result["model"] not in MODEL_NAMES:
+        raise Refused(f"job.json: model must be one of {', '.join(MODEL_NAMES)}")
+    for kind in PRESET_TYPES:
+        name = result[kind]
+        if not isinstance(name, str) or not PRESET_PATTERN.fullmatch(name):
+            raise Refused(f"job.json: {kind} is not a preset file name (<name>.json, no '/', ';' or leading '.')")
+
+    rotate = result["rotate"]
+    if not isinstance(rotate, dict) or set(rotate) - {"x", "y", "z"}:
+        raise Refused("job.json: rotate must be an object with x, y and z")
+    rotate = {axis: rotate.get(axis, 0) for axis in ("x", "y", "z")}
+    for axis, value in rotate.items():
+        if not _is_number(value) or not -360 <= value <= 360:
+            raise Refused(f"job.json: rotate.{axis} must be a number of degrees from -360 to 360")
+    result["rotate"] = rotate
+
+    for key in ("orient", "thumbnails"):
+        if not isinstance(result[key], bool):
+            raise Refused(f"job.json: {key} must be true or false")
+    colour = result["filament_colour"]
+    if colour is not None and not (isinstance(colour, str) and COLOUR_PATTERN.fullmatch(colour)):
+        raise Refused("job.json: filament_colour must be #RRGGBB")
+    if result["bed_type"] not in BED_TYPES:
+        raise Refused(f"job.json: bed_type must be one of {', '.join(BED_TYPES)}")
+    return result
+
+
+def check_preset(raw, kind, name):
+    """A preset file must be a JSON object with a name and a version (without one OrcaSlicer skips it silently)."""
+    try:
+        preset = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise Refused(f"{kind} preset {name!r} is not valid JSON") from None
+    if not isinstance(preset, dict):
+        raise Refused(f"{kind} preset {name!r} is not an object")
+    if not isinstance(preset.get("name"), str) or not preset["name"]:
+        raise Refused(f"{kind} preset {name!r} has no name")
+    if not isinstance(preset.get("version"), str) or not preset["version"]:
+        raise Refused(f"{kind} preset {name!r} has no version (OrcaSlicer would skip it)")
+    if "type" in preset and preset["type"] != kind:
+        raise Refused(f"{kind} preset {name!r} is of type {preset['type']!r}")
+
+
+# --- the command -----------------------------------------------------------------------------------------------
+
+
+def _degrees(value):
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
+
+
+def orca_argv(job, apprun, datadir, outdir, model, presets):
+    """OrcaSlicer's command line, as spike D found it (bridge spikes/README.md)."""
+    argv = [
+        apprun,
+        "--datadir", datadir,
+        "--load-settings", f"{presets['machine']};{presets['process']}",
+        "--load-filaments", presets["filament"],
+        "--orient", "1" if job["orient"] else "0",
+        "--arrange", "1",
+        # Without it, what a turn moves below the bed is cut off without a word (spike D).
+        "--ensure-on-bed",
+    ]
+    # Always all three, in this order (OrcaSlicer turns in the order given); with orient the bridge sends zeros.
+    for axis, option in (("x", "--rotate-x"), ("y", "--rotate-y"), ("z", "--rotate")):
+        argv += [option, _degrees(job["rotate"][axis])]
+    if job["filament_colour"] is not None:
+        argv += ["--filament-colour", job["filament_colour"]]
+    argv += [
+        "--curr-bed-type", job["bed_type"],
+        "--slice", "0",
+        "--export-statistics",
+        "--outputdir", outdir,
+        "--export-3mf", OUTPUT_3MF,
+        model,
+    ]
+    if job["thumbnails"]:
+        # A virtual display with software OpenGL, only for the pictures in the 3MF.
+        argv = ["/usr/bin/xvfb-run", "-a", "-s", "-screen 0 1280x800x24"] + argv
+    return argv
+
+
+def systemd_run_argv(job_id, workdir, outdir, datadir, inner, limits):
+    """The sandbox: systemd-run as `orca`, the output of everything inside into out/run.log."""
+    props = [
+        "PrivateNetwork=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        "PrivateDevices=yes",
+        "PrivateIPC=yes",
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+        "ProtectProc=invisible",
+        "ProtectKernelTunables=yes",
+        "ProtectKernelModules=yes",
+        "ProtectKernelLogs=yes",
+        "ProtectControlGroups=yes",
+        "ProtectClock=yes",
+        "ProtectHostname=yes",
+        "RestrictNamespaces=yes",
+        "RestrictRealtime=yes",
+        "RestrictSUIDSGID=yes",
+        "LockPersonality=yes",
+        # The X display of xvfb-run is a Unix socket; there is no network anyway.
+        "RestrictAddressFamilies=AF_UNIX",
+        "SystemCallArchitectures=native",
+        "SystemCallFilter=@system-service",
+        f"ReadWritePaths={workdir}",
+        *[f"InaccessiblePaths=-{path}" for path in HIDDEN_PATHS],
+        "UMask=0027",
+        f"WorkingDirectory={outdir}",
+        f"Environment=HOME={datadir}",
+        "Environment=PATH=/usr/bin:/bin",
+        "Environment=LANG=C.UTF-8",
+        f"MemoryMax={limits['memory_max']}",
+        f"CPUWeight={limits['cpu_weight']}",
+        "IOWeight=20",
+        f"Nice={limits['nice']}",
+        "TasksMax=512",
+        f"RuntimeMaxSec={limits['runtime_max_sec']}",
+        "TimeoutStopSec=10",
+    ]
+    argv = [
+        "/usr/bin/systemd-run",
+        "--wait",
+        "--collect",
+        "--pipe",
+        f"--unit=bruno-slicer-orca-{job_id}",
+        f"--description=OrcaSlicer for slicing job {job_id}",
+        f"--uid={SLICER_USER}",
+        f"--gid={SLICER_GROUP}",
+    ]
+    for prop in props:
+        argv += ["-p", prop]
+    # sh opens run.log as orca inside the sandbox; systemd-run's own stdout and stderr keep only its summary.
+    argv += ["--", "/bin/sh", "-c", 'exec "$@" >>run.log 2>&1 </dev/null', "sh", *inner]
+    return argv
+
+
+def summary_result(text):
+    """systemd-run's summary says 'Finished with result: timeout' when RuntimeMaxSec ended the run."""
+    found = re.findall(r"^Finished with result: (\S+)", text, re.MULTILINE)
+    return found[-1] if found else None
+
+
+# --- files, through directory descriptors -----------------------------------------------------------------------
+
+
+def open_dir(name, dir_fd=None, follow=False):
+    flags = os.O_RDONLY | O_DIRECTORY | O_CLOEXEC | (0 if follow else O_NOFOLLOW)
+    return os.open(name, flags, dir_fd=dir_fd)
+
+
+def read_regular(dir_fd, name, limit, what):
+    """Reads a regular file below dir_fd, never through a link; Refused if missing, odd or too large."""
+    try:
+        fd = os.open(name, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, dir_fd=dir_fd)
+    except FileNotFoundError:
+        raise Refused(f"{what} is missing") from None
+    except OSError as error:
+        raise Refused(f"{what} cannot be opened ({error.strerror})") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused(f"{what} is not a regular file")
+        if info.st_size > limit:
+            raise Refused(f"{what} is too large")
+        chunks, total = [], 0
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise Refused(f"{what} is too large")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def write_new(dir_fd, name, data, uid, gid, mode=0o640):
+    """Creates a file below dir_fd (never through a link) with the given owner."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode, dir_fd=dir_fd)
+    try:
+        os.fchown(fd, uid, gid)
+        os.fchmod(fd, mode)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+    finally:
+        os.close(fd)
+
+
+def make_dir(dir_fd, name, uid, gid, mode=0o750):
+    """Creates a folder below dir_fd and returns its descriptor."""
+    os.mkdir(name, mode, dir_fd=dir_fd)
+    fd = open_dir(name, dir_fd)
+    os.fchown(fd, uid, gid)
+    os.fchmod(fd, mode)
+    return fd
+
+
+def remove_entry(dir_fd, name):
+    """Removes a file, link or folder below dir_fd if it is there; follows no link."""
+    try:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(info.st_mode):
+        shutil.rmtree(name, dir_fd=dir_fd)
+    else:
+        os.unlink(name, dir_fd=dir_fd)
+
+
+def chown_tree(dir_fd, uid, gid):
+    """Hands a folder's content to the bridge's account so that it can read and delete it; follows no link."""
+    os.fchown(dir_fd, uid, gid)
+    for _root, dirs, files, root_fd in os.fwalk(dir_fd=dir_fd, follow_symlinks=False):
+        for name in dirs + files:
+            os.chown(name, uid, gid, dir_fd=root_fd, follow_symlinks=False)
+
+
+def list_presets(type_fd):
+    """The preset files of one folder of base/ or profiles/: regular *.json files, no hidden ones."""
+    names = []
+    for entry in os.scandir(type_fd):
+        if PRESET_PATTERN.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
+            names.append(entry.name)
+    return sorted(names)
+
+
+def open_optional_dir(path, follow=True):
+    try:
+        return open_dir(path, follow=follow)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+# --- the run ----------------------------------------------------------------------------------------------------
+
+
+class Job:
+    def __init__(self, job_id):
+        self.job_id = job_id
+        self.work_fd = None
+        self.out_fd = None
+        self.owner = None  # (uid, gid) the bridge's account, as the owner of work/<id>
+        self.messages = []
+
+    def say(self, message):
+        print(f"slice {self.job_id}: {message}", file=sys.stderr, flush=True)
+        self.messages.append(message)
+
+    def open_work(self):
+        work_root = open_dir(WORK_DIR, follow=True)
+        try:
+            self.work_fd = open_dir(self.job_id, work_root)
+        except FileNotFoundError:
+            raise Refused(f"the work folder {self.job_id} does not exist") from None
+        except OSError as error:
+            raise Refused(f"the work folder {self.job_id} cannot be opened ({error.strerror})") from None
+        finally:
+            os.close(work_root)
+        info = os.fstat(self.work_fd)
+        slicer_gid = grp.getgrnam(SLICER_GROUP).gr_gid
+        self.owner = (info.st_uid, slicer_gid)
+        if info.st_uid == 0:
+            raise Refused("the work folder belongs to root")
+        # orca has to pass through it to reach out/ and datadir/.
+        if info.st_gid != slicer_gid:
+            os.fchown(self.work_fd, -1, slicer_gid)
+        if not info.st_mode & stat.S_IXGRP:
+            os.fchmod(self.work_fd, stat.S_IMODE(info.st_mode) | stat.S_IXGRP)
+
+    def fresh_out(self, orca_uid, slicer_gid):
+        for name in ("out", "datadir"):
+            remove_entry(self.work_fd, name)
+        self.out_fd = make_dir(self.work_fd, "out", orca_uid, slicer_gid)
+
+    def finish(self, code):
+        """Writes the exit code and the wrapper's messages, hands out/ to the bridge, removes the data folder."""
+        if self.work_fd is None:
+            return code
+        try:
+            remove_entry(self.work_fd, "datadir")
+            if self.out_fd is not None and self.owner is not None:
+                uid, gid = self.owner
+                if self.messages:
+                    append_log(self.out_fd, "".join(f"[slice] {m}\n" for m in self.messages))
+                remove_entry(self.out_fd, "exit_code")
+                write_new(self.out_fd, "exit_code", f"{code}\n".encode(), uid, gid)
+                chown_tree(self.out_fd, uid, gid)
+        except OSError as error:
+            print(f"slice {self.job_id}: cleaning up failed: {error}", file=sys.stderr)
+        return code
+
+
+def append_log(out_fd, text):
+    """Appends to out/run.log, which orca may have written; never through a link or a second name."""
+    fd = os.open("run.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o640,
+                 dir_fd=out_fd)
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            os.write(fd, text.encode("utf-8", "replace"))
+    finally:
+        os.close(fd)
+
+
+def find_preset(kind, name, in_fd, base_fd, profiles_fd):
+    """in/, then base/<kind>/, then profiles/<kind>/: the first that has the file. Returns its bytes."""
+    try:
+        return read_regular(in_fd, name, PRESET_MAX_BYTES, f"{kind} preset {name!r} in in/")
+    except Refused as error:
+        if "is missing" not in str(error):
+            raise
+    for root_fd, label in ((base_fd, "base"), (profiles_fd, "profiles")):
+        if root_fd is None:
+            continue
+        try:
+            type_fd = open_dir(kind, root_fd, follow=True)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        try:
+            return read_regular(type_fd, name, PRESET_MAX_BYTES, f"{kind} preset {name!r} in {label}/")
+        except Refused as error:
+            if "is missing" not in str(error):
+                raise
+        finally:
+            os.close(type_fd)
+    raise Refused(f"{kind} preset {name!r} is in none of in/, base/{kind}/, profiles/{kind}/")
+
+
+def compose(job, run, in_fd, orca_uid, slicer_gid):
+    """work/<id>/datadir: system/ with the bundles, user/default/<kind>/ with profiles, then base, then the job's
+    presets (a later one wins over an earlier one of the same file name), input/ with the model."""
+    base_fd = open_optional_dir(BASE_DIR)
+    profiles_fd = open_optional_dir(PROFILES_DIR)
+    fds = []
+    try:
+        selected = {kind: find_preset(kind, job[kind], in_fd, base_fd, profiles_fd) for kind in PRESET_TYPES}
+        for kind in PRESET_TYPES:
+            check_preset(selected[kind], kind, job[kind])
+        model = read_regular(in_fd, job["model"], MODEL_MAX_BYTES, f"the model in/{job['model']}")
+
+        data_fd = make_dir(run.work_fd, "datadir", orca_uid, slicer_gid)
+        fds.append(data_fd)
+        system_fd = make_dir(data_fd, "system", orca_uid, slicer_gid)
+        fds.append(system_fd)
+        bundles_fd = open_dir(ORCA_DIR + "/resources/profiles", follow=True)
+        fds.append(bundles_fd)
+        for bundle in SYSTEM_BUNDLES:
+            data = read_regular(bundles_fd, bundle, 256 * 1024 * 1024, f"the system bundle {bundle}")
+            write_new(system_fd, bundle, data, orca_uid, slicer_gid)
+        user_fd = make_dir(data_fd, "user", orca_uid, slicer_gid)
+        fds.append(user_fd)
+        default_fd = make_dir(user_fd, "default", orca_uid, slicer_gid)
+        fds.append(default_fd)
+        for kind in PRESET_TYPES:
+            kind_fd = make_dir(default_fd, kind, orca_uid, slicer_gid)
+            fds.append(kind_fd)
+            files = {}
+            for root_fd in (profiles_fd, base_fd):
+                if root_fd is None:
+                    continue
+                try:
+                    type_fd = open_dir(kind, root_fd, follow=True)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                try:
+                    for name in list_presets(type_fd):
+                        try:
+                            files[name] = read_regular(type_fd, name, PRESET_MAX_BYTES, name)
+                        except Refused:
+                            pass  # an odd file of the desktop's is left out; only the selected one must be right
+                finally:
+                    os.close(type_fd)
+            files[job[kind]] = selected[kind]
+            for name, data in files.items():
+                write_new(kind_fd, name, data, orca_uid, slicer_gid)
+        input_fd = make_dir(data_fd, "input", orca_uid, slicer_gid)
+        fds.append(input_fd)
+        write_new(input_fd, job["model"], model, orca_uid, slicer_gid)
+    finally:
+        for fd in fds + [base_fd, profiles_fd]:
+            if fd is not None:
+                os.close(fd)
+
+
+def stop_orca(job_id):
+    subprocess.run(["/usr/bin/systemctl", "stop", f"bruno-slicer-orca-{job_id}.service"],
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+
+def run_job(job_id, env):
+    run = Job(job_id)
+    if not ID_PATTERN.fullmatch(job_id):
+        print("slice: the id must match ^[a-z0-9-]{8,64}$", file=sys.stderr)
+        return EXIT_REFUSED
+    if os.geteuid() != 0:
+        print("slice: must run as root (through bruno-slicer@<id>.service)", file=sys.stderr)
+        return EXIT_FAILED
+    limits = limits_from_env(env)
+    orca_uid = pwd.getpwnam(SLICER_USER).pw_uid
+    slicer_gid = grp.getgrnam(SLICER_GROUP).gr_gid
+
+    try:
+        run.open_work()
+    except Refused as error:
+        run.say(str(error))
+        return EXIT_REFUSED
+    run.fresh_out(orca_uid, slicer_gid)
+
+    lock_fd = os.open(LOCK_FILE, os.O_WRONLY | os.O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            run.say("another slicing runs")
+            return run.finish(EXIT_BUSY)
+        try:
+            in_fd = open_dir("in", run.work_fd)
+        except OSError:
+            run.say("the folder in/ is missing")
+            return run.finish(EXIT_REFUSED)
+        try:
+            job = parse_job(read_regular(in_fd, "job.json", JOB_MAX_BYTES, "in/job.json"))
+            compose(job, run, in_fd, orca_uid, slicer_gid)
+        except Refused as error:
+            run.say(str(error))
+            return run.finish(EXIT_REFUSED)
+        finally:
+            os.close(in_fd)
+
+        workdir = f"{WORK_DIR}/{job_id}"
+        datadir = f"{workdir}/datadir"
+        outdir = f"{workdir}/out"
+        user = f"{datadir}/user/default"
+        presets = {kind: f"{user}/{kind}/{job[kind]}" for kind in PRESET_TYPES}
+        inner = orca_argv(job, ORCA_DIR + "/AppRun", datadir, outdir, f"{datadir}/input/{job['model']}", presets)
+        argv = systemd_run_argv(job_id, workdir, outdir, datadir, inner, limits)
+
+        started = time.monotonic()
+        try:
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=limits["runtime_max_sec"] + 120)
+        except subprocess.TimeoutExpired:
+            stop_orca(job_id)
+            run.say("systemd-run did not return in time; stopped")
+            return run.finish(EXIT_TIMEOUT)
+        except Stopped:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            stop_orca(job_id)
+            run.say(f"stopped after {time.monotonic() - started:.1f} s")
+            return run.finish(EXIT_STOPPED)
+        summary = (done.stdout + done.stderr).strip()
+        if summary:
+            append_log(run.out_fd, "".join(f"[systemd-run] {line}\n" for line in summary.splitlines()))
+        result = summary_result(summary)
+        code = done.returncode
+        if result == "timeout":
+            run.say(f"time limit of {limits['runtime_max_sec']} s reached")
+            code = EXIT_TIMEOUT
+        elif result == "oom-kill":
+            run.say(f"memory limit of {limits['memory_max']} reached")
+        run.say(f"exit code {code} after {time.monotonic() - started:.1f} s")
+        return run.finish(code)
+    finally:
+        os.close(lock_fd)
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: slice <id>", file=sys.stderr)
+        return EXIT_REFUSED
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    try:
+        return run_job(argv[1], os.environ)
+    except Stopped:
+        print("slice: stopped before OrcaSlicer started", file=sys.stderr)
+        return EXIT_STOPPED
+    except Exception as error:  # noqa: BLE001 - the bridge gets a code, the journal the reason
+        print(f"slice: failed: {error!r}", file=sys.stderr)
+        return EXIT_FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

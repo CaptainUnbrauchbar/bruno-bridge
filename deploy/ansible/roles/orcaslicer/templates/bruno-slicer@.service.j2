@@ -1,0 +1,25 @@
+# Managed by Ansible (role orcaslicer).
+# One slicing of the bridge: `systemctl start --wait bruno-slicer@<id>.service`, where <id> names the work folder
+# {{ slicer_work_dir }}/<id> (^[a-z0-9-]{8,64}$). The bridge's account may start and stop these units through the
+# polkit rule 49-bruno-slicer.rules; the exit code is in <id>/out/exit_code. The wrapper runs as root only to
+# compose the work folder and to start OrcaSlicer as {{ orcaslicer_user }} in its own sandbox (systemd-run).
+[Unit]
+Description=bruno slicing job %i
+Documentation=file://{{ bridge_install_dir | default('/opt/bruno-bridge') }}/current/docs/ARCHITECTURE.md
+
+[Service]
+Type=oneshot
+ExecStart={{ orcaslicer_lib_dir }}/slice %i
+Environment=SLICER_MEMORY_MAX={{ orcaslicer_memory_max }}
+Environment=SLICER_RUNTIME_MAX_SEC={{ orcaslicer_runtime_max_sec }}
+Environment=SLICER_CPU_WEIGHT={{ orcaslicer_cpu_weight }}
+Environment=SLICER_NICE={{ orcaslicer_nice }}
+# The wrapper waits for OrcaSlicer's own time limit plus two minutes; this is the last guard.
+TimeoutStartSec={{ orcaslicer_runtime_max_sec | int + 300 }}
+# A stop (the bridge's cancel) reaches the wrapper, which stops OrcaSlicer's own unit; this catches the rest.
+ExecStopPost=-/usr/bin/systemctl stop --no-block bruno-slicer-orca-%i.service
+# A failed instance is forgotten when it ends, so the same id can be started again.
+CollectMode=inactive-or-failed
+SyslogIdentifier=bruno-slicer
+PrivateTmp=yes
+ProtectHome=yes

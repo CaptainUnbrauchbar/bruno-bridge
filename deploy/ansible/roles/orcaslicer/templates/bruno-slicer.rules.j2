@@ -1,0 +1,13 @@
+// Managed by Ansible (role orcaslicer).
+// The bridge's account may start and stop one slicing unit, bruno-slicer@<id>.service, and nothing else of
+// systemd's. The bridge's own unit keeps NoNewPrivileges and an empty capability set, so it cannot use sudo; it
+// asks systemd over D-Bus, and systemd asks polkit.
+polkit.addRule(function (action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "{{ bridge_user }}") {
+    var unit = action.lookup("unit");
+    var verb = action.lookup("verb");
+    if (unit && /^bruno-slicer@[a-z0-9-]{8,64}\.service$/.test(unit) && (verb == "start" || verb == "stop")) {
+      return polkit.Result.YES;
+    }
+  }
+});
