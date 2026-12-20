@@ -447,6 +447,51 @@ describe('the time limit of a target the bridge set', () => {
     expect(h.clock.pending.map((p) => p.ms)).toEqual([HOLD]);
   });
 
+  it('tells the snapshot when it switches each held heater off, until the hold ends', async () => {
+    const h = await heated();
+    expect(h.control.heatOffAt()).toEqual({ nozzle: '2026-12-18T12:30:02.000Z', bed: null });
+    h.report({ nozzle_target_temper: 220 });
+    h.clock.fire(HOLD);
+    await flush();
+    // Past its time while the switch-off waits for the printer: still held, the time stays.
+    expect(h.control.heatOffAt().nozzle).toBe('2026-12-18T12:30:02.000Z');
+    h.report({ nozzle_target_temper: 0 });
+    await flush();
+    expect(h.control.heatOffAt()).toEqual({ nozzle: null, bed: null });
+  });
+
+  it('reports no time for a held heater the end would let go: off or taken over', async () => {
+    for (const situation of [
+      (h: Harness) => h.report({ gcode_state: 'RUNNING', nozzle_target_temper: 220 }),
+      (h: Harness) => h.report({ ams_status: 261, nozzle_target_temper: 255 }),
+      (h: Harness) => h.report({ nozzle_target_temper: 200 }),
+      (h: Harness) => h.report({ nozzle_target_temper: 0 }),
+    ]) {
+      const h = await heated();
+      situation(h);
+      expect(h.control.heatOffAt()).toEqual({ nozzle: null, bed: null });
+    }
+  });
+
+  it('keeps reporting the bed during a filament change, as it stays the bridge’s', async () => {
+    const h = harness();
+    const pending = h.control.setTemperature('bed', 100);
+    await flush();
+    h.report({ bed_target_temper: 100 });
+    await pending;
+    h.report({ ams_status: 261, bed_target_temper: 100 });
+    expect(h.control.heatOffAt().bed).toBe('2026-12-18T12:30:02.000Z');
+  });
+
+  it('holds nothing after an off from the admin', async () => {
+    const h = await heated();
+    const off = h.control.setTemperature('nozzle', 0);
+    await flush();
+    h.report({ nozzle_target_temper: 0 });
+    await off;
+    expect(h.control.heatOffAt()).toEqual({ nozzle: null, bed: null });
+  });
+
   it('never touches a target the bridge did not set', async () => {
     const h = harness();
     // The printer reports a heater on, set at the screen.
@@ -969,6 +1014,7 @@ describe('the read-only replay', () => {
     ]) {
       await expect(attempt()).rejects.toMatchObject({ status: 503 });
     }
+    expect(control.heatOffAt()).toEqual({ nozzle: null, bed: null });
   });
 });
 

@@ -265,6 +265,16 @@ describe('the state model on the recordings', () => {
     expect(change.at(-1)?.state.status?.filament_changing).toBe(false);
   });
 
+  it('shows a filament change outside a print in the reading, which reports no stage for it', () => {
+    // The recording: `stg_cur` stays -1 while `ams_status` walks 258–263; the app reads this field, not the stage.
+    const change = replay('filament-change');
+    const changing = change.filter((step) => step.reading.filament_changing === true);
+    expect(changing.length).toBeGreaterThan(0);
+    for (const step of changing) expect(step.reading.stage?.name).not.toBe('changing_filament');
+    expect(change.at(-1)?.reading.filament_changing).toBe(false);
+    for (const step of change) expect(PrinterReadingSchema.safeParse(step.reading).success).toBe(true);
+  });
+
   it('decodes the packed temperatures of every report close to the plain fields', () => {
     const heaters = { nozzle: { same: 0, target: 0 }, bed: { same: 0, target: 0 } };
     let reports = 0;

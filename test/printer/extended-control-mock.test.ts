@@ -104,10 +104,12 @@ describe('temperatures in the simulation', () => {
     plate = { state: 'clear', type: 'textured_plate' };
     const result = await ext.control.setTemperature('bed', 60);
     expect(result.off_at).toBe(new Date(START + elapsed + HEAT_HOLD_MS).toISOString());
+    expect(ext.control.heatOffAt()).toEqual({ nozzle: null, bed: result.off_at });
     elapsed += HEAT_HOLD_MS - 1000;
     expect(ext.overlay(idle).temperatures.bed.target).toBe(60);
     elapsed += 1000;
     expect(ext.overlay(idle).temperatures.bed.target).toBe(0);
+    expect(ext.control.heatOffAt()).toEqual({ nozzle: null, bed: null });
   });
 
   it('give way to the simulated print, which sets its own heaters, and refuse during it', async () => {
@@ -207,6 +209,9 @@ describe('loading and unloading a slot in the simulation', () => {
     });
     const start = m.seconds();
     expect(m.extended.amsStatus()).toBe(261);
+    // As the P2S reports a change outside a print: ams_status high byte 1, no stage.
+    expect(m.reading().filament_changing).toBe(true);
+    expect(m.reading().stage?.name).not.toBe('changing_filament');
     // The printer sets the nozzle itself: 255 °C, the change temperature in the last third, 0 at the end.
     expect(m.reading().temperatures.nozzle.target).toBe(MOCK_CHANGE_NOZZLE_C);
     expect(m.reading().ams[0]?.trays[1]?.in_use).toBe(false);
@@ -226,6 +231,7 @@ describe('loading and unloading a slot in the simulation', () => {
     m.at(start + 3 * third);
     expect(m.extended.amsStatus()).toBe(768);
     expect(m.control.busy()).toBe(false);
+    expect(m.reading().filament_changing).toBe(false);
     expect(m.reading().ams[0]?.trays[1]?.in_use).toBe(true);
     // The target set before the change does not come back.
     expect(m.reading().temperatures.nozzle.target).toBe(0);
