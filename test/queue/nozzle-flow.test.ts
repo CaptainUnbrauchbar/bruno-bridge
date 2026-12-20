@@ -272,6 +272,30 @@ describe('the jobs from before the kind of nozzle was kept', () => {
     expect(queue.job(ended.id).nozzleFlow).toBeNull();
   });
 
+  it('get it from their file when one is requeued, so that the new job is not blocked for nothing', async () => {
+    const ended = oldJob('again', 'High Flow');
+    queue.setPreflight(ended.id, 'passed', {
+      ams_mapping: [0],
+      ams_mapping2: [{ ams_id: 0, slot_id: 0 }],
+      use_ams: true,
+    });
+    queue.release(ended.id);
+    queue.printerObserved({ at: 1000, connected: true, gcodeState: 'IDLE', printRef: null });
+    queue.confirmPlate();
+    queue.beginStart();
+    queue.cancel(ended.id);
+    expect(queue.job(ended.id)).toMatchObject({ status: 'CANCELLED', nozzleFlow: null });
+
+    const res = await app.request(`/api/jobs/${ended.id}/requeue`, { method: 'POST', headers: as('admin') });
+
+    expect(res.status).toBe(201);
+    const requeued = JobSchema.parse(await res.json());
+    expect(requeued.nozzle_flow).toBe('high_flow');
+    expect(queue.job(requeued.id).nozzleFlow).toBe('high_flow');
+    // The ended job stays as it was.
+    expect(queue.job(ended.id).nozzleFlow).toBeNull();
+  });
+
   it('never write over a kind that is there', () => {
     const job = oldJob('one', 'Standard');
 

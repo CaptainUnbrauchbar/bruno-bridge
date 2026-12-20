@@ -165,6 +165,7 @@ export function createApp(
       hms,
       cancel: runner ? (id) => runner.cancel(id) : undefined,
       freshSpools: () => spools.fresh(),
+      log,
     }),
   );
   app.route(

@@ -623,7 +623,8 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   cannot read, are treated as a mismatch, not as "probably standard": the one wrong guess that matters – a
   high-flow file on a standard nozzle – is the one a guess would let through. It costs little: every slicer that
   knows the P2S writes the kind (OrcaSlicer and Bambu Studio, `nozzle_volume_type`), and the jobs from before the
-  bridge kept it are read from their files once more at its first start (`backfillNozzleFlow`).
+  bridge kept it are read from their files once more at its first start (`backfillNozzleFlow`), as is a job
+  requeued from such a job (`POST /api/jobs/{id}/requeue`, `fillNozzleFlowFromFile`).
 
 ## Settled at the hardware and still open
 

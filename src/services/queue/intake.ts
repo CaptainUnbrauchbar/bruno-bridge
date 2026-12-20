@@ -118,17 +118,41 @@ export async function backfillNozzleFlow({
 }): Promise<number> {
   let filled = 0;
   for (const job of queue.openJobs()) {
-    if (job.nozzleFlow !== null) continue;
-    try {
-      const parsed = await parse(files.resolvePath(job.filePath));
-      const flow = parsed.plates.find((plate) => plate.index === job.plate)?.nozzle_flow ?? null;
-      if (flow !== null && queue.fillNozzleFlow(job.id, flow)) filled += 1;
-    } catch (err) {
-      log.warn('The kind of nozzle of a job could not be read from its file again', { job: job.id, err });
-    }
+    if (await fillNozzleFlowFromFile({ job, queue, files, log, parse })) filled += 1;
   }
   if (filled > 0) log.info('Read the kind of nozzle of the jobs from before it was kept', { jobs: filled });
   return filled;
+}
+
+/**
+ * Reads the kind of nozzle of one job from its file where the job says none – a job from before the kind was
+ * kept, or one requeued from such a job (a requeue copies the row, not the file's word) – and keeps the kind its
+ * plate names (`fillNozzleFlow`, never over one that is there). Whether it filled one in; a file that is gone or
+ * cannot be read is logged with the job and leaves it as it is (blocked by `nozzle_flow_unknown_in_file`).
+ * Never throws.
+ */
+export async function fillNozzleFlowFromFile({
+  job,
+  queue,
+  files,
+  log,
+  parse = parseThreeMf,
+}: {
+  job: JobRecord;
+  queue: Pick<QueueService, 'fillNozzleFlow'>;
+  files: Pick<JobFileStore, 'resolvePath'>;
+  log: Logger;
+  parse?: typeof parseThreeMf;
+}): Promise<boolean> {
+  if (job.nozzleFlow !== null) return false;
+  try {
+    const parsed = await parse(files.resolvePath(job.filePath));
+    const flow = parsed.plates.find((plate) => plate.index === job.plate)?.nozzle_flow ?? null;
+    return flow !== null && queue.fillNozzleFlow(job.id, flow);
+  } catch (err) {
+    log.warn('The kind of nozzle of a job could not be read from its file again', { job: job.id, err });
+    return false;
+  }
 }
 
 /**
