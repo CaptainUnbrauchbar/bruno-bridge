@@ -16,8 +16,9 @@ Environment=SLICER_CPU_WEIGHT={{ orcaslicer_cpu_weight }}
 Environment=SLICER_NICE={{ orcaslicer_nice }}
 # The wrapper waits for OrcaSlicer's own time limit plus two minutes; this is the last guard.
 TimeoutStartSec={{ orcaslicer_runtime_max_sec | int + 300 }}
-# A stop (the bridge's cancel) reaches the wrapper, which stops OrcaSlicer's own unit; this catches the rest.
-ExecStopPost=-/usr/bin/systemctl stop --no-block bruno-slicer-orca-%i.service
+# A stop (the bridge's cancel) reaches the wrapper, which stops OrcaSlicer's own unit; this catches the rest
+# (the wrapper killed before it could). Quiet when there is nothing to stop.
+ExecStopPost=-/bin/sh -c 'if systemctl --quiet is-active bruno-slicer-orca-%i.service; then systemctl stop --no-block bruno-slicer-orca-%i.service; fi'
 # A failed instance is forgotten when it ends, so the same id can be started again.
 CollectMode=inactive-or-failed
 SyslogIdentifier=bruno-slicer
