@@ -12,6 +12,10 @@ export const TEST_TEXTS = {
   externalEmpty: { en: 'Test: nothing on the external holder', de: null },
   wrongPlate: { en: 'Test: wrong plate', de: 'Test: falsche Platte' },
   feed: { en: 'Test: feed the filament', de: 'Test: Filament einführen' },
+  extruderOverload: { en: 'Test: the extrusion motor is overloaded', de: 'Test: Extrudermotor überlastet' },
+  coverOff: { en: 'Test: the tool head cover fell off', de: 'Test: Werkzeugkopfabdeckung abgefallen' },
+  nozzleTemp: { en: 'Test: nozzle temperature abnormal', de: 'Test: Düsentemperatur gestört' },
+  nozzleMalfunction: { en: 'Test: nozzle temperature malfunction', de: 'Test: Düsentemperatur-Fehler' },
 } as const satisfies Record<string, Texts>;
 
 const pair = ({ en, de }: Texts): [string | null, string | null] => [en, de];
@@ -30,10 +34,15 @@ export function testHmsFile(): HmsCatalogueFile {
     hms: {
       '0300960000030001': pair(TEST_TEXTS.door),
       '07FF200000020002': pair(TEST_TEXTS.externalEmpty),
+      '0300090000020001': pair(TEST_TEXTS.extruderOverload),
+      '0300120000020001': pair(TEST_TEXTS.coverOff),
+      '0300020000010009': pair(TEST_TEXTS.nozzleTemp),
     },
     print_error: {
       '05008051': pair(TEST_TEXTS.wrongPlate),
       '07FFC006': pair(TEST_TEXTS.feed),
+      '0300801E': pair(TEST_TEXTS.extruderOverload),
+      '03008008': pair(TEST_TEXTS.nozzleMalfunction),
     },
   };
 }

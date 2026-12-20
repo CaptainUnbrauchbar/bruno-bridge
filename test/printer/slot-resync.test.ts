@@ -335,7 +335,7 @@ describe('the recordings of the P2S', () => {
       mono += 5000;
     }
 
-    expect(files).toBe(25);
+    expect(files).toBe(26);
     expect(reports).toBeGreaterThanOrEqual(5512);
     expect(lines).toEqual([]);
     expect(published).toEqual([]);
