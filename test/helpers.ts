@@ -45,6 +45,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     appSendBookings: false,
     endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
     plug: null,
+    slicer: null,
     logLevel: 'info',
     ...overrides,
   };

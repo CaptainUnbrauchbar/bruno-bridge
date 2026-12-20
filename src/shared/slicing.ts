@@ -1,0 +1,447 @@
+// Slicing on the server (AP-60): the process profiles, a slicing with its state and the preview of its result.
+// Pure zod, no Hono; the single source for the types and the OpenAPI document.
+//
+// A slicing takes one STL of a request in the app, one filament and one plate. Its result is an ordinary job of the
+// queue (`job_id`): on hold, with its pre-flight, started only after a person released it and confirmed the plate.
+import { z } from 'zod';
+import { PlateTypeSchema } from './plate.ts';
+import { FilamentTargetSchema } from './preflight.ts';
+
+const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-20T14:03:00Z' });
+
+/** The largest model the bridge fetches from the app; the app itself takes models up to 50 MB. */
+export const SLICING_MAX_MODEL_BYTES = 64 * 1024 * 1024;
+/** What a slicing takes: STL only. A 3MF project carries settings of its own, which the slicing view does not offer. */
+export const SLICING_MODEL_FORMATS = ['stl'] as const;
+/** The id of a slicing, also the name of its work folder: a lower-case UUID. */
+export const SLICING_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Where a process profile comes from: the server's own presets, or the owner's from the desktop. */
+export const SLICING_PROFILE_SOURCES = ['server', 'desktop'] as const;
+export type SlicingProfileSource = (typeof SLICING_PROFILE_SOURCES)[number];
+
+export const SlicingProfileSchema = z
+  .object({
+    id: z.string().meta({
+      description:
+        'Names the profile in `POST /api/slicings`: its source and its preset name. It stays the same as long as ' +
+        'the preset keeps its name',
+      example: 'server:0.20mm Standard, tree supports (bruno)',
+    }),
+    name: z.string().meta({ description: 'The name of the preset as OrcaSlicer shows it' }),
+    source: z.enum(SLICING_PROFILE_SOURCES).meta({
+      description:
+        '`server`: one of the presets the server brings; `desktop`: one of the owner’s own, mirrored from ' +
+        'OrcaSlicer on the desktop',
+    }),
+    layer_height_mm: z
+      .number()
+      .positive()
+      .nullable()
+      .meta({
+        description:
+          'The layer height: the preset’s own value, else the one in the name of the system preset it inherits ' +
+          '(`0.20mm …`); `null` when neither says',
+        example: 0.2,
+      }),
+    supports: z.boolean().meta({
+      description:
+        'Whether the profile generates supports (`enable_support`). `false` also when the preset leaves it to a ' +
+        'system preset: those of the P2S generate none',
+    }),
+    support_type: z.string().nullable().meta({
+      description: 'OrcaSlicer’s `support_type` when the preset sets it, e.g. `tree(auto)`',
+      example: 'tree(auto)',
+    }),
+    inherits: z.string().nullable().meta({
+      description: 'The system preset the profile builds on; `null` for a preset that stands on its own',
+      example: '0.20mm Standard @BBL P2S',
+    }),
+  })
+  .meta({ id: 'SlicingProfile' });
+export type SlicingProfile = z.infer<typeof SlicingProfileSchema>;
+
+export const SlicingProfileListSchema = z
+  .object({
+    profiles: z.array(SlicingProfileSchema).meta({
+      description:
+        'The process profiles that fit the printer preset, the server’s first, each group by layer height and name',
+    }),
+    machine: z
+      .string()
+      .nullable()
+      .meta({
+        description:
+          'The printer preset every slicing uses (the server’s, for the P2S with the 0.4 mm nozzle); `null`: the ' +
+          'server has none, so nothing can be sliced',
+      }),
+    max_model_bytes: z
+      .number()
+      .int()
+      .meta({ description: 'The largest model file a slicing takes, in bytes' }),
+    formats: z.array(z.enum(SLICING_MODEL_FORMATS)).meta({ description: 'The model files a slicing takes' }),
+    mock: z.boolean().meta({
+      description: 'A stand-in slices, not OrcaSlicer (a bridge with mock hardware): the results are made up',
+    }),
+  })
+  .meta({ id: 'SlicingProfileList' });
+export type SlicingProfileList = z.infer<typeof SlicingProfileListSchema>;
+
+const angle = () =>
+  z
+    .number()
+    .min(-360)
+    .max(360)
+    .meta({ description: 'Degrees, counter-clockwise seen from the positive end of the axis' });
+
+export const SlicingRotationSchema = z
+  .object({ x: angle().default(0), y: angle().default(0), z: angle().default(0) })
+  .meta({
+    id: 'SlicingRotation',
+    description:
+      'The turn of the model about the axes of the bed, applied in this order: about X, then about Y, then about ' +
+      'Z. Afterwards the model is set down on the bed and centred',
+  });
+export type SlicingRotation = z.infer<typeof SlicingRotationSchema>;
+
+export const StartSlicingBodySchema = z
+  .object({
+    request_id: z
+      .number()
+      .int()
+      .positive()
+      .meta({ description: 'The print request in the app that holds the model' }),
+    file_id: z.number().int().positive().meta({ description: 'The model file of that request, an STL' }),
+    profile_id: z.string().min(1).max(300).meta({ description: 'A profile of `GET /api/slicing/profiles`' }),
+    target: FilamentTargetSchema.meta({
+      description:
+        'The spool to print with: an AMS slot or the external holder. The model is sliced for its filament, and ' +
+        'the job is given this slot',
+    }),
+    rotate: SlicingRotationSchema.optional(),
+    orient: z.boolean().default(false).meta({
+      description: '`true`: OrcaSlicer lays the model down itself (auto-orient); `rotate` is then ignored',
+    }),
+  })
+  .meta({ id: 'StartSlicingRequest' });
+export type StartSlicingBody = z.infer<typeof StartSlicingBodySchema>;
+
+/** `fetching` → `slicing` → `importing` → `done`; from the first two also `cancelled`; from any of the three `failed`. */
+export const SLICING_STATUSES = ['fetching', 'slicing', 'importing', 'done', 'failed', 'cancelled'] as const;
+export type SlicingStatus = (typeof SLICING_STATUSES)[number];
+export const ACTIVE_SLICING_STATUSES = ['fetching', 'slicing', 'importing'] as const;
+
+export function isActiveSlicing(status: SlicingStatus): boolean {
+  return (ACTIVE_SLICING_STATUSES as readonly string[]).includes(status);
+}
+
+/** Why a slicing failed. A client acts on the code; `message` says the same for a person. */
+export const SLICING_ERROR_CODES = [
+  'app_unreachable',
+  'model_not_found',
+  'model_not_stl',
+  'model_too_large',
+  'model_invalid',
+  'profile_missing',
+  'job_refused',
+  'preset_invalid',
+  'settings_refused',
+  'filament_plate_mismatch',
+  'does_not_fit',
+  'too_complex',
+  'timeout',
+  'slicer_busy',
+  'slicer_unavailable',
+  'slicing_failed',
+  'result_invalid',
+  'interrupted',
+  'internal',
+] as const;
+export type SlicingErrorCode = (typeof SLICING_ERROR_CODES)[number];
+
+/** What a finished slicing has to say without having failed. */
+export const SLICING_WARNING_CODES = ['filament_preset_fallback', 'slicer_warning', 'no_preview'] as const;
+export type SlicingWarningCode = (typeof SLICING_WARNING_CODES)[number];
+
+export const SlicingErrorSchema = z
+  .object({
+    code: z.enum(SLICING_ERROR_CODES).meta({
+      description:
+        '`app_unreachable`: the app could not be reached or refused the bridge’s token; `model_not_found`: the ' +
+        'app has no such model file for the request (or is too old to hand it to the bridge); `model_not_stl`, ' +
+        '`model_too_large`, `model_invalid` (not a readable STL); `profile_missing`: the profile or a preset file ' +
+        'is gone; `job_refused`: the server refused the job before OrcaSlicer ran (`detail` says why, e.g. a ' +
+        'preset it does not find); `preset_invalid`: OrcaSlicer could not load a preset, or the profile does not fit the printer ' +
+        'preset; `settings_refused`: OrcaSlicer refused the settings; `filament_plate_mismatch`: the filament is ' +
+        'not meant for the plate on the bed; `does_not_fit`: nothing of the model lies on the plate, or it ' +
+        'reaches over its edge; `too_complex`: memory, triangle count or OrcaSlicer’s own time limit; `timeout`; ' +
+        '`slicer_busy`; `slicer_unavailable`: the server could not run the slicer; `slicing_failed`: any other ' +
+        'error of OrcaSlicer; `result_invalid`: the result is missing or cannot be read; `interrupted`: the ' +
+        'bridge was restarted, or the slicer was stopped on the server; `internal`',
+    }),
+    message: z.string().meta({ description: 'In the language of the request (or of the live connection)' }),
+    detail: z.string().nullable().meta({
+      description:
+        'OrcaSlicer’s own error text, or the server’s reason for a refusal, in English, when one was given',
+      example: 'The input model file to the slicer can not be parsed.',
+    }),
+    exit_code: z
+      .number()
+      .int()
+      .nullable()
+      .meta({
+        description:
+          'OrcaSlicer’s return code (negative, e.g. -6), or the server’s (124 time limit, 125 refused, 126 busy); ' +
+          '`null` when the slicer did not run or did not say',
+      }),
+  })
+  .meta({ id: 'SlicingError' });
+
+export const SlicingWarningSchema = z
+  .object({
+    code: z.enum(SLICING_WARNING_CODES).meta({
+      description:
+        '`filament_preset_fallback`: the filament preset of the spool could not be loaded, so the generic preset ' +
+        'of its material was used (`detail`: the preset tried); `slicer_warning`: a warning of OrcaSlicer ' +
+        '(`detail`); `no_preview`: the preview could not be built, the job is unaffected',
+    }),
+    message: z.string(),
+    detail: z.string().nullable(),
+  })
+  .meta({ id: 'SlicingWarning' });
+
+export const SlicingResultSchema = z
+  .object({
+    print_time_seconds: z.number().int().min(0).nullable().meta({
+      description: 'The whole print time, the printer’s preparation included',
+      example: 1783,
+    }),
+    filament_grams: z.number().min(0).nullable().meta({ description: 'Model and supports', example: 4.51 }),
+    support_grams: z.number().min(0).nullable().meta({
+      description: 'The supports’ share of `filament_grams`; `null` when the statistics do not say',
+      example: 1.34,
+    }),
+    filament_meters: z.number().min(0).nullable().meta({ example: 1.49 }),
+    layer_count: z.number().int().min(0).nullable().meta({ example: 175 }),
+    preview: z.boolean().meta({
+      description: 'Whether `GET /api/slicings/{id}/preview` has the layers of the result (a BLP v1 file)',
+    }),
+  })
+  .meta({ id: 'SlicingResult' });
+export type SlicingResult = z.infer<typeof SlicingResultSchema>;
+
+export const SlicingFilamentSchema = z
+  .object({
+    preset: z.string().meta({
+      description: 'The OrcaSlicer filament preset the spool’s own preset builds on',
+      example: 'Bambu PLA Basic @BBL P2S',
+    }),
+    preset_source: z.enum(['spool', 'filament_id', 'material']).meta({
+      description:
+        'How it was chosen: the preset named on the spool’s filament type in the app, the system preset of the ' +
+        'spool’s filament ID, or the generic preset of its material',
+    }),
+    filament_id: z.string().nullable().meta({ description: 'The filament ID of the slot', example: 'GFA00' }),
+    material: z.string().nullable().meta({ example: 'PLA' }),
+    color_hex: z
+      .string()
+      .nullable()
+      .meta({ description: 'The colour the file is sliced with, `#RRGGBB`', example: '#FFFFFF' }),
+  })
+  .meta({ id: 'SlicingFilament' });
+export type SlicingFilament = z.infer<typeof SlicingFilamentSchema>;
+
+export const SlicingSchema = z
+  .object({
+    id: z.string().meta({ example: '0f8fad5b-d9cb-469f-a165-70867728950e' }),
+    request_id: z.number().int().positive(),
+    file_id: z.number().int().positive(),
+    filename: z.string().nullable().meta({
+      description: 'The name of the model file in the app; `null` until the bridge has asked for it',
+      example: 'bracket.stl',
+    }),
+    status: z.enum(SLICING_STATUSES).meta({
+      description:
+        '`fetching`: the bridge fetches the model from the app; `slicing`: OrcaSlicer runs; `importing`: the ' +
+        'result becomes a job and its preview is built; `done`: `job_id` names the job; `failed`: see `error`; ' +
+        '`cancelled`: a person cancelled it',
+    }),
+    status_since: timestamp().meta({ description: 'When `status` was reached: count the seconds from it' }),
+    created_at: timestamp(),
+    ended_at: timestamp().nullable(),
+    profile: z.object({ id: z.string(), name: z.string() }),
+    target: FilamentTargetSchema,
+    spool_id: z.number().int().positive().nullable().meta({
+      description: 'The spool of the app in that slot when the slicing began; `null` without an assigned one',
+    }),
+    filament: SlicingFilamentSchema.nullable().meta({
+      description: 'What the model is sliced with; `null` until the bridge has read the slot',
+    }),
+    rotate: z.object({ x: z.number(), y: z.number(), z: z.number() }),
+    orient: z.boolean(),
+    plate_type: PlateTypeSchema.meta({ description: 'The plate on the bed when the slicing began' }),
+    fetched_bytes: z
+      .number()
+      .int()
+      .min(0)
+      .nullable()
+      .meta({ description: 'While `fetching`: how much of the model has arrived' }),
+    total_bytes: z.number().int().min(0).nullable().meta({ description: 'The size of the model file' }),
+    error: SlicingErrorSchema.nullable(),
+    warnings: z.array(SlicingWarningSchema),
+    job_id: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .meta({
+        description:
+          'The job the result became: on hold, with its pre-flight, the filament given to `target`. `null` until ' +
+          '`done`, and again once that job was deleted',
+      }),
+    result: SlicingResultSchema.nullable().meta({ description: 'With `done`' }),
+  })
+  .meta({ id: 'Slicing' });
+export type Slicing = z.infer<typeof SlicingSchema>;
+
+export const SlicingListSchema = z
+  .object({
+    slicings: z.array(SlicingSchema).meta({ description: 'The newest first' }),
+    active_id: z.string().nullable().meta({
+      description: 'The slicing under way, whatever the list was narrowed to: only one runs at a time',
+    }),
+  })
+  .meta({ id: 'SlicingList' });
+
+export const SlicingListQuerySchema = z.object({
+  request_id: z.coerce
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .meta({ description: 'Only the slicings of this print request' }),
+});
+
+export const SlicingIdParamSchema = z.object({
+  id: z.string().regex(SLICING_ID_PATTERN, { error: 'slicingId' }).meta({ description: 'Id of the slicing' }),
+});
+
+// --- The preview: BLP v1 -------------------------------------------------------------------------------------------
+
+/**
+ * The preview of a sliced result is a file in the format "bruno layer preview" (BLP v1): the paths the G-code
+ * prints, per layer and by feature, quantised and packed. The app decodes it and draws it with its own three.js.
+ *
+ *   bytes 0–3    the magic `BLPV`
+ *   byte  4      major version, 1 – a reader refuses another major
+ *   byte  5      minor version, 0 – a minor only adds keys to the header or feature ids at the end
+ *   bytes 6–7    reserved, 0
+ *   bytes 8–11   H, the length of the header (uint32, little endian)
+ *   then         H bytes of UTF-8 JSON: the header (`SlicingPreviewHeaderSchema`)
+ *   then         one block per layer, in layer order; block i has `layers.bytes[i]` bytes
+ *
+ * A layer's block is its paths, one after the other until the block ends. A path: `kind` (uvarint: the feature id
+ * plus 32 times the index of the filament, 0 for a print in one colour), the line width in steps of 0.01 mm
+ * (uvarint), the number of points n ≥ 2 (uvarint), then n times `dx`, `dy` (svarint each) in steps of
+ * `xy_quantum_mm` – the first point of a path relative to the last point of the path before it in the same layer,
+ * the first path of a layer relative to (0, 0). Varints are LEB128, signed ones zigzag.
+ */
+export const BLP_MAGIC = 'BLPV';
+export const BLP_MAJOR = 1;
+export const BLP_MINOR = 0;
+export const BLP_FORMAT = 'bruno-layer-preview';
+/** One step of x and y, and of z and a layer's height, in mm. */
+export const BLP_XY_QUANTUM_MM = 0.02;
+export const BLP_Z_QUANTUM_MM = 0.01;
+/** The bytes before the header: magic, versions, reserved, the header's length. */
+export const BLP_PREAMBLE_BYTES = 12;
+
+/**
+ * The features by their id, the index in this list. Append only: an id never changes its meaning. `other` is what
+ * the G-code names and the bridge does not know.
+ */
+export const BLP_FEATURES = [
+  'other',
+  'outer_wall',
+  'inner_wall',
+  'overhang_wall',
+  'sparse_infill',
+  'solid_infill',
+  'top_surface',
+  'bottom_surface',
+  'bridge',
+  'gap_fill',
+  'skirt',
+  'brim',
+  'support',
+  'support_interface',
+  'support_transition',
+  'prime_tower',
+  'ironing',
+] as const;
+export type BlpFeature = (typeof BLP_FEATURES)[number];
+
+export const SlicingPreviewHeaderSchema = z
+  .object({
+    format: z.literal(BLP_FORMAT),
+    version: z.literal(BLP_MAJOR),
+    source: z.string().meta({
+      description: 'What wrote the G-code, as its first lines say',
+      example: 'OrcaSlicer 2.5.4',
+    }),
+    filaments: z.array(z.string()).meta({
+      description: 'The colours of the filaments by their index, `#RRGGBB`, from the G-code’s settings',
+      example: ['#F2754E'],
+    }),
+    xy_quantum_mm: z.number().meta({ description: 'One step of x and y, in mm', example: BLP_XY_QUANTUM_MM }),
+    z_quantum_mm: z.number().meta({
+      description: 'One step of `layers.z` and `layers.h`, in mm',
+      example: BLP_Z_QUANTUM_MM,
+    }),
+    features: z.array(z.string()).meta({
+      description: 'The names of the features by their id; a reader draws an id it does not know as `other`',
+    }),
+    bbox_mm: z
+      .array(z.number())
+      .length(6)
+      .meta({
+        description:
+          'The box around every path, `[xmin, ymin, zmin, xmax, ymax, zmax]` in mm, in the coordinates of the ' +
+          'bed; all 0 for a preview without a path',
+      }),
+    layer_count: z.number().int().min(0),
+    path_count: z.number().int().min(0),
+    point_count: z.number().int().min(0).meta({
+      description: 'All points; the segments to draw are `point_count - path_count`',
+    }),
+    reduced: z
+      .literal(true)
+      .optional()
+      .meta({
+        description:
+          'Present when the print had more segments than the budget (2 million): the paths were simplified ' +
+          'further, then sparse infill was thinned, and at last only walls and supports were kept',
+      }),
+    layers: z
+      .object({
+        z: z
+          .array(z.number().int())
+          .meta({ description: 'The top of each layer, in steps of `z_quantum_mm`' }),
+        h: z.array(z.number().int()).meta({ description: 'The thickness of each layer, in the same steps' }),
+        bytes: z.array(z.number().int()).meta({
+          description:
+            'The length of each layer’s block: block i starts at 12 + H + the sum of the lengths before it',
+        }),
+        paths: z.array(z.number().int()).meta({ description: 'The paths of each layer' }),
+        points: z.array(z.number().int()).meta({ description: 'The points of each layer' }),
+      })
+      .meta({ description: 'Parallel lists, one entry per layer' }),
+  })
+  .meta({
+    id: 'SlicingPreviewHeader',
+    description:
+      'The JSON header of a preview file (BLP v1, `GET /api/slicings/{id}/preview`): after the 12 bytes of the ' +
+      'file’s start (`BLPV`, major 1, minor 0, two reserved bytes, the header’s length as uint32 LE), before ' +
+      'the layers’ blocks',
+  });
+export type SlicingPreviewHeader = z.infer<typeof SlicingPreviewHeaderSchema>;

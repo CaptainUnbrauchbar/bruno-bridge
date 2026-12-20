@@ -1,7 +1,8 @@
 // The bridge's client of the app's API (to-do `bridge-app-access`). The bridge always starts the connection: HTTPS
 // with an admin API token of the app as `Authorization: Bearer`. It reads and writes the app's inventory (filament
-// items) and delivers the entries of the outbox (AP-27: events and usage bookings, `deliver`), on the same `request`
-// with its timeouts and retries.
+// items), delivers the entries of the outbox (AP-27: events and usage bookings, `deliver`) and fetches the model files
+// of a print request for slicing (AP-60, `AppModels`: a list, and a file streamed to the disk under a size limit), on
+// the same `request` with its timeouts and retries.
 //
 // The bridge never sends a PATCH of a whole item: the app would replace its `attributes` with what the bridge read
 // before, and undo a weighing or a booking that came in between. A link changes only the spool fields, through the
@@ -14,6 +15,10 @@
 // exception: the app ignores a repeat of its key, so it is tried again after any of them, like a GET. A 4xx answer is
 // never tried again. The token, the URL and the app's headers are never logged and never part of an error message.
 
+import { createWriteStream, rmSync } from 'node:fs';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as NodeWebStream } from 'node:stream/web';
 import { z } from 'zod';
 import {
   ProgressAnswerSchema,
@@ -206,6 +211,67 @@ export interface AppDelivery {
   putProgress(requestId: number, body: ProgressBody, options?: CallOptions): Promise<ProgressAnswer>;
 }
 
+/**
+ * A file of a print request as the app lists it for the bridge (`GET /api/bridge/requests/{request_id}/files`);
+ * other fields are kept but not looked at.
+ */
+export const AppRequestFileSchema = z.looseObject({
+  id: z.number().int().positive(),
+  /** The name the person gave the file, with its extension; the bridge decides by it what the file is. */
+  filename: z.string().min(1),
+  /** Its size in bytes. */
+  size: z.number().int().min(0),
+});
+export type AppRequestFile = z.infer<typeof AppRequestFileSchema>;
+
+export const requestFilesPath = (requestId: number) => `/api/bridge/requests/${requestId}/files`;
+export const requestFilePath = (requestId: number, fileId: number) =>
+  `${requestFilesPath(requestId)}/${fileId}`;
+
+/** A file is larger than the caller takes: said by its `Content-Length`, or found while it arrived. */
+export class AppDownloadTooLargeError extends Error {
+  readonly maxBytes: number;
+
+  constructor(maxBytes: number) {
+    super(`The file of the app is larger than ${maxBytes} bytes`);
+    this.name = 'AppDownloadTooLargeError';
+    this.maxBytes = maxBytes;
+  }
+}
+
+export type DownloadOptions = {
+  /** More than this is refused with an `AppDownloadTooLargeError`, and nothing is left on the disk. */
+  maxBytes: number;
+  /** Ends the download early, with the failure `aborted`. */
+  signal?: AbortSignal;
+  /** The time limit of one attempt, the whole file included. Default 120 s. */
+  timeoutMs?: number;
+  /** Told as the file arrives: the bytes so far and, when the app said it, the size of the file. */
+  onProgress?: (bytes: number, total: number | null) => void;
+};
+
+/**
+ * The model files of the app's print requests, for slicing (AP-60): the app owns them, the bridge fetches a copy.
+ * Implemented over HTTP and, for mock hardware and tests, in memory.
+ */
+export interface AppModels {
+  /**
+   * The model files of a request. Rejects with an `AppRequestError` – `not_found` when the app has no such request,
+   * or is from before these endpoints.
+   */
+  listRequestFiles(requestId: number, options?: CallOptions): Promise<AppRequestFile[]>;
+  /**
+   * Writes a file of a request to `destination`, replacing what is there. Rejects with an `AppRequestError`, or an
+   * `AppDownloadTooLargeError` for a file over `maxBytes`; either way nothing is left at `destination`.
+   */
+  downloadRequestFile(
+    requestId: number,
+    fileId: number,
+    destination: string,
+    options: DownloadOptions,
+  ): Promise<{ bytes: number }>;
+}
+
 export type AppClientOptions = {
   /** Origin of the app. */
   url: string;
@@ -225,6 +291,10 @@ export type AppClientOptions = {
 
 /** At most this much of an answer is read; the list of a workshop's spools is a few hundred kilobytes. */
 const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
+/** At most this much of the app's answer to a refused download is read: its error body is a few hundred bytes. */
+const MAX_ERROR_BYTES = 64 * 1024;
+/** The time limit of one attempt to fetch a model file: 50 MB at a slow home line. */
+const DOWNLOAD_TIMEOUT_MS = 120_000;
 const INVENTORY = '/api/admin/inventory';
 /** Items per page of the list (the app takes 1 to 500). */
 const PAGE_SIZE = 100;
@@ -288,7 +358,8 @@ type RequestSpec = {
 };
 
 export type AppClient = AppInventory &
-  AppDelivery & {
+  AppDelivery &
+  AppModels & {
     /** One request with time limit, retries and error mapping; answers the parsed JSON body. For later callers. */
     request(spec: RequestSpec, options?: CallOptions): Promise<unknown>;
   };
@@ -387,8 +458,110 @@ export function createAppClient(options: AppClientOptions): AppClient {
     return parsed.data;
   }
 
+  /** One attempt to write a file of the app to the disk, held to `maxBytes` while it arrives. */
+  async function downloadOnce(path: string, destination: string, o: DownloadOptions): Promise<number> {
+    const timeout = AbortSignal.timeout(o.timeoutMs ?? DOWNLOAD_TIMEOUT_MS);
+    const signal = o.signal ? AbortSignal.any([timeout, o.signal]) : timeout;
+    const failed = (error: unknown): Error => {
+      if (error instanceof AppRequestError || error instanceof AppDownloadTooLargeError) return error;
+      if (o.signal?.aborted) return new AppRequestError('aborted');
+      if (timeout.aborted) return new AppRequestError('timeout');
+      const code = errorCode(error);
+      return new AppRequestError('network', null, null, code !== undefined && NOT_CONNECTED_CODES.has(code));
+    };
+
+    let res: Response;
+    try {
+      res = await fetchImpl(`${origin}${path}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: '*/*',
+          'User-Agent': `bruno-bridge/${VERSION}`,
+          [BRIDGE_TIME_HEADER]: isoNow(now()),
+        },
+        signal,
+        redirect: 'error',
+      });
+    } catch (error) {
+      throw failed(error);
+    }
+    if (res.status < 200 || res.status >= 300) {
+      // The app's error body is small; anything else is not read.
+      let body: unknown;
+      try {
+        const length = Number(res.headers.get('content-length') ?? '0');
+        body = length <= MAX_ERROR_BYTES ? JSON.parse(await res.text()) : undefined;
+      } catch {
+        body = undefined;
+      }
+      if (!res.bodyUsed) await res.body?.cancel().catch(() => undefined);
+      const parsed = AppErrorBodySchema.safeParse(body);
+      throw new AppRequestError(
+        failureOfStatus(res.status),
+        res.status,
+        parsed.success ? parsed.data.error : null,
+      );
+    }
+    const announced = res.headers.get('content-length');
+    const total = announced !== null && /^\d+$/.test(announced) ? Number(announced) : null;
+    if (!res.body || (total !== null && total > o.maxBytes)) {
+      await res.body?.cancel().catch(() => undefined);
+      if (res.body) throw new AppDownloadTooLargeError(o.maxBytes);
+      throw new AppRequestError('invalid_response', res.status);
+    }
+
+    let bytes = 0;
+    const limiter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        bytes += chunk.length;
+        if (bytes > o.maxBytes) return callback(new AppDownloadTooLargeError(o.maxBytes));
+        o.onProgress?.(bytes, total);
+        callback(null, chunk);
+      },
+    });
+    try {
+      await pipeline(
+        Readable.fromWeb(res.body as unknown as NodeWebStream<Uint8Array>),
+        limiter,
+        createWriteStream(destination, { mode: 0o640 }),
+        { signal },
+      );
+    } catch (error) {
+      rmSync(destination, { force: true });
+      throw failed(error);
+    }
+    return bytes;
+  }
+
   return {
     request,
+
+    async listRequestFiles(requestId, callOptions) {
+      const body = await request(
+        { method: 'GET', path: requestFilesPath(requestId), idempotent: true },
+        callOptions,
+      );
+      const list = z.object({ files: z.array(z.unknown()) }).safeParse(body);
+      if (!list.success) throw new AppRequestError('invalid_response', 200);
+      // A file the bridge cannot read is none it could fetch: left out, like an item of the inventory.
+      return list.data.files.flatMap((entry) => {
+        const parsed = AppRequestFileSchema.safeParse(entry);
+        return parsed.success ? [parsed.data] : [];
+      });
+    },
+
+    async downloadRequestFile(requestId, fileId, destination, downloadOptions) {
+      const spec: RequestSpec = { method: 'GET', path: requestFilePath(requestId, fileId), idempotent: true };
+      for (let attemptNo = 0; ; attemptNo += 1) {
+        try {
+          return { bytes: await downloadOnce(spec.path, destination, downloadOptions) };
+        } catch (error) {
+          if (attemptNo >= retries || !mayRetry(error, spec)) throw error;
+          await sleep(backoffMs * 2 ** attemptNo, downloadOptions.signal);
+        }
+      }
+    },
 
     async hello(callOptions) {
       const body = await request({ method: 'GET', path: APP_HELLO_PATH, idempotent: true }, callOptions);

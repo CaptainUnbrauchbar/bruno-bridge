@@ -11,16 +11,23 @@
 // With `checkChannel` it refuses a job event or a booking that does not fit contract 1 with 400, as the app does, and it
 // keeps the progress snapshots of the requests (`PUT /api/bridge/requests/{id}/progress`), the latest per request.
 // Bookings it answers like the app (`answerOf`): taken off its spools, `unassigned` or `spool_missing`.
+//
+// For slicing (AP-60) every print request of the fake holds the same few model files (`FAKE_APP_MODELS`): two boxes
+// to slice, one the mock slicer fails on, and one that is no STL.
 
+import { writeFile } from 'node:fs/promises';
 import { isoNow } from '../../lib/time.ts';
+import { boxStl } from '../../services/slicing/stl.ts';
 import type { AppFailure } from '../../shared/spools.ts';
 import {
   APP_CHANNEL_CONTRACT,
+  AppDownloadTooLargeError,
   AppRequestError,
   type AppDelivery,
   type AppHello,
   type AppDeliveryRequest,
   type AppInventory,
+  type AppModels,
   type AppItem,
   type AppItemCreate,
   type AppSpoolFields,
@@ -147,6 +154,20 @@ export type FakeReceipt = {
  */
 export type FakeHelloMode = 'ok' | 'no_endpoints' | 'other_contract' | 'invalid';
 
+/** A model file of a print request in the fake. */
+export type FakeModel = { id: number; filename: string; data: Buffer };
+
+/**
+ * The model files every print request of the fake holds: a flat box, a tall one, a box the mock slicer cannot
+ * place (its header asks for OrcaSlicer's -50), and a file that is no STL.
+ */
+export const FAKE_APP_MODELS: readonly FakeModel[] = [
+  { id: 1, filename: 'box.stl', data: boxStl([40, 30, 10], 'bruno fake app: box') },
+  { id: 2, filename: 'tower.stl', data: boxStl([20, 20, 60], 'bruno fake app: tower') },
+  { id: 3, filename: 'unsliceable.stl', data: boxStl([20, 20, 10], 'mock:exit=206') },
+  { id: 4, filename: 'project.3mf', data: Buffer.from('PK\u0003\u0004 not a model the server slices') },
+];
+
 export type FakeAppControls = {
   /** Every call fails this way until cleared with `null`. */
   setFailure(failure: AppFailure | null): void;
@@ -186,6 +207,14 @@ export type FakeAppControls = {
   progress(): { requestId: number; body: ProgressBody; answer: ProgressAnswer | AppFailure }[];
   /** The next snapshots are answered so, one each: a failure code (`not_found`: no such 3D request), else stored. */
   queueProgressOutcomes(...outcomes: (AppFailure | 'stored')[]): void;
+  /** The model files of one print request from now on; `null`: the app has no such request (404). */
+  setRequestFiles(requestId: number, files: readonly FakeModel[] | null): void;
+  /** `false`: plays an app from before the endpoints for model files (404 on both). Default `true`. */
+  setModelRoutes(available: boolean): void;
+  /** `true`: a download never ends until its caller aborts it. Default `false`. */
+  setDownloadsHang(hang: boolean): void;
+  /** Every download that was asked for, in order. */
+  downloads(): { requestId: number; fileId: number }[];
 };
 
 /** A snapshot is older than the stored one of its request: not stored (contract, section 6). */
@@ -243,6 +272,7 @@ export function createFakeApp(
 ): {
   inventory: AppInventory;
   delivery: AppDelivery;
+  models: AppModels;
   controls: FakeAppControls;
 } {
   const now = options.now ?? (() => new Date());
@@ -582,7 +612,59 @@ export function createFakeApp(
     },
   };
 
+  const requestFiles = new Map<number, readonly FakeModel[] | null>();
+  let modelRoutes = true;
+  let downloadsHang = false;
+  const downloads: { requestId: number; fileId: number }[] = [];
+  /** The model files of a request, or the app's 404 for a request it does not have. */
+  function filesOf(requestId: number): readonly FakeModel[] {
+    if (!modelRoutes) throw noEndpoint();
+    const files = requestFiles.has(requestId) ? requestFiles.get(requestId) : FAKE_APP_MODELS;
+    if (!files) {
+      throw new AppRequestError('not_found', 404, {
+        code: 'not_found',
+        message: `Request #${requestId} was not found.`,
+      });
+    }
+    return files;
+  }
+
+  const models: AppModels = {
+    async listRequestFiles(requestId) {
+      check();
+      return filesOf(requestId).map(({ id, filename, data }) => ({ id, filename, size: data.length }));
+    },
+
+    async downloadRequestFile(requestId, fileId, destination, { maxBytes, signal, onProgress }) {
+      check();
+      const file = filesOf(requestId).find((entry) => entry.id === fileId);
+      if (!file) {
+        throw new AppRequestError('not_found', 404, {
+          code: 'not_found',
+          message: `File #${fileId} was not found.`,
+        });
+      }
+      downloads.push({ requestId, fileId });
+      if (downloadsHang) await hangUntilAborted(signal);
+      if (signal?.aborted) throw new AppRequestError('aborted');
+      if (file.data.length > maxBytes) throw new AppDownloadTooLargeError(maxBytes);
+      await writeFile(destination, file.data);
+      onProgress?.(file.data.length, file.data.length);
+      return { bytes: file.data.length };
+    },
+  };
+
   const controls: FakeAppControls = {
+    setRequestFiles(requestId, files) {
+      requestFiles.set(requestId, files);
+    },
+    setModelRoutes(available) {
+      modelRoutes = available;
+    },
+    setDownloadsHang(hang) {
+      downloadsHang = hang;
+    },
+    downloads: () => downloads.map((entry) => ({ ...entry })),
     setFailure(next) {
       failure = next;
     },
@@ -624,5 +706,5 @@ export function createFakeApp(
     },
   };
 
-  return { inventory, delivery, controls };
+  return { inventory, delivery, models, controls };
 }

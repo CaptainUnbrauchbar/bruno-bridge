@@ -10,6 +10,8 @@ import {
   MAX_MD5_BYTES,
   MAX_METADATA_BYTES,
   parseThreeMf,
+  readThreeMfText,
+  withPlateGcode,
 } from '../../src/services/threemf/index.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import { ParsedThreeMfSchema } from '../../src/shared/threemf.ts';
@@ -583,5 +585,44 @@ describe('parseThreeMf', () => {
     );
     const errMd5 = await expectValidationError(parseThreeMf(hugeMd5));
     expect(errMd5.toBody(API_MESSAGES.en).error.message).toContain('Metadata/plate_1.gcode.md5');
+  });
+
+  it("streams a plate's G-code and reads a small text entry, for the slicing (AP-60)", async () => {
+    const gcode = '; CHANGE_LAYER\nG1 X10 Y10 E1\n'.repeat(2000);
+    const file = writeTempFile(
+      'sliced.gcode.3mf',
+      buildZip([
+        { name: 'Metadata/plate_1.gcode', data: gcode },
+        { name: 'Metadata/plate_1.statistics.json', data: '{"version":1}' },
+        { name: 'Metadata/plate_3.gcode', data: '' },
+      ]),
+    );
+    const text = async (stream: AsyncIterable<Uint8Array>): Promise<string> => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      return Buffer.concat(chunks).toString('utf8');
+    };
+
+    const read = await withPlateGcode(file, 1, async (stream, sizeBytes) => ({
+      text: await text(stream),
+      sizeBytes,
+    }));
+    expect(read).toEqual({ text: gcode, sizeBytes: Buffer.byteLength(gcode) });
+    // No such plate, an empty one, and a number that is none: nothing to read, and the reader is not called.
+    for (const plate of [2, 3, 0, 1.5]) {
+      expect(await withPlateGcode(file, plate, () => Promise.reject(new Error('not called')))).toBeNull();
+    }
+    // What the reader throws comes through, and the archive is closed either way.
+    await expect(withPlateGcode(file, 1, () => Promise.reject(new Error('reader')))).rejects.toThrow(
+      'reader',
+    );
+    // A reader that stops early leaves nothing open.
+    expect(await withPlateGcode(file, 1, () => Promise.resolve('early'))).toBe('early');
+
+    expect(await readThreeMfText(file, 'Metadata/plate_1.statistics.json', 1024)).toBe('{"version":1}');
+    expect(await readThreeMfText(file, 'Metadata/plate_2.statistics.json', 1024)).toBeNull();
+    expect(await readThreeMfText(file, 'Metadata/plate_1.statistics.json', 4)).toBeNull();
+    await expectValidationError(readThreeMfText(writeTempFile('plain.gcode', 'G28\n'), 'x', 1024));
+    await expectValidationError(withPlateGcode(writeTempFile('plain2.gcode', 'G28\n'), 1, text));
   });
 });

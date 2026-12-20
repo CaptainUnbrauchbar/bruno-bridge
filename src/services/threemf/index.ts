@@ -5,6 +5,8 @@ export {
   MAX_METADATA_BYTES,
   MAX_THUMBNAIL_BYTES,
   parseThreeMf,
+  readThreeMfText,
+  withPlateGcode,
 } from './parser.ts';
 export {
   normalizeColorHex,

@@ -1,0 +1,184 @@
+import { describe, expect, it } from 'vitest';
+import { failureOf, parseSlicerResult, type SlicerResult } from '../../src/services/slicing/outcome.ts';
+
+/** `result.json` as OrcaSlicer 2.5.4's command line wrote it on the server (spike D), tabs and all. */
+const SUCCESS = `{
+	"error_string": "Success.",
+	"export_time": 0,
+	"layer_height": 0.20000000298023224,
+	"plate_index": 0,
+	"prepare_time": 1,
+	"return_code": 0,
+	"sliced_plates": [
+		{
+			"id": 1,
+			"sliced_time": 0,
+			"sliced_time_with_cache": 0,
+			"triangle_count": 36,
+			"warning_message": ""
+		}
+	],
+	"sparse_infill_density": 15.0,
+	"strict_mode": false,
+	"wall_loops": 2,
+	"warnings": []
+}`;
+
+const result = (returnCode: number | null, errorText: string | null = null): SlicerResult => ({
+  returnCode,
+  errorText,
+  warnings: [],
+});
+
+describe("OrcaSlicer's result.json", () => {
+  it('reads a success: no error text, no warnings', () => {
+    expect(parseSlicerResult(SUCCESS)).toEqual({ returnCode: 0, errorText: null, warnings: [] });
+  });
+
+  it('reads the code, the text and the warnings of a run', () => {
+    const text = JSON.stringify({
+      return_code: -50,
+      error_string: 'The plate has nothing to slice.',
+      sliced_plates: [
+        { id: 1, warning_message: ' Floating regions were found. ' },
+        { id: 2, warning_message: '' },
+      ],
+      warnings: [
+        { class: 'config_value_substituted', file: 'process.json', key: 'support_type', old_value: 'x' },
+        { class: 'bare' },
+        'not an object',
+      ],
+    });
+
+    expect(parseSlicerResult(text)).toEqual({
+      returnCode: -50,
+      errorText: 'The plate has nothing to slice.',
+      warnings: [
+        'Floating regions were found.',
+        'config_value_substituted (file: process.json, key: support_type, old_value: x)',
+        'bare',
+      ],
+    });
+  });
+
+  it('is null for what is no JSON object, and tolerant of what is missing', () => {
+    expect(parseSlicerResult('')).toBeNull();
+    expect(parseSlicerResult('[]')).toBeNull();
+    expect(parseSlicerResult('{}')).toEqual({ returnCode: null, errorText: null, warnings: [] });
+    expect(parseSlicerResult('{"return_code":"-5"}')?.returnCode).toBeNull();
+  });
+
+  it('cuts a very long text', () => {
+    const parsed = parseSlicerResult(JSON.stringify({ return_code: -100, error_string: 'x'.repeat(2000) }));
+
+    expect(parsed?.errorText).toHaveLength(500);
+  });
+});
+
+describe('how a run ended', () => {
+  it('worked when OrcaSlicer says 0', () => {
+    expect(failureOf({ kind: 'exited', code: 0 }, result(0))).toBeNull();
+    expect(failureOf({ kind: 'exited', code: 0 }, null)).toBeNull();
+  });
+
+  it("believes OrcaSlicer's own code before the exit code", () => {
+    // A crash while leaving, after the result was written.
+    expect(failureOf({ kind: 'exited', code: 139 }, result(0))).toBeNull();
+    expect(failureOf({ kind: 'exited', code: 1 }, result(-6, 'cannot be parsed'))).toEqual({
+      code: 'model_invalid',
+      detail: 'cannot be parsed',
+      exitCode: -6,
+    });
+  });
+
+  it.each([
+    [-1, 'slicer_unavailable'],
+    [-2, 'settings_refused'],
+    [-3, 'profile_missing'],
+    [-5, 'preset_invalid'],
+    [-6, 'model_invalid'],
+    [-14, 'too_complex'],
+    [-17, 'preset_invalid'],
+    [-21, 'does_not_fit'],
+    [-22, 'slicing_failed'],
+    [-50, 'does_not_fit'],
+    [-51, 'settings_refused'],
+    [-52, 'does_not_fit'],
+    [-58, 'too_complex'],
+    [-59, 'too_complex'],
+    [-61, 'filament_plate_mismatch'],
+    [-100, 'slicing_failed'],
+    [-102, 'slicing_failed'],
+  ] as const)("maps OrcaSlicer's %i to %s, read from the byte it left with", (orca, code) => {
+    expect(failureOf({ kind: 'exited', code: 256 + orca }, null)).toEqual({
+      code,
+      detail: null,
+      exitCode: orca,
+    });
+    expect(failureOf({ kind: 'exited', code: 256 + orca }, result(orca, 'why'))).toEqual({
+      code,
+      detail: 'why',
+      exitCode: orca,
+    });
+  });
+
+  it.each([
+    [124, 'timeout'],
+    [125, 'job_refused'],
+    [126, 'slicer_busy'],
+    [143, 'interrupted'],
+  ] as const)("maps the wrapper's %i to %s, whatever a result says", (exit, code) => {
+    expect(failureOf({ kind: 'exited', code: exit }, null)).toEqual({ code, detail: null, exitCode: exit });
+    expect(failureOf({ kind: 'exited', code: exit }, result(0))?.code).toBe(code);
+  });
+
+  it('takes a kill without a word of OrcaSlicer for the memory limit, another signal for a crash', () => {
+    expect(failureOf({ kind: 'exited', code: 137 }, null)).toEqual({
+      code: 'too_complex',
+      detail: 'ended by signal 9',
+      exitCode: null,
+    });
+    expect(failureOf({ kind: 'exited', code: 139 }, null)).toEqual({
+      code: 'slicing_failed',
+      detail: 'ended by signal 11',
+      exitCode: null,
+    });
+  });
+
+  it("believes systemd's word for a run the kernel ended: the memory limit, or a crash", () => {
+    // systemd-run answers 1 for a kill at the memory limit and 255 for any other signal.
+    expect(failureOf({ kind: 'exited', code: 1 }, null, 'oom-kill')).toEqual({
+      code: 'too_complex',
+      detail: 'ended at the memory limit',
+      exitCode: null,
+    });
+    expect(failureOf({ kind: 'exited', code: 255 }, null, 'signal')).toEqual({
+      code: 'slicing_failed',
+      detail: 'ended by a signal',
+      exitCode: null,
+    });
+    // OrcaSlicer's own word stands before it, and so do an ordinary end and the wrapper's codes.
+    expect(failureOf({ kind: 'exited', code: 255 }, result(-6, 'why'), 'signal')?.code).toBe('model_invalid');
+    expect(failureOf({ kind: 'exited', code: 0 }, null, 'success')).toBeNull();
+    expect(failureOf({ kind: 'exited', code: 250 }, null, 'exit-code')?.code).toBe('model_invalid');
+    expect(failureOf({ kind: 'exited', code: 124 }, null, 'timeout')?.code).toBe('timeout');
+    // Without it, 255 reads as OrcaSlicer's -1.
+    expect(failureOf({ kind: 'exited', code: 255 }, null)?.code).toBe('slicer_unavailable');
+  });
+
+  it('takes a small positive code for a command that could not run the slicer', () => {
+    expect(failureOf({ kind: 'exited', code: 1 }, null)?.code).toBe('slicer_unavailable');
+    expect(failureOf({ kind: 'exited', code: 127 }, null)?.code).toBe('slicer_unavailable');
+  });
+
+  it('knows the ends the bridge itself brought about', () => {
+    expect(failureOf({ kind: 'timeout' }, null)).toEqual({ code: 'timeout', detail: null, exitCode: null });
+    expect(failureOf({ kind: 'not_run', detail: 'Access denied' }, null)).toEqual({
+      code: 'slicer_unavailable',
+      detail: null,
+      exitCode: null,
+    });
+    // Stopped by the bridge: no failure of the slicer, the caller knows why.
+    expect(failureOf({ kind: 'aborted' }, null)).toBeNull();
+  });
+});

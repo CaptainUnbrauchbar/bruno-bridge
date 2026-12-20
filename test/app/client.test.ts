@@ -1,7 +1,11 @@
 // The app client against a fake of the app's HTTP API: requests, retries, time limits and the mapping of errors.
 
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  AppDownloadTooLargeError,
   AppRequestError,
   createAppClient,
   PRECONDITION_FAILED,
@@ -415,6 +419,143 @@ describe('deliveries of the outbox', () => {
     server.script.push({ kind: 'status', status: 200, body: answer });
 
     await expect(client().deliver(entry(KEY))).resolves.toEqual(answer);
+  });
+});
+
+describe('the model files of a print request', () => {
+  let dir: string;
+  let destination: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'bruno-app-models-'));
+    destination = join(dir, 'model.stl');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const box = () => server.models.files[0]!;
+  const download = (fileId: number, maxBytes = 1024 * 1024, extra: { signal?: AbortSignal } = {}) =>
+    client().downloadRequestFile(12, fileId, destination, { maxBytes, ...extra });
+
+  it('lists them with their names and sizes, through the channel of the bridge', async () => {
+    const files = await client().listRequestFiles(12);
+
+    expect(files.map(({ id, filename, size }) => ({ id, filename, size }))).toEqual(
+      server.models.files.map(({ id, filename, data }) => ({ id, filename, size: data.length })),
+    );
+    expect(server.requests[0]).toMatchObject({
+      method: 'GET',
+      url: '/api/bridge/requests/12/files',
+      authorization: `Bearer ${FAKE_APP_TOKEN}`,
+    });
+    expect(server.requests[0]?.bridgeTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  });
+
+  it('leaves out a file it cannot read, and takes a list that is none as invalid', async () => {
+    server.models.listing = {
+      files: [{ id: 1, filename: 'a.stl', size: 10 }, { id: 'two' }, { filename: 'b.stl' }],
+    };
+    expect(await client().listRequestFiles(12)).toEqual([{ id: 1, filename: 'a.stl', size: 10 }]);
+
+    server.models.listing = { items: [] };
+    expect((await failureOf(client().listRequestFiles(12))).failure).toBe('invalid_response');
+  });
+
+  it('reports an app without these endpoints as not found', async () => {
+    server.script.push({
+      kind: 'status',
+      status: 404,
+      body: { error: { code: 'not_found', message: 'Unknown path.' } },
+    });
+
+    const error = await failureOf(client().listRequestFiles(12));
+
+    expect(error).toMatchObject({ failure: 'not_found', status: 404 });
+  });
+
+  it('writes a file to the disk as it arrives, and tells how far it is', async () => {
+    const seen: [number, number | null][] = [];
+
+    const { bytes } = await client().downloadRequestFile(12, 1, destination, {
+      maxBytes: 1024 * 1024,
+      onProgress: (fetched, total) => seen.push([fetched, total]),
+    });
+
+    expect(bytes).toBe(box().data.length);
+    expect(readFileSync(destination).equals(box().data)).toBe(true);
+    expect(seen.at(-1)).toEqual([box().data.length, box().data.length]);
+    expect(server.requests[0]).toMatchObject({
+      method: 'GET',
+      url: '/api/bridge/requests/12/files/1',
+      authorization: `Bearer ${FAKE_APP_TOKEN}`,
+    });
+  });
+
+  it('replaces what lay at the destination', async () => {
+    writeFileSync(destination, 'x'.repeat(5000));
+
+    await download(1);
+
+    expect(readFileSync(destination).equals(box().data)).toBe(true);
+  });
+
+  it('refuses a file that says it is too large, before it reads it', async () => {
+    const error = await download(1, box().data.length - 1).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(AppDownloadTooLargeError);
+    expect(existsSync(destination)).toBe(false);
+  });
+
+  it('stops a file that turns out too large while it arrives, and leaves nothing of it', async () => {
+    server.models.chunked = true;
+
+    const error = await download(1, box().data.length - 1).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(AppDownloadTooLargeError);
+    expect(existsSync(destination)).toBe(false);
+    // Never tried again: the file does not get smaller.
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it('takes a file sent without its length', async () => {
+    server.models.chunked = true;
+
+    expect((await download(2)).bytes).toBe(server.models.files[1]!.data.length);
+  });
+
+  it("reports the app's answer for a file it does not have", async () => {
+    const error = await failureOf(download(99));
+
+    expect(error).toMatchObject({ failure: 'not_found', status: 404, appError: { code: 'not_found' } });
+    expect(existsSync(destination)).toBe(false);
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it('tries again after a 5xx and a dropped connection, and gives up after the last retry', async () => {
+    server.script.push({ kind: 'status', status: 503 }, { kind: 'drop' });
+    expect((await download(1)).bytes).toBe(box().data.length);
+    expect(pauses).toEqual([500, 1000]);
+
+    server.script.push(
+      { kind: 'status', status: 500 },
+      { kind: 'status', status: 500 },
+      { kind: 'status', status: 500 },
+    );
+    expect((await failureOf(download(1))).failure).toBe('server_error');
+  });
+
+  it('stops when the caller aborts, and reports a time-out', async () => {
+    const abort = new AbortController();
+    server.script.push({ kind: 'delay', ms: 300 });
+    setTimeout(() => abort.abort(), 50);
+    expect((await failureOf(download(1, 1024 * 1024, { signal: abort.signal }))).failure).toBe('aborted');
+    expect(existsSync(destination)).toBe(false);
+
+    server.script.push({ kind: 'delay', ms: 400 }, { kind: 'delay', ms: 400 }, { kind: 'delay', ms: 400 });
+    const slow = createAppClient({ url: server.url, token: FAKE_APP_TOKEN, sleep: async () => undefined });
+    const error = await failureOf(
+      slow.downloadRequestFile(12, 1, destination, { maxBytes: 1024 * 1024, timeoutMs: 100 }),
+    );
+    expect(error.failure).toBe('timeout');
   });
 });
 

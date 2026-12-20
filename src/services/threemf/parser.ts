@@ -296,3 +296,54 @@ export async function extractThreeMfThumbnail(filePath: string, plate: number): 
     zip.close();
   }
 }
+
+/**
+ * Hands `read` one plate's G-code as a stream, decompressed as it is read and never held in memory, and closes the
+ * archive afterwards. Resolves `null` when the archive has no G-code for the plate. For the preview of a slicing
+ * (AP-60): the only reader of the G-code itself.
+ */
+export async function withPlateGcode<T>(
+  filePath: string,
+  plate: number,
+  read: (gcode: AsyncIterable<Uint8Array>, sizeBytes: number) => Promise<T>,
+): Promise<T | null> {
+  if (!Number.isInteger(plate) || plate < 1) return null;
+  const zip = await openZip(filePath);
+  try {
+    const entry = (await indexEntries(zip)).get(`Metadata/plate_${plate}.gcode`);
+    if (!entry || entry.uncompressedSize <= 0) return null;
+    let stream;
+    try {
+      stream = await zip.openReadStreamPromise(entry);
+    } catch (err) {
+      if (isFsError(err)) throw err;
+      throw validationError((m) => m.threemf.corruptMetadata(entry.fileName));
+    }
+    try {
+      return await read(stream as AsyncIterable<Uint8Array>, entry.uncompressedSize);
+    } finally {
+      stream.destroy();
+    }
+  } finally {
+    zip.close();
+  }
+}
+
+/**
+ * One small text entry of the archive, such as `Metadata/plate_1.statistics.json`; `null` when the archive has
+ * none by that name or it is larger than `maxBytes`. Rejects a corrupt archive like `parseThreeMf`.
+ */
+export async function readThreeMfText(
+  filePath: string,
+  entryName: string,
+  maxBytes: number,
+): Promise<string | null> {
+  const zip = await openZip(filePath);
+  try {
+    const entry = (await indexEntries(zip)).get(entryName);
+    if (!entry || entry.uncompressedSize > maxBytes) return null;
+    return await readEntryText(zip, entry, entryName, maxBytes);
+  } finally {
+    zip.close();
+  }
+}
