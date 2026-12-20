@@ -66,6 +66,12 @@
 //   - A slot chosen by hand must be ready, being read, or hold a Bambu spool the AMS still measures. Any other one
 //     is refused at once – the slot the printer feeds from would never become ready, and the window would hold the
 //     queue runner until the read's time is up for nothing.
+//   - A slot the running print feeds from (`SlotService.feedsPrint`: the spool swapped in after a run-out) is neither
+//     read nor written while the print lasts – the AMS reads no tag then, and the loaded slot never stands ready. A
+//     window of a known spool (`load`) set on such a slot, by an insertion or by hand, is set up as the slot stands
+//     once the slot reports what it is set to: the slot assignment takes the spool without writing if its material
+//     and filament ID are the slot's, and refuses it otherwise (`write_failed` with that text; a choice by hand at
+//     once, 409). An unknown tag (`learn`) needs the AMS's read, as ever.
 //   - While the AMS changes filament (`filamentChanging` of the slot source, `ams_status` high byte 1) the window's
 //     own time stands still – the 120 s of waiting, the hold limit, the fill-level measurement – and nothing is
 //     set up or written: not until the AMS has been at rest for `LOAD_CHANGE_REST_MS`. The changes of one window
@@ -119,7 +125,7 @@ import type {
 } from '../../shared/spool-load.ts';
 import { validateSlotAddress } from '../printer/commands.ts';
 import { findSlot, slotsAwaitedError, type PrinterControlService } from '../printer/control.ts';
-import { EXTERNAL_AMS_ID } from '../printer/model.ts';
+import { EXTERNAL_AMS_ID, type SlotDetail } from '../printer/model.ts';
 import type { SlotService } from '../slots/service.ts';
 import type { SlotObservation, SlotSource } from '../slots/source.ts';
 import { SpoolConflictError, type SpoolService } from '../spools/service.ts';
@@ -197,7 +203,8 @@ export type SpoolLoadServiceOptions = {
   nfc: SpoolLoadNfcSource;
   /** The slots of the printer's reports; subscribe after the slot assignment, which must see a report first. */
   source: SlotSource;
-  slots: Pick<SlotService, 'list' | 'assign' | 'subscribe'>;
+  slots: Pick<SlotService, 'list' | 'assign' | 'subscribe'> &
+    Partial<Pick<SlotService, 'feedsPrint' | 'requireFitsPrint'>>;
   spools: Pick<SpoolService, 'find' | 'findByNfcUid' | 'findByTrayUuid' | 'link' | 'fresh'>;
   control: Pick<PrinterControlService, 'busy'>;
   log: Logger;
@@ -777,11 +784,26 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     w.watch = step.watch;
     if (step.outcome === 'gone') return unbind(w, observation);
     // While the AMS changes filament nothing is set up: the window stays as it is until the change is over.
-    if (step.outcome === 'ready') return w.pausedAtMs === null ? beginSetUp(w) : undefined;
+    // A slot the running print feeds from is not read and does not become ready: set up as it stands.
+    const asItStands = takenAsItStands(w, slot, findSlot(observation.slots, addressOf(slot)));
+    if (step.outcome === 'ready' || asItStands) return w.pausedAtMs === null ? beginSetUp(w) : undefined;
     // The AMS went on to measure an original Bambu spool it has read (or began to read again): the other limit.
     const measuring = step.watch.levelSinceMs !== null;
     if (measuring && !measuringBefore) armLevelTimeout(w);
     else if (!measuring && measuringBefore) armReadTimeout(w);
+  }
+
+  /** Whether the window's spool goes into a slot the running print feeds from: assigned without a read or a write. */
+  function feedsPrint(w: Window, slot: SpoolLoadSlot): boolean {
+    return w.view.mode === 'load' && w.view.spool !== null && slots.feedsPrint?.(slot) === true;
+  }
+
+  /**
+   * Whether such a slot can be set up as the report shows it: it names its values again (a slot filled a moment ago
+   * reports none for a few seconds) and the AMS does not read it.
+   */
+  function takenAsItStands(w: Window, slot: SpoolLoadSlot, detail: SlotDetail | undefined): boolean {
+    return detail !== undefined && detail.bambu !== null && !isReading(detail) && feedsPrint(w, slot);
   }
 
   /** One fresh report while the window waits for an insertion. */
@@ -938,13 +960,29 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       if (!detail) return fail(w, 'printer_unreachable');
       // The slot changed while the control was busy: pulled out, or being read again.
       if (detail.ams_id !== EXTERNAL_AMS_ID && detail.present === false) return unbind(w, observation);
+      if (w.view.spool && takenAsItStands(w, slot, detail)) {
+        // The running print feeds from this slot: nothing is read or written, the slot assignment takes the spool
+        // as it is – or refuses it, when it does not fit what the slot is set to.
+        try {
+          const result = await slots.assign(slot, w.view.spool.id, { source: 'scan' });
+          if (stopped) return;
+          return finish(w, 'assigned', {
+            source: result.slot.assignment?.source ?? 'scan',
+            k_profile: result.k_profile,
+            spool: result.slot.spool ?? w.view.spool,
+          });
+        } catch (error) {
+          if (stopped) return;
+          return failWrite(w, error);
+        }
+      }
       const listed = slots.list().slots.find((s) => s.ams_id === slot.ams_id && s.tray_id === slot.tray_id);
       const unverified = listed?.unverified ?? false;
       const lastRead = asLastRead && !isReading(detail) && detail.bambu === true;
       const measuring = measuringLevel(detail, unverified);
       if (!lastRead && (measuring || !readyAsItStands(detail))) {
         // Loaded in the extruder meanwhile (a start went first): it does not become ready, and is not written.
-        if (!measuring && !isReading(detail) && detail.in_use) {
+        if (!measuring && !isReading(detail) && detail.in_use && !feedsPrint(w, slot)) {
           return failWrite(
             w,
             conflict((m) => m.slots.slotInUse),
@@ -1132,7 +1170,12 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
         throw conflict((m) => m.slots.slotEmpty);
       }
       const listed = slots.list().slots.find((s) => s.ams_id === slot.ams_id && s.tray_id === slot.tray_id);
-      const choice = manualChoice(detail, candidate, listed?.unverified ?? false);
+      const manual = manualChoice(detail, candidate, listed?.unverified ?? false);
+      // The slot the running print feeds from is set up as it stands: nothing is read or written there now. A spool
+      // that does not fit what the slot is set to is refused at once, with the slot assignment's words.
+      const feeding = (manual === 'in_use' || manual === 'not_ready') && feedsPrint(w, slot);
+      if (feeding && w.view.spool) slots.requireFitsPrint?.(slot, w.view.spool.id);
+      const choice = feeding ? 'set_up' : manual;
       // Neither ready nor on its way there (the slot loaded in the extruder): it would hold the queue for nothing.
       if (choice === 'in_use') throw conflict((m) => m.slots.slotInUse);
       if (choice === 'not_ready') throw conflict((m) => m.spoolLoad.slotNotReady);

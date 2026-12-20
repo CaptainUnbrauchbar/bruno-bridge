@@ -58,7 +58,7 @@ import {
   TRAY_READY,
   type SlotDetail,
 } from '../../services/printer/model.ts';
-import type { SlotObservation } from '../../services/slots/source.ts';
+import { isPrintState, type SlotObservation } from '../../services/slots/source.ts';
 import type { PrinterStateSource } from '../../services/printer/source.ts';
 import { simulatedPrintRef } from '../../services/queue/wiring.ts';
 import { createSimulatedExtendedControl, type SimulatedExtendedControl } from './control-mock-extended.ts';
@@ -789,6 +789,7 @@ export function createSimulatedPrinterControl({
       slots: detailsOf(reading),
       fresh: reading.connection.reachable,
       filamentChanging: extended.filamentChanging(),
+      printActive: isPrintState(reading.state),
     };
   };
 

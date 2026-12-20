@@ -12,7 +12,13 @@
 import { reportIsFresh, type ObservablePrinterState } from '../printer/control.ts';
 import type { SlotDetail } from '../printer/model.ts';
 import { slotPartsMissing, type PrinterState } from '../printer/state.ts';
+import type { PrinterStateName } from '../../shared/printer.ts';
 import type { SlotStaleReason } from '../../shared/slots.ts';
+
+/** The printer states of a print that runs: from its preparation to its end, a pause included. */
+const PRINT_STATES: ReadonlySet<PrinterStateName> = new Set(['preparing', 'printing', 'paused']);
+/** Whether a printer in this state works on a print (`SlotObservation.printActive`). */
+export const isPrintState = (state: PrinterStateName): boolean => PRINT_STATES.has(state);
 
 export type SlotObservation = {
   /** Every AMS slot and the external holder, as the latest report shows them. */
@@ -34,6 +40,11 @@ export type SlotObservation = {
    * status): it moves and no slot may be written. Left out by a source that does not know; counts as `false` then.
    */
   filamentChanging?: boolean;
+  /**
+   * The printer works on a print (preparing, printing or paused): the slot it feeds from is not written
+   * (../slots/service.ts, "during a print"). Left out by a source that does not know; counts as `false` then.
+   */
+  printActive?: boolean;
 };
 
 /** Why the slot values of the store are not the printer's now; `null`: they are. */
@@ -71,6 +82,7 @@ export function slotSourceFromStore(
         staleReason,
         staleSince: staleReason === null ? null : state.slots_as_of,
         filamentChanging: state.status.filament_changing,
+        printActive: isPrintState(state.status.state),
       };
     },
     subscribe(listener) {
@@ -82,6 +94,7 @@ export function slotSourceFromStore(
           slots: update.state.status.slots,
           fresh: true,
           filamentChanging: update.state.status.filament_changing,
+          printActive: isPrintState(update.state.status.state),
         });
       });
     },

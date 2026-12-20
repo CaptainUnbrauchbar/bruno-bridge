@@ -85,6 +85,7 @@ import {
   refusedReleaseJob,
   runoutRefusal,
   runoutLines,
+  runoutTitle,
   RELEASE_REFUSED_INERT_MS,
   releaseInert,
   jobRetry,
@@ -2480,6 +2481,38 @@ describe('the run-out prompt (to-do release-runout-prompt)', () => {
     expect(runoutLines([forecast], job, TEXTS.en, 'en', snapshot)).toEqual([
       'A1 · PLA Basic: about 120 g left, the queue needs about 170 g',
     ]);
+  });
+
+  it('says tight, not short, for a spool that holds with the reserve of 20 g or less (owner, 2026-12-19)', () => {
+    const tight = {
+      target: A1,
+      remaining_grams: 190,
+      needed_grams: 180,
+      ahead_grams: 0,
+      estimated: false,
+      tight: true,
+    };
+    expect(runoutLines([tight], job, TEXTS.de, 'de')).toEqual([
+      'A1 · PLA Matte: noch etwa 190 g, der Auftrag braucht etwa 180 g – knapp, höchstens 20 g Reserve',
+    ]);
+    expect(runoutLines([tight], job, TEXTS.en, 'en')).toEqual([
+      'A1 · PLA Matte: about 190 g left, the job needs about 180 g – tight, 20 g or less to spare',
+    ]);
+    const queued = { ...tight, needed_grams: 100, ahead_grams: 80, estimated: true };
+    expect(runoutLines([queued], job, TEXTS.de, 'de')).toEqual([
+      'A1 · PLA Matte: noch etwa 190 g, die Warteschlange braucht etwa 180 g – knapp, höchstens 20 g Reserve (Schätzung des AMS)',
+    ]);
+    expect(runoutLines([queued], job, TEXTS.en, 'en')).toEqual([
+      'A1 · PLA Matte: about 190 g left, the queue needs about 180 g – tight, 20 g or less to spare (AMS estimate)',
+    ]);
+    // The title follows: tight only when every spool named is.
+    expect(runoutTitle([tight], TEXTS.en)).toBe('A spool will likely get tight');
+    expect(runoutTitle([tight], TEXTS.de)).toBe('Eine Spule wird wahrscheinlich knapp');
+    expect(runoutTitle([tight, forecast], TEXTS.de)).toBe('Eine Spule geht wahrscheinlich aus');
+    expect(runoutTitle([forecast], TEXTS.en)).toBe('A spool will likely run out');
+    expect(runoutTitle(null, TEXTS.en)).toBe('A spool will likely run out');
+    // A forecast with the mark still passes the guard of a refusal.
+    expect(runoutRefusal({ status: 409, runout: [tight] })).toEqual([tight]);
   });
 
   it('confirms by sending the same release again, acknowledged; a failed confirmed release retries as confirmed', () => {

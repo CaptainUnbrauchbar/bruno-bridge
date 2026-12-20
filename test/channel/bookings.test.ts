@@ -28,7 +28,8 @@ import {
   type Booking,
   type BookingsBody,
 } from '../../src/shared/channel.ts';
-import type { PrintRecord, RecordFilament } from '../../src/shared/history.ts';
+import { followAssignment, markRunout, segmentsAtStart } from '../../src/services/history/segments.ts';
+import type { PrintRecord, RecordFilament, RecordSegment } from '../../src/shared/history.ts';
 import type { PrinterJob, PrinterReading } from '../../src/shared/printer.ts';
 import { capturingLogger } from '../helpers.ts';
 
@@ -73,6 +74,7 @@ function record(values: Partial<PrintRecord> = {}): PrintRecord {
     estimated_time_s: 5400,
     weight_grams: 23.4,
     filaments: [filament()],
+    segments: [],
     energy_wh: null,
     price_per_kwh: null,
     energy_method: null,
@@ -207,6 +209,272 @@ describe('what a print books', () => {
     ]);
   });
 
+  describe('with another spool in the slot during the print (booking per segment)', () => {
+    const SLOT = { ams_id: 0, tray_id: 2 };
+    const T = '2026-12-18T13:00:00Z';
+    const holds = (id: number | null) => () => (id === null ? null : { id, name: `Spool ${id}` });
+    /**
+     * The segments of the filament's slot after the given changes: `[percent, spool]` – the slot's assignment
+     * becomes that spool, or ends (`null`) –, or `[percent, 'runout']`; a third value is the layer reached then
+     * (none: the boundary keeps no layer, and the split goes by the progress).
+     */
+    function segments(...changes: [number, number | null | 'runout', number?][]): RecordSegment[] {
+      let list = segmentsAtStart([filament()], T);
+      let held: number | null = 12;
+      for (const [percent, change, layer = null] of changes) {
+        if (change !== 'runout') held = change;
+        list =
+          (change === 'runout'
+            ? markRunout(list, SLOT, percent, T, holds(held)(), layer)
+            : followAssignment(list, holds(change), percent, T, undefined, layer)) ?? list;
+      }
+      return list;
+    }
+    /** `[spool, grams, from, to, runout]` of the bookings of a record with one filament of 23.4 g. */
+    const split = (values: Partial<PrintRecord>) =>
+      planUsage(record(values))?.bookings.map((b) => [
+        b.spool_id,
+        b.grams,
+        b.segment?.from_percent,
+        b.segment?.to_percent,
+        b.segment?.runout,
+      ]);
+    const total = (values: Partial<PrintRecord>) =>
+      Math.round((planUsage(record(values))?.bookings.reduce((sum, b) => sum + b.grams, 0) ?? 0) * 100) / 100;
+
+    it('no change: one booking per filament with the whole amount, as without segments', () => {
+      expect(split({ segments: segments() })).toEqual([[12, 23.4, 0, 100, false]]);
+      const plain = planUsage(record({}))?.bookings[0];
+      const kept = planUsage(record({ segments: segments() }))?.bookings[0];
+      // The record's 300 layers: split (into one span) by layers.
+      expect(kept).toEqual({
+        ...plain,
+        segment: { from_percent: 0, to_percent: 100, from_layer: 0, to_layer: 300, runout: false },
+      });
+      // A cancelled one: the same share, the same grams.
+      const cancelled = { result: 'cancelled' as const, progress_percent: 33 };
+      expect(split({ ...cancelled, segments: segments() })).toEqual([[12, 7.72, 0, 33, false]]);
+    });
+
+    it('splits by layers when every boundary kept the layer reached: half the layers, half the grams', () => {
+      // Changed at layer 150 of 300, while the progress (which counts the preparation too) said 46 %.
+      const byLayers = segments([46, 15, 150]);
+      expect(split({ segments: byLayers })).toEqual([
+        [12, 11.7, 0, 46, false],
+        [15, 11.7, 46, 100, false],
+      ]);
+      expect(planUsage(record({ segments: byLayers }))?.bookings.map((b) => b.segment)).toEqual([
+        { from_percent: 0, to_percent: 46, from_layer: 0, to_layer: 150, runout: false },
+        { from_percent: 46, to_percent: 100, from_layer: 150, to_layer: 300, runout: false },
+      ]);
+      // A cancelled print: its grams by the share as ever, split at the layer it reached (200).
+      const cancelled = { result: 'cancelled' as const, progress_percent: 70, layer_current: 200 };
+      expect(split({ ...cancelled, segments: segments([40, 15, 100]) })).toEqual([
+        [12, 8.19, 0, 40, false],
+        [15, 8.19, 40, 70, false],
+      ]);
+      // Three spools, the rest of the rounding to the last: they add up.
+      const three = { segments: segments([20, 15, 100], [50, 16, 200]) };
+      expect(split(three)?.map((b) => b[1])).toEqual([7.8, 7.8, 7.8]);
+      expect(total(three)).toBe(23.4);
+    });
+
+    it('falls back to the progress without a usable layer count', () => {
+      const at46 = (values: Partial<PrintRecord>, layer?: number) =>
+        split({ ...values, segments: segments(layer === undefined ? [46, 15] : [46, 15, layer]) })?.map(
+          (b) => b[1],
+        );
+      const byProgress = [10.76, 12.64];
+      // The printer reported no layer count, or no layer at the change.
+      expect(at46({ layer_total: null, layer_current: null }, 150)).toEqual(byProgress);
+      expect(at46({ layer_total: 0, layer_current: 0 }, 0)).toEqual(byProgress);
+      expect(at46({})).toEqual(byProgress);
+      // A layer above the count (a stale reading), or a cancelled print that reached no layer.
+      expect(at46({}, 301)).toEqual(byProgress);
+      expect(at46({ result: 'cancelled', progress_percent: 100, layer_current: 0 }, 0)).toEqual(byProgress);
+      // Segments from before the layers were kept.
+      const old = segments([46, 15]).map(({ from_layer: _from, to_layer: _to, ...rest }) => rest);
+      expect(split({ segments: old })?.map((b) => b[1])).toEqual(byProgress);
+    });
+
+    it('a change at 62 % of a completed print: 62 % to the first spool, the rest to the second', () => {
+      expect(split({ segments: segments([62, 15]) })).toEqual([
+        [12, 14.51, 0, 62, false],
+        [15, 8.89, 62, 100, false],
+      ]);
+      expect(total({ segments: segments([62, 15]) })).toBe(23.4);
+    });
+
+    it('the owner’s case: a run-out at 85 %, another spool in the same slot', () => {
+      // 180 g of a spool the inventory had at 200 g and that really held 170 g: it ran out at about 85 %.
+      const filaments = [filament({ grams: 180 })];
+      const swapped = segments([85, 'runout'], [85, null], [85, 15]);
+      expect(split({ filaments, segments: swapped })).toEqual([
+        [12, 153, 0, 85, true],
+        [15, 27, 85, 100, false],
+      ]);
+    });
+
+    it('a run-out and the same spool pushed in again: one booking, the whole amount, no mark', () => {
+      const again = segments([62, 'runout'], [62, null], [62, 12]);
+      expect(split({ segments: again })).toEqual([[12, 23.4, 0, 100, false]]);
+    });
+
+    it('a run-out on the external holder, which no report empties: the same spool goes on', () => {
+      expect(split({ segments: segments([62, 'runout']) })).toEqual([[12, 23.4, 0, 100, false]]);
+    });
+
+    it('a change at 0 %: everything to the new spool; at 100 %: everything to the first', () => {
+      expect(split({ segments: segments([0, 15]) })).toEqual([[15, 23.4, 0, 100, false]]);
+      expect(split({ segments: segments([100, 15]) })).toEqual([[12, 23.4, 0, 100, false]]);
+    });
+
+    it('two changes in one slot: three bookings that add up to the total', () => {
+      const values = { segments: segments([33, 15], [66, 16]) };
+      expect(split(values)).toEqual([
+        [12, 7.72, 0, 33, false],
+        [15, 7.72, 33, 66, false],
+        [16, 7.96, 66, 100, false],
+      ]);
+      expect(total(values)).toBe(23.4);
+    });
+
+    it('cuts the spans at the progress as the printer said it: whole percents, also where the share is no round number', () => {
+      // 57 % as a share is 0.57, and 0.57 × 100 is not 57 in floating point: the span ends at 57 all the same.
+      for (const progress of [7, 29, 57, 58]) {
+        const values = {
+          result: 'cancelled' as const,
+          progress_percent: progress,
+          segments: segments([3, 15]),
+        };
+        expect(split(values)?.map(([spool, , from, to]) => [spool, from, to])).toEqual([
+          [12, 0, 3],
+          [15, 3, progress],
+        ]);
+        expect(planUsage(record(values))?.share).toBe(progress / 100);
+      }
+      // A change at the very progress the print ended at: nothing for the new spool.
+      expect(
+        split({ result: 'cancelled', progress_percent: 57, segments: segments([57, 15]) })?.map(
+          (row) => row[0],
+        ),
+      ).toEqual([12]);
+    });
+
+    it('a slot that only loses its assignment (the AMS reports it empty): its spool keeps the whole print', () => {
+      // The end of the filament left the slot at 97 %, the print finished with what was in the feed path.
+      expect(split({ segments: segments([97, null]) })).toEqual([[12, 23.4, 0, 100, false]]);
+    });
+
+    it('a run-out and nothing assigned afterwards: the rest is booked without a spool', () => {
+      expect(split({ segments: segments([40, 'runout'], [40, null]) })).toEqual([
+        [12, 9.36, 0, 40, true],
+        [null, 14.04, 40, 100, false],
+      ]);
+      // The slot emptied before the pause: the same.
+      expect(split({ segments: segments([38, null], [40, 'runout']) })).toEqual([
+        [12, 9.36, 0, 40, true],
+        [null, 14.04, 40, 100, false],
+      ]);
+      // The new spool scanned only at 50 %: it has fed since the run-out.
+      expect(split({ segments: segments([40, 'runout'], [40, null], [50, 15]) })).toEqual([
+        [12, 9.36, 0, 40, true],
+        [15, 14.04, 40, 100, false],
+      ]);
+    });
+
+    it('a slot without a spool at the start takes the spool assigned during the print for all of it', () => {
+      const unassigned = [filament({ spool_id: null, spool_name: null })];
+      const named =
+        followAssignment(segmentsAtStart(unassigned, T), holds(15), 70, T) ?? segmentsAtStart(unassigned, T);
+      expect(split({ filaments: unassigned, segments: named })).toEqual([[15, 23.4, 0, 100, false]]);
+      // Never assigned: without a spool, as ever.
+      expect(split({ filaments: unassigned, segments: segmentsAtStart(unassigned, T) })).toEqual([
+        [null, 23.4, 0, 100, false],
+      ]);
+    });
+
+    it('a cancelled print: the spans are cut at how far it got, the total is the cancelled amount', () => {
+      const cancelled = { result: 'cancelled' as const, progress_percent: 80 };
+      const values = { ...cancelled, segments: segments([62, 'runout'], [62, 15]) };
+      // 23.4 g × 0.8 = 18.72 g: 62/80 of it to the first spool.
+      expect(split(values)).toEqual([
+        [12, 14.51, 0, 62, true],
+        [15, 4.21, 62, 80, false],
+      ]);
+      expect(total(values)).toBe(18.72);
+      // Cancelled in the pause of the run-out, before the new spool printed anything: only the first spool.
+      const inPause = { result: 'cancelled' as const, progress_percent: 62, segments: values.segments };
+      expect(split(inPause)).toEqual([[12, 14.51, 0, 62, true]]);
+    });
+
+    it('never books more or less than without the split, whatever the rounding', () => {
+      for (const grams of [0.03, 1, 9.99, 23.4, 333.33, 12_000]) {
+        for (const [a, b] of [
+          [1, 2],
+          [33, 34],
+          [50, 99],
+        ] as const) {
+          for (const progress of [b, 77, 100]) {
+            const values = {
+              result: 'failed' as const,
+              failure_reason: 'print_failed' as const,
+              progress_percent: progress,
+              filaments: [filament({ grams })],
+            };
+            const whole = total(values);
+            const parts = planUsage(record({ ...values, segments: segments([a, 15], [b, 16]) }));
+            expect(total({ ...values, segments: segments([a, 15], [b, 16]) })).toBe(whole);
+            for (const booking of parts?.bookings ?? []) expect(booking.grams).toBeGreaterThan(0);
+          }
+        }
+      }
+    });
+
+    it('splits each filament by its own slot: a change in one slot leaves the other filament whole', () => {
+      const other = filament({ filament_id: 2, grams: 10, slot: { ams_id: 0, tray_id: 1 }, spool_id: 13 });
+      const both = segmentsAtStart([filament(), other], T);
+      const changed =
+        followAssignment(both, (slot) => ({ id: slot.tray_id === 2 ? 15 : 13, name: null }), 50, T) ?? [];
+      const plan = planUsage(record({ filaments: [filament(), other], segments: changed }));
+      expect(plan?.bookings.map((b) => [b.filament_id, b.spool_id, b.grams])).toEqual([
+        [1, 12, 11.7],
+        [1, 15, 11.7],
+        [2, 13, 10],
+      ]);
+    });
+
+    it('two filaments from one slot share its spans', () => {
+      const second = filament({ filament_id: 2, grams: 10 });
+      const plan = planUsage(record({ filaments: [filament(), second], segments: segments([50, 15]) }));
+      expect(plan?.bookings.map((b) => [b.filament_id, b.spool_id, b.grams])).toEqual([
+        [1, 12, 11.7],
+        [1, 15, 11.7],
+        [2, 12, 5],
+        [2, 15, 5],
+      ]);
+    });
+
+    it('the booking sent keeps its shape: the spool of the span, the share of the print', () => {
+      const values = record({
+        result: 'cancelled',
+        progress_percent: 80,
+        segments: segments([62, 'runout'], [62, 15]),
+      });
+      const plan = planUsage(values);
+      const sentBookings = (plan?.bookings ?? []).map((entry, index) =>
+        bookingOf(values, plan!, entry, `0193e3a2-7c1e-4b3a-9d5e-2f1d3b4c5a6${index}`),
+      );
+      for (const booking of sentBookings)
+        expect(BookingsBodySchema.parse({ bookings: [booking] })).toBeTruthy();
+      expect(sentBookings.map((b) => [b.spool_id, b.grams, b.share, b.cause, b.filament?.index])).toEqual([
+        [12, 14.51, 0.8, 'cancelled', 1],
+        [15, 4.21, 0.8, 'cancelled', 1],
+      ]);
+      expect(Object.keys(sentBookings[0] ?? {}).sort()).toEqual(Object.keys(example()).sort());
+    });
+  });
+
   const example = (): Booking =>
     (
       JSON.parse(
@@ -250,9 +518,10 @@ let reading: PrinterReading;
 let clock: number;
 let unwatch: (() => void) | null = null;
 
+/** The spool of the app in AMS 0 slot 0; a test may change it (a swap during the print). */
+let inSlotZero: { id: number; name: string | null } | null;
 /** Spool 1 of the fake app in AMS 0 slot 0; slot 1 holds a spool without one in the app; the rest are empty. */
-const spoolInSlot = (amsId: number, trayId: number) =>
-  amsId === 0 && trayId === 0 ? { id: 1, name: 'PLA Basic White' } : null;
+const spoolInSlot = (amsId: number, trayId: number) => (amsId === 0 && trayId === 0 ? inSlotZero : null);
 
 /**
  * A start of the bridge as `src/index.ts` makes it: the outbox with the bookings' answers, the bookings, the print
@@ -318,6 +587,7 @@ beforeEach(async () => {
   await spools.refresh();
   reading = emptyReading(null);
   clock = 0;
+  inSlotZero = { id: 1, name: 'PLA Basic White' };
   open();
 });
 
@@ -464,6 +734,67 @@ describe('the bookings of a print', () => {
       ],
     });
     expect(spools.find(1)?.quantity_g).toBe(776.6);
+  });
+
+  it('a spool swapped in at 62 %: one booking per spool, each deducted, the answers kept with each', async () => {
+    clearPlate();
+    readyJob();
+    const id = start();
+    report('RUNNING', 'ref', { progress_percent: 62 });
+    // The slot assignment tells of the swap: the fake app's spool 3 now sits in slot 0.
+    const before = { one: spools.find(1)?.quantity_g ?? 0, three: spools.find(3)?.quantity_g ?? 0 };
+    inSlotZero = { id: 3, name: 'PLA Matte Grey' };
+    history.slotsChanged();
+    report('RUNNING', 'ref', { progress_percent: 90 });
+    report('FINISH', 'ref', { progress_percent: 100 });
+    await advance();
+
+    expect(kinds()).toEqual(['job_started', 'job_completed', 'booking', 'booking', 'booking']);
+    expect(sent().map((b) => [b.filament?.index, b.spool_id, b.grams, b.share, b.slot])).toEqual([
+      [1, 1, 14.51, 1, { ams_id: 0, tray_id: 0 }],
+      [1, 3, 8.89, 1, { ams_id: 0, tray_id: 0 }],
+      [2, null, 5, 1, { ams_id: 0, tray_id: 1 }],
+    ]);
+    // Three bookings, three ids, each its entry's key.
+    expect(new Set(sent().map((b) => b.id)).size).toBe(3);
+    const usage = history.byJob(id)?.usage;
+    expect(usage?.bookings.map((b) => [b.spool_id, b.grams, b.result, b.segment])).toEqual([
+      [1, 14.51, 'booked', { from_percent: 0, to_percent: 62, runout: false }],
+      [3, 8.89, 'booked', { from_percent: 62, to_percent: 100, runout: false }],
+      [null, 5, 'unassigned', { from_percent: 0, to_percent: 100, runout: false }],
+    ]);
+    // Each spool lost its own part, and the copy follows the app's answers.
+    expect(spools.find(1)?.quantity_g).toBe(Math.round((before.one - 14.51) * 100) / 100);
+    expect(spools.find(3)?.quantity_g).toBe(Math.round((before.three - 8.89) * 100) / 100);
+    expect(usage?.bookings[0]?.remaining_g).toBe(spools.find(1)?.quantity_g);
+    expect(usage?.bookings[1]?.remaining_g).toBe(spools.find(3)?.quantity_g);
+  });
+
+  it('a swap survives a restart of the bridge between the change and the end of the print', async () => {
+    clearPlate();
+    readyJob();
+    const id = start();
+    report('RUNNING', 'ref', { progress_percent: 62 });
+    inSlotZero = { id: 3, name: 'PLA Matte Grey' };
+    history.slotsChanged();
+
+    await outbox.stop();
+    open();
+    expect(history.byJob(id)?.segments.map((s) => [s.slot.tray_id, s.spool_id, s.from_percent])).toEqual([
+      [0, 1, 0],
+      [1, null, 0],
+      [2, null, 0],
+      [0, 3, 62],
+    ]);
+    report('RUNNING', 'ref', { progress_percent: 90 });
+    report('FINISH', 'ref', { progress_percent: 100 });
+    await advance();
+
+    expect(sent().map((b) => [b.filament?.index, b.spool_id, b.grams])).toEqual([
+      [1, 1, 14.51],
+      [1, 3, 8.89],
+      [2, null, 5],
+    ]);
   });
 
   it('a job without a request books its spools all the same (request_id null)', async () => {

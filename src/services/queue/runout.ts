@@ -15,13 +15,20 @@
 //               the jobs confirmed to take filament before it (owner, 2026-12-19); a job on hold ahead does not
 //               count. By the slots of its last release pre-flight; a job without a result counts nothing
 //   left    = what is known to be left on the slot's spool (`knownRemainingGrams`: the copy, else the Bambu estimate)
-// needed + ahead > left → a forecast for the slot. An unknown weight gives none. The forecast never blocks, never
+// needed + ahead + the reserve (`LOW_FILAMENT_BUFFER_GRAMS`, 20 g: owner, 2026-12-19) ≥ left → a forecast for the
+// slot; `tight: true` when needed + ahead alone still fits (the spool is expected to hold, with the reserve or less
+// to spare), left out when it is expected to run out. An unknown weight gives none. The forecast never blocks, never
 // changes a job's state and is no part of its `preflight_fingerprint`; the per-job case (nothing ahead) is the same
-// sum as the pre-flight's `low_filament` warning, which stays as it is.
+// sum and the same reserve as the pre-flight's `low_filament` warning.
 
 import type { AmsUnit } from '../../shared/printer.ts';
 import type { RunoutForecast } from '../../shared/queue.ts';
-import { gramsByTarget, knownRemainingGrams, type SpoolRemainingInfo } from '../preflight/mapping.ts';
+import {
+  gramsByTarget,
+  knownRemainingGrams,
+  LOW_FILAMENT_BUFFER_GRAMS,
+  type SpoolRemainingInfo,
+} from '../preflight/mapping.ts';
 import { isActive } from './machine.ts';
 import type { JobRecord } from './store.ts';
 
@@ -58,7 +65,10 @@ function jobsAhead(job: RunoutJob, open: readonly RunoutJob[]): RunoutJob[] {
   );
 }
 
-/** Each spool `job` is expected to empty, in the order of its filaments; empty when none is (or nothing is known). */
+/**
+ * Each spool `job` is expected to empty or to leave with the reserve or less (`tight`), in the order of its
+ * filaments; empty when none is (or nothing is known).
+ */
 export function forecastRunout({ job, open, ams, spools, progressPercent }: RunoutInput): RunoutForecast[] {
   const own = gramsByTarget(job.preflightResult?.filaments ?? []);
   if (own.size === 0) return [];
@@ -82,13 +92,14 @@ export function forecastRunout({ job, open, ams, spools, progressPercent }: Runo
       const grams = other.grams.get(key)?.grams ?? 0;
       before += other.printing && known.estimated ? grams * (1 - printed) : grams;
     }
-    if (needed + before > known.grams) {
+    if (needed + before + LOW_FILAMENT_BUFFER_GRAMS >= known.grams) {
       forecasts.push({
         target,
         remaining_grams: round(Math.max(0, known.grams)),
         needed_grams: round(needed),
         ahead_grams: round(before),
         estimated: known.estimated,
+        ...(needed + before <= known.grams ? { tight: true as const } : {}),
       });
     }
   }

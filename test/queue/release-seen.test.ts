@@ -726,6 +726,23 @@ describe('the value and the rule for a released job share one notion of "another
       }),
     ).toBe('new_warning');
     expect(compareSeen(seen, { print_mapping: SLOT_2, warnings: [colour, low] })).toBe('mapping_changed');
+    // A spool that differs in colour from its slot (assigned without a write): new once, then current while the
+    // spool and the slot stay as they are – a release that saw it is never refused for it again.
+    const swapped: PreflightWarning = {
+      code: 'spool_color_mismatch',
+      scope: 'job',
+      target: { kind: 'ams', unit: 0, slot: 0 },
+      expected: '#1A1A1A',
+      actual: '#FFFFFF',
+    };
+    expect(compareSeen(seen, { print_mapping: SLOT_0, warnings: [colour, low, swapped] })).toBe(
+      'new_warning',
+    );
+    const seenSwapped = preflightFingerprint({ print_mapping: SLOT_0, warnings: [colour, low, swapped] });
+    expect(compareSeen(seenSwapped, { print_mapping: SLOT_0, warnings: [low, swapped, colour] })).toBe(
+      'current',
+    );
+    expect(compareSeen(seenSwapped, { print_mapping: SLOT_0, warnings: [colour, low] })).toBe('current');
     expect(compareSeen(preflightFingerprint(null), { print_mapping: SLOT_0, warnings: [] })).toBe(
       'mapping_changed',
     );

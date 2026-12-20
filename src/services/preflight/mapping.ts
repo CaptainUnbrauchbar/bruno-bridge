@@ -66,6 +66,11 @@ export const CLEARLY_NEARER_GAP = 0.02;
 export type SpoolRemainingInfo = {
   target: FilamentTarget;
   remaining_grams: number;
+  /**
+   * The colour of the spool of the app assigned there (`#RRGGBB`), for `spool_color_mismatch`; `null` or left out
+   * when it is not known.
+   */
+  color_hex?: string | null;
 };
 
 export type FilamentMappingInput = {
@@ -377,9 +382,19 @@ export function gramsByTarget(
 }
 
 /**
- * Warns (`low_filament`, never a blocker) about a slot whose spool has less left than the job takes from it, all its
- * filaments mapped there together: from the copy's weight (`spools`, exact as far as the app knows) when there is
- * one, else from a Bambu spool's own estimate (`estimated: true`). An unknown weight gives no warning.
+ * The reserve a spool should keep beyond what a job takes from it, in grams (owner, 2026-12-19, decision 5 of to-do
+ * `print-multi-spool-runout`): the slicer's grams and the weight the app knows are both estimates, so a spool with
+ * this or less to spare is warned about as tight – by the pre-flight's `low_filament` and by the run-out forecast
+ * of a release (`forecastRunout`) alike.
+ */
+export const LOW_FILAMENT_BUFFER_GRAMS = 20;
+
+/**
+ * Warns (`low_filament`, never a blocker) about a slot whose spool has less left than the job takes from it plus the
+ * reserve (`LOW_FILAMENT_BUFFER_GRAMS`), all its filaments mapped there together: from the copy's weight (`spools`,
+ * exact as far as the app knows) when there is one, else from a Bambu spool's own estimate (`estimated: true`).
+ * `tight: true` marks the spool that has enough by the numbers and only the reserve is short; without it the spool is
+ * short of the job itself. An unknown weight gives no warning.
  */
 function checkRemainingWarnings(
   entries: readonly FilamentMappingEntry[],
@@ -389,15 +404,52 @@ function checkRemainingWarnings(
 ): void {
   for (const [, { target, grams }] of gramsByTarget(entries)) {
     const known = knownRemainingGrams(target, ams, spools);
-    if (known !== null && grams > known.grams) {
+    if (known !== null && grams + LOW_FILAMENT_BUFFER_GRAMS >= known.grams) {
       warnings.push({
         code: 'low_filament',
         target,
         required_grams: Math.round(grams * 100) / 100,
         remaining_grams: Math.round(known.grams * 100) / 100,
         estimated: known.estimated,
+        ...(grams <= known.grams ? { tight: true } : {}),
       });
     }
+  }
+}
+
+/**
+ * Warns (`spool_color_mismatch`, never a blocker) about a mapped slot whose assigned spool has a clearly different
+ * colour (`different`, as `color_mismatch` judges it) than the one the slot reports. A spool assigned without a
+ * write during a print (to-do `print-multi-spool-runout`, decision 3) leaves the slot set to the spool before it, and
+ * the printer, the mapping and this pre-flight go by what the slot reports: the print would come out in the spool's
+ * colour where the slot's was chosen. Once per slot; `expected` is the spool's colour, `actual` the slot's, both as
+ * a person reads them – so the warning keeps its key (fingerprint.ts, `warningKey`) while neither changes, and a
+ * release that has seen it is not refused for it again. Without either colour known: nothing.
+ */
+function checkAssignedColorWarnings(
+  entries: readonly FilamentMappingEntry[],
+  ams: readonly AmsUnit[],
+  external: ExternalSpool | null,
+  spools: readonly SpoolRemainingInfo[],
+  warnings: UnscopedWarning[],
+): void {
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (entry.status !== 'mapped' || entry.target === null) continue;
+    const key = targetKey(entry.target);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const spoolColor = spools.filter((spool) => targetKey(spool.target) === key).at(-1)?.color_hex ?? null;
+    const target = entry.target;
+    const slotColor =
+      target.kind === 'external'
+        ? (external?.color_hex ?? null)
+        : (findAmsTray(ams, target.unit, target.slot)?.color_hex ?? null);
+    const expected = colorLabel(spoolColor);
+    const actual = colorLabel(slotColor);
+    if (expected === null || actual === null) continue;
+    if (compareColors(spoolColor, slotColor).judgement !== 'different') continue;
+    warnings.push({ code: 'spool_color_mismatch', target, expected, actual });
   }
 }
 
@@ -860,6 +912,8 @@ export function mapFilaments({
 
   // Remaining-filament warnings on all successfully mapped targets.
   checkRemainingWarnings(entries, ams, spools, warnings);
+  // A spool assigned to a mapped slot that the slot does not show (set without a write during a print).
+  checkAssignedColorWarnings(entries, ams, external_spool, spools, warnings);
 
   // A spool fed from the external holder while the print maps to the AMS: how the P2S handles that start is not
   // verified, so a person should unload it first.

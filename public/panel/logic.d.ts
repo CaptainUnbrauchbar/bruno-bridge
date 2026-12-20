@@ -208,8 +208,10 @@ export type PanelRunoutForecast = {
   needed_grams: number;
   ahead_grams: number;
   estimated: boolean;
+  tight?: true;
 };
 export function runoutRefusal(error: unknown): PanelRunoutForecast[] | null;
+export function runoutTitle(runout: unknown, t: Record<string, unknown>): string;
 export function runoutLines(
   runout: unknown,
   job: unknown,

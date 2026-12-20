@@ -397,6 +397,13 @@ const slots = createSlotService({
   spools,
   log,
   readOnly: slotsReadOnly,
+  // A slot the running print feeds from is not written (decision 3 of to-do `print-multi-spool-runout`).
+  printsFrom: (amsId, trayId) => history.printsFrom(amsId, trayId),
+});
+// The segments of the running print follow every change of an assignment (booking per segment, decision 1 of the same
+// to-do): told before the watcher starts, so that what its first report ends is followed too.
+slots.subscribe((event) => {
+  if (event) history.slotsChanged();
 });
 slots.start();
 // The load window after an NFC scan (AP-33, step 2): needs the reader, and slots that may change (not the replay).
