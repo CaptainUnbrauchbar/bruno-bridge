@@ -128,7 +128,13 @@ describe('the rules of the watcher', () => {
     const before = { tray_uuid: UUID, tag_uid: '1122334455667788' };
     expect(shownTag(slot(0, 1, { bambu: true, ...before }))).toEqual(before);
     expect(shownTag(slot(0, 1))).toEqual({ tray_uuid: null, tag_uid: null });
-    for (const change of [{ state: 27 }, { state: 5 }, { reading: true }, { present: false }, { bambu: null }])
+    for (const change of [
+      { state: 27 },
+      { state: 5 },
+      { reading: true },
+      { present: false },
+      { bambu: null },
+    ])
       expect(shownTag(slot(0, 1, { bambu: true, ...before, ...change }))).toBeNull();
     expect(shownTag(slot(255, 254, { bambu: true, ...before }))).toBeNull();
 
@@ -138,7 +144,9 @@ describe('the rules of the watcher', () => {
     expect(retagged(slot(0, 1, { bambu: true, ...before, tag_uid: 'AABBCCDDEEFF0011' }), before)).toBe(true);
     // A spool without a tag says nothing against the one before; one with a tag after a spool without one does.
     expect(retagged(slot(0, 1), before)).toBe(false);
-    expect(retagged(slot(0, 1, { bambu: true, tray_uuid: other }), { tray_uuid: null, tag_uid: null })).toBe(true);
+    expect(retagged(slot(0, 1, { bambu: true, tray_uuid: other }), { tray_uuid: null, tag_uid: null })).toBe(
+      true,
+    );
     // Not before the slot is ready, and never when the tag before is not known.
     expect(retagged(slot(0, 1, { bambu: true, tray_uuid: other, state: 27 }), before)).toBe(false);
     expect(retagged(slot(0, 1, { bambu: true, tray_uuid: other }), null)).toBe(false);

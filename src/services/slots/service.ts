@@ -239,7 +239,8 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       has: (slotKey: string) => held.has(slotKey),
       /** Whether a marked slot shows a tag other than the one it showed before it was seen empty. */
       retagged: (slot: SlotDetail) =>
-        held.has(key(slot.ams_id, slot.tray_id)) && retagged(slot, held.get(key(slot.ams_id, slot.tray_id)) ?? null),
+        held.has(key(slot.ams_id, slot.tray_id)) &&
+        retagged(slot, held.get(key(slot.ams_id, slot.tray_id)) ?? null),
       add(amsId: number, trayId: number, tagBefore: SlotTag | null): void {
         if (held.has(key(amsId, trayId))) return;
         held.set(key(amsId, trayId), tagBefore);
@@ -528,7 +529,8 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       for (const slot of observation.slots) {
         const slotKey = key(slot.ams_id, slot.tray_id);
         const verification = verificationOf(slot);
-        if (verification === 'emptied') unverified.add(slot.ams_id, slot.tray_id, seenTags.get(slotKey) ?? null);
+        if (verification === 'emptied')
+          unverified.add(slot.ams_id, slot.tray_id, seenTags.get(slotKey) ?? null);
         if (verification === 'read' || (verification === null && unverified.retagged(slot)))
           unverified.delete(slot.ams_id, slot.tray_id);
         const tag = shownTag(slot);

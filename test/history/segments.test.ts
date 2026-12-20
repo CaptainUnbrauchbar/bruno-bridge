@@ -401,10 +401,18 @@ describe('a spool assigned to a segment without a spool that may have come later
     expect(noteEmptied(start(null), none, 40)).toBeNull();
 
     const emptied = noteEmptied(start(null), a1Empty, 60, 120) ?? [];
-    expect(emptied[0]).toMatchObject({ spool_id: null, to_percent: null, emptied_percent: 60, emptied_layer: 120 });
+    expect(emptied[0]).toMatchObject({
+      spool_id: null,
+      to_percent: null,
+      emptied_percent: 60,
+      emptied_layer: 120,
+    });
     // The same look again changes nothing; the print going on while the slot stays empty moves it along.
     expect(noteEmptied(emptied, a1Empty, 60, 120)).toBeNull();
-    expect(noteEmptied(emptied, a1Empty, 61, 122)?.[0]).toMatchObject({ emptied_percent: 61, emptied_layer: 122 });
+    expect(noteEmptied(emptied, a1Empty, 61, 122)?.[0]).toMatchObject({
+      emptied_percent: 61,
+      emptied_layer: 122,
+    });
     // Never changes the list it was given.
     expect(emptied[0]?.emptied_percent).toBe(60);
   });
@@ -446,11 +454,13 @@ describe('a spool assigned to a segment without a spool that may have come later
   });
 
   it('neither paused nor seen empty: the spool was in the slot all along, and takes the segment whole', () => {
-    expect(rows(followAssignment(start(null), a1Holds(spool(9)), 70, T2) ?? [])).toEqual([[9, 0, null, null]]);
-    // Nothing printed yet: in place, paused or not.
-    expect(rows(followAssignment(start(null), a1Holds(spool(9)), 0, T2, undefined, null, true) ?? [])).toEqual([
+    expect(rows(followAssignment(start(null), a1Holds(spool(9)), 70, T2) ?? [])).toEqual([
       [9, 0, null, null],
     ]);
+    // Nothing printed yet: in place, paused or not.
+    expect(
+      rows(followAssignment(start(null), a1Holds(spool(9)), 0, T2, undefined, null, true) ?? []),
+    ).toEqual([[9, 0, null, null]]);
   });
 
   it('a run-out the bridge recognised: the slot empty in that pause keeps nothing, and a spool scanned later takes the span since', () => {

@@ -323,7 +323,10 @@ describe('a restart with a slot the AMS has not read since it was emptied', () =
       // The bridge starts again, before the printer's first report: the mark and the tag before come from the database.
       feed.report([refilled({ in_use: false })]);
       const second = start(db, spools, feed, now);
-      expect(second.slots.list().slots[0]).toMatchObject({ unverified: true, assignment: { spool_id: GREY } });
+      expect(second.slots.list().slots[0]).toMatchObject({
+        unverified: true,
+        assignment: { spool_id: GREY },
+      });
       feed.report([other()]);
       expect(second.slots.list().slots[0]).toMatchObject({ unverified: false, assignment: null });
     });

@@ -719,7 +719,11 @@ describe('the segments of a print (to-do print-multi-spool-runout)', () => {
     const ams = (slot2Present: boolean): AmsUnit[] => [
       {
         id: 0,
-        trays: [0, 1, 2, 3].map((slot) => ({ slot, present: slot === 2 ? slot2Present : true, in_use: false })),
+        trays: [0, 1, 2, 3].map((slot) => ({
+          slot,
+          present: slot === 2 ? slot2Present : true,
+          in_use: false,
+        })),
       } as unknown as AmsUnit,
     ];
     /** A pause with a code that is no run-out the bridge knows. */
