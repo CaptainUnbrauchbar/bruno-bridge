@@ -104,10 +104,12 @@ describe('temperatures in the simulation', () => {
     plate = { state: 'clear', type: 'textured_plate' };
     const result = await ext.control.setTemperature('bed', 60);
     expect(result.off_at).toBe(new Date(START + elapsed + HEAT_HOLD_MS).toISOString());
+    expect(ext.control.heatOffAt()).toEqual({ nozzle: null, bed: result.off_at });
     elapsed += HEAT_HOLD_MS - 1000;
     expect(ext.overlay(idle).temperatures.bed.target).toBe(60);
     elapsed += 1000;
     expect(ext.overlay(idle).temperatures.bed.target).toBe(0);
+    expect(ext.control.heatOffAt()).toEqual({ nozzle: null, bed: null });
   });
 
   it('give way to the simulated print, which sets its own heaters, and refuse during it', async () => {

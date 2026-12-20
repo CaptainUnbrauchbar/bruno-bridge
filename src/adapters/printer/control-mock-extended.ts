@@ -441,6 +441,15 @@ export function createSimulatedExtendedControl({
       return after(MOCK_CONTROL_LATENCY.changeStartMs, () => startChange('unload', from, temperature));
     },
 
+    heatOffAt() {
+      // A hold whose time has passed is over: the overlay set the heater back to 0 then.
+      const at = (heater: Heater) => {
+        const h = heaters[heater];
+        return h && h.offAtMs !== null && h.offAtMs > nowMs() ? iso(h.offAtMs) : null;
+      };
+      return { nozzle: at('nozzle'), bed: at('bed') };
+    },
+
     async releaseHeat() {
       // As the real control at a graceful stop: the heaters it holds off.
       for (const heater of ['nozzle', 'bed'] as const) {

@@ -58,6 +58,7 @@ import {
   type SentCommand,
   type TemperatureControlResult,
 } from '../../shared/control.ts';
+import type { HeatOffAt } from '../../shared/printer.ts';
 import type { Msg } from '../../shared/i18n/api/index.ts';
 import {
   AIRDUCT_MODE_ID,
@@ -111,6 +112,8 @@ export interface ExtendedPrinterControl {
    * its timers. A hold it cannot end stays in the file and is armed again at the next start. No HTTP route.
    */
   releaseHeat(): Promise<void>;
+  /** When the bridge sets each heater it holds back to 0 (the 30-minute limit); `null` for one it holds none of. */
+  heatOffAt(): HeatOffAt;
 }
 
 /** A hold as the file keeps it (./heat-holds.ts). */
@@ -808,6 +811,14 @@ export function createExtendedControl({
     },
 
     releaseHeat,
+
+    heatOffAt() {
+      const at = (heater: Heater) => {
+        const hold = holds[heater];
+        return hold ? new Date(hold.offAtMs).toISOString() : null;
+      };
+      return { nozzle: at('nozzle'), bed: at('bed') };
+    },
   };
 
   return { control, busy: ownBusy };
@@ -826,5 +837,6 @@ export function readOnlyExtendedControl(refuse: (action: string) => Promise<neve
     loadFilament: () => refuse('load'),
     unloadFilament: () => refuse('unload'),
     releaseHeat: async () => undefined,
+    heatOffAt: () => ({ nozzle: null, bed: null }),
   };
 }

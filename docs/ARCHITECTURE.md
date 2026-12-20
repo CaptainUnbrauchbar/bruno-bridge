@@ -1263,7 +1263,10 @@ when they need it. Read the section of the area you change; keep it current in t
     – no fresh report, a queue job that is not printing yet (uploading, starting: it may still fail), the bed during
     a filament change, a failed command – makes it try again every minute; a hold is never dropped for it. A target
     no report confirmed (504, a lost connection) is held as well, and any target above 0 is switched off at the end.
-    The route's answer says when (`off_at`). **The holds survive a restart** (every deploy is one): each is kept in
+    The route's answer says when (`off_at`), and so does the snapshot for every client after a reload or on another
+    device: `heat_off_at` `{ nozzle, bed }`, each the time of the hold or `null` while the bridge holds none (additive,
+    from the control's `heatOffAt()`; the time stays past due while the switch-off waits and tries again; the
+    simulation drops a hold once its time passed; the replay holds none). **The holds survive a restart** (every deploy is one): each is kept in
     `<DATA_DIR>/heat-holds.json` (`src/services/printer/heat-holds.ts`, written to a temporary file and renamed;
     not the database – a few bytes of the control's state) and armed again at the start, never for longer than the
     limit from now (a clock that jumped, a file written by hand); one whose time passed

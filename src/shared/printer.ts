@@ -682,6 +682,22 @@ export const PlateInfoSchema = z
   .meta({ id: 'Plate' });
 export type PlateInfo = z.infer<typeof PlateInfoSchema>;
 
+/**
+ * When the bridge switches a heater it set back to 0 (the heat hold of the extended control, AP-42): per heater
+ * the time, `null` while it holds none. Owned by the bridge, like the plate.
+ */
+export const HeatOffAtSchema = z
+  .object({
+    nozzle: timestamp().nullable().meta({
+      description: 'When the bridge sets the nozzle back to 0; `null` while it holds no nozzle target',
+    }),
+    bed: timestamp()
+      .nullable()
+      .meta({ description: 'When the bridge sets the bed back to 0; `null` while it holds no bed target' }),
+  })
+  .meta({ id: 'HeatOffAt' });
+export type HeatOffAt = z.infer<typeof HeatOffAtSchema>;
+
 export const PrinterSnapshotSchema = PrinterReadingSchema.extend({
   schema_version: z.literal(PRINTER_SNAPSHOT_VERSION).meta({
     description:
@@ -697,6 +713,15 @@ export const PrinterSnapshotSchema = PrinterReadingSchema.extend({
       '(`MOCK_HARDWARE=true`). `replay`: recordings of the real printer played back',
   }),
   plate: PlateInfoSchema,
+  heat_off_at: HeatOffAtSchema.optional().meta({
+    description:
+      'When the bridge sets a heater it switched on back to 0: every target above 0 sent with ' +
+      "`POST /api/printer/temperature` is held for 30 minutes (the answer's `off_at`), across a restart of the " +
+      'bridge. The time stays until the bridge acted on it: past it while the switch-off waits for the printer ' +
+      '(it tries again every minute). At that time the bridge lets go without switching off when a print runs or ' +
+      "the printer reports another target. A heater the printer's screen or a print set is not held. Added after " +
+      'schema_version 1.',
+  }),
   hms: z
     .array(HmsMessageSchema)
     .optional()

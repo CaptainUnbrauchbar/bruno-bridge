@@ -418,6 +418,8 @@ const printer = createPrinterService({
   defaultLanguage: config.defaultLanguage,
   // The OrcaSlicer preset of the spool in each slot (AP-37), for the plug-in.
   slicerPresets: () => slots.slicerPresets(),
+  // When the bridge switches the heaters it set back off (AP-42), so every client shows it.
+  heatOffAt: () => printerControl.heatOffAt(),
   // The spools' tag ids for the release pre-flight: from the slot details, never in the snapshot.
   slots: () => slotSource.current()?.slots,
   // What is left on the spools in the slots, for the pre-flight's low-filament warning: from the copy of the app's

@@ -33,6 +33,20 @@ describe('the printer snapshot', () => {
     });
   });
 
+  it('says when the bridge switches the heaters it holds back off, and none without a hold', () => {
+    const source = notConnectedSource(new Date('2026-12-16T10:00:00Z'));
+    const none = createPrinterService({ source, plate: () => plate }).snapshot();
+    expect(none.heat_off_at).toEqual({ nozzle: null, bed: null });
+
+    const held = createPrinterService({
+      source,
+      plate: () => plate,
+      heatOffAt: () => ({ nozzle: '2026-12-16T12:30:00.000Z', bed: null }),
+    }).snapshot();
+    expect(PrinterSnapshotSchema.safeParse(held).success).toBe(true);
+    expect(held.heat_off_at).toEqual({ nozzle: '2026-12-16T12:30:00.000Z', bed: null });
+  });
+
   it('knows nothing about a printer it has no connection to, and says since when', () => {
     const reading = notConnectedSource(new Date('2026-12-16T10:00:00Z')).current();
 
