@@ -1,5 +1,5 @@
 // Health check: is the bridge running, in which version, with real hardware or with mocks, which build of the touch
-// panel it serves, and whether it has the texts of the printer's codes.
+// panel it serves, whether it has the texts of the printer's codes, and whether it can slice.
 
 import { createRoute } from '@hono/zod-openapi';
 import type { Config } from '../config.ts';
@@ -10,7 +10,7 @@ import { HealthSchema } from '../shared/schemas.ts';
 import { VERSION } from '../version.ts';
 import { panelBuild } from './panel.ts';
 
-export function healthRoutes(config: Config, hms: HmsCatalogue) {
+export function healthRoutes(config: Config, hms: HmsCatalogue, slicing = false) {
   const app = createRouter();
 
   app.openapi(
@@ -36,6 +36,7 @@ export function healthRoutes(config: Config, hms: HmsCatalogue) {
             hms: hms.size.hms,
             print_error: hms.size.print_error,
           },
+          slicing,
         },
         200,
       ),

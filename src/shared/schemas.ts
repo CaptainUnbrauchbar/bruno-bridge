@@ -71,6 +71,11 @@ export const HealthSchema = z
           'The HMS texts the bridge read at its start (AP-43). Added after 0.6.1, so that a deploy that could not ' +
           'fetch them is seen',
       }),
+    slicing: z.boolean().meta({
+      description:
+        'Whether this bridge slices models for the app (`GET /api/slicing/profiles`, `POST /api/slicings`): a ' +
+        'slicer is set up on the server, or a mock stands in. `false`: those routes answer 503. Added after 0.7.0',
+    }),
   })
   .meta({ id: 'Health' });
 export type Health = z.infer<typeof HealthSchema>;

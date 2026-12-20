@@ -1,6 +1,6 @@
 // Helpers for @hono/zod-openapi: a router with a uniform validation-error response, and response building blocks.
 
-import { OpenAPIHono, type z } from '@hono/zod-openapi';
+import { OpenAPIHono, z } from '@hono/zod-openapi';
 import type { AppEnv } from '../env.ts';
 import type { ApiMessages, Msg } from '../shared/i18n/api/index.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
@@ -54,3 +54,19 @@ export const errorResponses = {
   503: { description: 'Unavailable (`unavailable`)', content: errorContent },
   504: { description: 'Printer did not confirm in time (`timeout`)', content: errorContent },
 } as const;
+
+/**
+ * A zod schema with an `id` as a plain JSON Schema object, for a component that no route validates with: a body the
+ * handler reads itself, or JSON that travels inside a binary answer.
+ */
+export function jsonSchemaOf(schema: z.ZodType): Record<string, unknown> {
+  const {
+    $schema: _dialect,
+    $defs,
+    ...root
+  } = z.toJSONSchema(schema) as Record<string, unknown> & {
+    $defs?: Record<string, Record<string, unknown>>;
+  };
+  const id = z.globalRegistry.get(schema)?.id;
+  return (id !== undefined ? $defs?.[id] : undefined) ?? root;
+}

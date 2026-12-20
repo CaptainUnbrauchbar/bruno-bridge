@@ -365,6 +365,66 @@ export const en = {
     invalidMultipart: 'The multipart upload could not be read.',
     tooManyFiles: 'Send one .gcode.3mf file per upload.',
   },
+  slicing: {
+    off: 'This bridge has no slicer set up (SLICER_ENABLED).',
+    notFound: 'There is no such slicing.',
+    noPreview: 'This slicing has no preview.',
+    busy: 'Another model is being sliced right now. Wait until it is done, or cancel it.',
+    noMachinePreset:
+      'The server has no printer preset for the P2S with the 0.4 mm nozzle, so nothing can be sliced.',
+    unknownProfile:
+      'This profile does not exist any more, or it does not fit the printer. Choose another one.',
+    plateTypeUnknown:
+      'The bridge does not know which plate lies on the bed. Set the plate first: the model is sliced for it.',
+    slotUnknown:
+      'The bridge does not know this slot. Switch the printer on and wait until it reports its slots.',
+    slotEmpty: 'There is no spool in this slot. Choose a slot with a spool.',
+    slotMaterialUnknown:
+      'The bridge does not know which material is in this slot. Assign a spool to it, or set the filament at the printer.',
+    notCancellable: 'This slicing has ended already, so there is nothing to cancel.',
+    importing:
+      'The model is sliced already and the job is being created. It cannot be cancelled any more: delete the job instead.',
+    stopping: 'The bridge is stopping.',
+    /** Why a slicing failed, by the code the API names (`error.code`). */
+    failures: {
+      app_unreachable:
+        'The bridge could not fetch the model from the app: the app cannot be reached, or it does not accept the token of the bridge.',
+      model_not_found:
+        'The app has no such model file for this request – or it is too old to hand model files to the bridge.',
+      model_not_stl:
+        'Only STL files can be sliced on the server. Slice other files in OrcaSlicer on the desktop.',
+      model_too_large: (maxMb: string) =>
+        `The model file is larger than ${maxMb} MB. Slice it in OrcaSlicer on the desktop.`,
+      model_invalid: 'The model file is not a readable STL.',
+      profile_missing: 'A preset this slicing needs is no longer on the server. Choose the profile again.',
+      job_refused:
+        'The slicer on the server refused this job before it began: a preset it needs is missing, or the bridge asked for something it does not take.',
+      preset_invalid:
+        'OrcaSlicer could not load a preset: the profile, the printer preset or the filament preset of the spool. A filament preset comes from the filament type in the app (its OrcaSlicer preset name).',
+      settings_refused: 'OrcaSlicer refused these settings.',
+      filament_plate_mismatch:
+        'This filament is not meant for the plate on the bed. Put another plate on the bed, or choose another spool.',
+      does_not_fit:
+        'The model does not fit on the plate as it is turned: nothing of it could be sliced, or it reaches over the edge.',
+      too_complex:
+        'The model is too large or too detailed for the server: it ran out of memory or time. Slice it in OrcaSlicer on the desktop.',
+      timeout: 'Slicing took too long and was stopped.',
+      slicer_busy: 'The slicer on the server is busy with another model. Try again in a moment.',
+      slicer_unavailable: 'The server could not start the slicer. Its log has the details.',
+      slicing_failed: 'OrcaSlicer could not slice this model.',
+      result_invalid: 'The slicer finished, but its result could not be read.',
+      interrupted:
+        'This slicing was interrupted: the bridge was restarted, or the slicer was stopped on the server. Start it again.',
+      internal: 'Something went wrong in the bridge. Its log has the details.',
+    },
+    /** What a finished slicing has to say, by the code the API names (`warnings[].code`). */
+    warnings: {
+      filament_preset_fallback: (preset: string, used: string) =>
+        `The filament preset “${preset}” could not be loaded, so the model was sliced with “${used}”. Check the OrcaSlicer preset name of this filament type in the app.`,
+      slicer_warning: (text: string) => `OrcaSlicer warns: ${text}`,
+      no_preview: 'The preview of the result could not be built. The job itself is not affected.',
+    },
+  },
   nfc: {
     off: 'NFC is switched off on this bridge (NFC_ENABLED=false).',
     mockTagInvalid:
@@ -548,6 +608,7 @@ export const en = {
     fanSteps: 'Must be a multiple of 10: the printer sets its fans in steps of 10 %.',
     preflightFingerprintRequired:
       "Required: the job's preflight_fingerprint as it was shown. An app or panel that does not send it is out of date: reload it.",
+    slicingId: 'Must be the id of a slicing, as the bridge gave it.',
   },
 };
 

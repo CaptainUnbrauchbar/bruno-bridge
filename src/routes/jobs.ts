@@ -26,7 +26,14 @@ import { allow } from '../lib/auth.ts';
 import { drainingBodyLimit, UPLOAD_DRAIN_BYTES, UPLOAD_DRAIN_MS } from '../lib/body-limit.ts';
 import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
 import { requestLanguage, requestMessages } from '../lib/language.ts';
-import { createRouter, errorResponses, jsonBody, jsonContent, zodToAppError } from '../lib/openapi.ts';
+import {
+  createRouter,
+  errorResponses,
+  jsonBody,
+  jsonContent,
+  jsonSchemaOf,
+  zodToAppError,
+} from '../lib/openapi.ts';
 import type { HmsCatalogue } from '../services/hms/catalogue.ts';
 import type { PrinterService } from '../services/printer/snapshot.ts';
 import type { JobFileStore } from '../services/queue/files.ts';
@@ -674,19 +681,6 @@ export function jobRoutes({
   );
 
   return app;
-}
-
-/** A zod schema with an `id` as a plain JSON Schema object, for a component the framework does not validate with. */
-function jsonSchemaOf(schema: z.ZodType): Record<string, unknown> {
-  const {
-    $schema: _dialect,
-    $defs,
-    ...root
-  } = z.toJSONSchema(schema) as Record<string, unknown> & {
-    $defs?: Record<string, Record<string, unknown>>;
-  };
-  const id = z.globalRegistry.get(schema)?.id;
-  return (id !== undefined ? $defs?.[id] : undefined) ?? root;
 }
 
 /** The largest body of a release: `{ preflight_fingerprint, power_off_after, acknowledge_runout }` is a few dozen bytes. */

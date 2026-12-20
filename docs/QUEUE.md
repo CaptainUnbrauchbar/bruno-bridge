@@ -42,7 +42,8 @@ job. `COMPLETED`, `FAILED` and `CANCELLED` are *ended*: nothing leads out of the
 A queued job also has:
 
 - **on hold or released.** A job on hold stays in the queue and is passed over. **Every new job is on hold** –
-  also one that the slicer uploads asking for "print now". Releasing it is a person's decision.
+  also one that the slicer uploads asking for "print now", and one the bridge sliced itself for the app's slicing
+  view (AP-60). Releasing it is a person's decision.
 - **the result of its pre-flight check:** `pending`, `passed` or `blocked`. Only a job that passed can be
   released. A job whose pre-flight turns `blocked` or `pending` goes back on hold. This result is the phase
   `release` of the check: whether the job fits the printer, not whether the printer is free right now (AP-23).
@@ -73,7 +74,8 @@ A job that failed also has:
   only when the printer reported a code during its print: a failure of the bridge's side (`start_timeout`,
   `bridge_restarted`) has none, `printer_lost_print` the last one seen.
 
-**When the release pre-flight runs:** at the slicer upload (`POST /api/files/local`), automatically by the bridge
+**When the release pre-flight runs:** at the slicer upload (`POST /api/files/local`), when a slicing on the server
+has queued its result (with the slot chosen for it as the job's hand-chosen slot), automatically by the bridge
 (`src/services/queue/preflight-recheck.ts`) whenever a release input changes while the printer is in sight, on
 `POST /api/jobs/{id}/preflight` (a person asks for it again explicitly), and on every `POST /api/jobs/{id}/release`.
 `POST /api/jobs` and `POST /api/jobs/{id}/requeue` create the job `pending`, and the automatic re-check evaluates

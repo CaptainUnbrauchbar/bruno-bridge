@@ -1,0 +1,220 @@
+// The slicings in the database: the SQL for `slicings` (migration 0022). No rules here – service.ts decides what a
+// slicing does next.
+
+import type { Database } from '../../db/database.ts';
+import type { PlateType } from '../../shared/plate.ts';
+import type { FilamentTarget } from '../../shared/preflight.ts';
+import {
+  ACTIVE_SLICING_STATUSES,
+  type SlicingErrorCode,
+  type SlicingFilament,
+  type SlicingResult,
+  type SlicingStatus,
+  type SlicingWarningCode,
+} from '../../shared/slicing.ts';
+
+/** What was asked for and what the bridge made of it; kept as JSON. */
+export type SlicingParams = {
+  profile: { id: string; name: string };
+  target: FilamentTarget;
+  spoolId: number | null;
+  filament: SlicingFilament | null;
+  rotate: { x: number; y: number; z: number };
+  orient: boolean;
+  plateType: PlateType;
+};
+
+export type StoredError = { code: SlicingErrorCode; detail: string | null; exitCode: number | null };
+export type StoredWarning = { code: SlicingWarningCode; detail: string | null };
+/** The figures of a result; whether a preview exists is the row's `previewPath`. */
+export type StoredResult = Omit<SlicingResult, 'preview'>;
+
+export type SlicingRecord = {
+  id: string;
+  requestId: number;
+  fileId: number;
+  filename: string | null;
+  status: SlicingStatus;
+  statusSince: string;
+  createdAt: string;
+  endedAt: string | null;
+  params: SlicingParams;
+  fetchedBytes: number | null;
+  totalBytes: number | null;
+  error: StoredError | null;
+  warnings: StoredWarning[];
+  result: StoredResult | null;
+  jobId: number | null;
+  /** Relative to the data folder. */
+  previewPath: string | null;
+};
+
+type Row = {
+  id: string;
+  request_id: number;
+  file_id: number;
+  filename: string | null;
+  status: SlicingStatus;
+  status_since: string;
+  created_at: string;
+  ended_at: string | null;
+  params_json: string;
+  fetched_bytes: number | null;
+  total_bytes: number | null;
+  error_json: string | null;
+  warnings_json: string;
+  result_json: string | null;
+  job_id: number | null;
+  preview_path: string | null;
+};
+
+const SELECT =
+  'SELECT id, request_id, file_id, filename, status, status_since, created_at, ended_at, params_json, ' +
+  'fetched_bytes, total_bytes, error_json, warnings_json, result_json, job_id, preview_path FROM slicings';
+
+const ACTIVE = ACTIVE_SLICING_STATUSES.map((status) => `'${status}'`).join(', ');
+
+/** A stored JSON value, or `fallback` for one that cannot be read: a damaged row never stops the list. */
+function json<T>(text: string | null, fallback: T): T {
+  if (text === null) return fallback;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+const NO_PARAMS: SlicingParams = {
+  profile: { id: '', name: '' },
+  target: { kind: 'external' },
+  spoolId: null,
+  filament: null,
+  rotate: { x: 0, y: 0, z: 0 },
+  orient: false,
+  plateType: 'textured_plate',
+};
+
+function toRecord(row: Row): SlicingRecord {
+  return {
+    id: row.id,
+    requestId: row.request_id,
+    fileId: row.file_id,
+    filename: row.filename,
+    status: row.status,
+    statusSince: row.status_since,
+    createdAt: row.created_at,
+    endedAt: row.ended_at,
+    params: json<SlicingParams>(row.params_json, NO_PARAMS),
+    fetchedBytes: row.fetched_bytes,
+    totalBytes: row.total_bytes,
+    error: json<StoredError | null>(row.error_json, null),
+    warnings: json<StoredWarning[]>(row.warnings_json, []),
+    result: json<StoredResult | null>(row.result_json, null),
+    jobId: row.job_id,
+    previewPath: row.preview_path,
+  };
+}
+
+export type SlicingStore = ReturnType<typeof createSlicingStore>;
+
+export function createSlicingStore(db: Database) {
+  const find = (id: string) => {
+    const row = db.get<Row>(`${SELECT} WHERE id = ?`, id);
+    return row ? toRecord(row) : null;
+  };
+
+  return {
+    find,
+
+    /** The newest first; with `requestId`, only that request's. */
+    list(options: { requestId?: number; limit: number }): SlicingRecord[] {
+      const rows =
+        options.requestId === undefined
+          ? db.all<Row>(`${SELECT} ORDER BY created_at DESC, rowid DESC LIMIT ?`, options.limit)
+          : db.all<Row>(
+              `${SELECT} WHERE request_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+              options.requestId,
+              options.limit,
+            );
+      return rows.map(toRecord);
+    },
+
+    /** The slicing under way, if there is one. */
+    active(): SlicingRecord | null {
+      const row = db.get<Row>(`${SELECT} WHERE status IN (${ACTIVE}) LIMIT 1`);
+      return row ? toRecord(row) : null;
+    },
+
+    /** Every slicing under way: more than one only if the rule of the schema were gone. */
+    allActive(): SlicingRecord[] {
+      return db.all<Row>(`${SELECT} WHERE status IN (${ACTIVE})`).map(toRecord);
+    },
+
+    insert(record: SlicingRecord): void {
+      db.run(
+        'INSERT INTO slicings (id, request_id, file_id, filename, status, status_since, created_at, ended_at, ' +
+          'params_json, fetched_bytes, total_bytes, error_json, warnings_json, result_json, job_id, preview_path) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        record.id,
+        record.requestId,
+        record.fileId,
+        record.filename,
+        record.status,
+        record.statusSince,
+        record.createdAt,
+        record.endedAt,
+        JSON.stringify(record.params),
+        record.fetchedBytes,
+        record.totalBytes,
+        record.error ? JSON.stringify(record.error) : null,
+        JSON.stringify(record.warnings),
+        record.result ? JSON.stringify(record.result) : null,
+        record.jobId,
+        record.previewPath,
+      );
+    },
+
+    /** Writes everything of a slicing that can change. */
+    save(record: SlicingRecord): void {
+      db.run(
+        'UPDATE slicings SET filename = ?, status = ?, status_since = ?, ended_at = ?, params_json = ?, ' +
+          'fetched_bytes = ?, total_bytes = ?, error_json = ?, warnings_json = ?, result_json = ?, job_id = ?, ' +
+          'preview_path = ? WHERE id = ?',
+        record.filename,
+        record.status,
+        record.statusSince,
+        record.endedAt,
+        JSON.stringify(record.params),
+        record.fetchedBytes,
+        record.totalBytes,
+        record.error ? JSON.stringify(record.error) : null,
+        JSON.stringify(record.warnings),
+        record.result ? JSON.stringify(record.result) : null,
+        record.jobId,
+        record.previewPath,
+        record.id,
+      );
+    },
+
+    /** The ended slicings beyond the newest `keep`, oldest first: their rows may go. */
+    endedBeyond(keep: number): SlicingRecord[] {
+      return db
+        .all<Row>(
+          `${SELECT} WHERE status NOT IN (${ACTIVE}) ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?`,
+          keep,
+        )
+        .map(toRecord);
+    },
+
+    remove(id: string): void {
+      db.run('DELETE FROM slicings WHERE id = ?', id);
+    },
+
+    /** The preview files that rows name. */
+    previewPaths(): string[] {
+      return db
+        .all<{ preview_path: string }>('SELECT preview_path FROM slicings WHERE preview_path IS NOT NULL')
+        .map((row) => row.preview_path);
+    },
+  };
+}

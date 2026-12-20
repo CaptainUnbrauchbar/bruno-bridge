@@ -8,6 +8,7 @@ import {
   type LivePlugSource,
   type LiveQueueSource,
   type LiveSession,
+  type LiveSlicingSource,
   type LiveSlotSource,
   type PrinterLiveOptions,
 } from '../../src/services/printer/live.ts';
@@ -16,6 +17,7 @@ import { emptyReading } from '../../src/services/printer/source.ts';
 import { PrinterLiveMessageSchema, type PrinterLiveMessage } from '../../src/shared/live.ts';
 import { offPlugStatus } from '../../src/shared/plug.ts';
 import { PRINTER_SNAPSHOT_VERSION, type PrinterSnapshot } from '../../src/shared/printer.ts';
+import type { Slicing } from '../../src/shared/slicing.ts';
 import type { SlotEvent, SlotFreshness, SlotList } from '../../src/shared/slots.ts';
 
 /**
@@ -754,5 +756,129 @@ describe('the plug in the live feed', () => {
     live.open(panel.client, { plug: true });
     vi.advanceTimersByTime(5_000);
     expect(plugOf(panel)).toEqual([]);
+  });
+});
+
+describe('the slicings in the live feed', () => {
+  /** Slicings the test moves along; the text of a failure is its code with the language it was asked in. */
+  function fakeSlicings() {
+    let current: Slicing['status'] | null = null;
+    const listeners = new Set<Parameters<LiveSlicingSource['subscribe']>[0]>();
+    const shown =
+      (status: Slicing['status']) =>
+      (language: string | undefined): Slicing => ({
+        id: '0f8fad5b-d9cb-469f-a165-70867728950e',
+        request_id: 12,
+        file_id: 1,
+        filename: 'box.stl',
+        status,
+        status_since: '2026-12-20T12:00:00Z',
+        created_at: '2026-12-20T12:00:00Z',
+        ended_at: status === 'failed' ? '2026-12-20T12:00:09Z' : null,
+        profile: { id: 'server:Fine', name: 'Fine' },
+        target: { kind: 'external' },
+        spool_id: null,
+        filament: null,
+        rotate: { x: 0, y: 0, z: 0 },
+        orient: false,
+        plate_type: 'textured_plate',
+        fetched_bytes: null,
+        total_bytes: 684,
+        error:
+          status === 'failed'
+            ? { code: 'timeout', message: `timeout ${language ?? 'default'}`, detail: null, exit_code: 124 }
+            : null,
+        warnings: [],
+        job_id: null,
+        result: null,
+      });
+    const source: LiveSlicingSource = {
+      active: (language) => (current === null || current === 'failed' ? null : shown(current)(language)),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    };
+    return {
+      source,
+      listeners,
+      move(status: Slicing['status']) {
+        current = status;
+        for (const listener of listeners) listener(shown(status));
+      },
+    };
+  }
+  const statuses = (client: ReturnType<typeof fakeClient>) =>
+    client.sent.flatMap((m) => (m.type === 'slicing' ? [m.slicing.status] : []));
+
+  it('tell the admin of every change of a slicing at once, and nobody else', () => {
+    const slicing = fakeSlicings();
+    const { live } = setup({ slicing: slicing.source });
+    const admin = fakeClient();
+    const panel = fakeClient();
+    live.open(admin.client, { slicing: true });
+    live.open(panel.client);
+
+    slicing.move('fetching');
+    slicing.move('slicing');
+    slicing.move('importing');
+
+    expect(statuses(admin)).toEqual(['fetching', 'slicing', 'importing']);
+    expect(statuses(panel)).toEqual([]);
+  });
+
+  it('send nothing to a client that connects while no slicing is under way', () => {
+    const slicing = fakeSlicings();
+    const { live } = setup({ slicing: slicing.source });
+    const admin = fakeClient();
+
+    live.open(admin.client, { slicing: true });
+    vi.advanceTimersByTime(5_000);
+
+    expect(admin.sent.map((m) => m.type)).toEqual(['snapshot']);
+  });
+
+  it('tell a client that connects during a slicing where it stands, after everything else', () => {
+    const slicing = fakeSlicings();
+    const { live } = setup({ slicing: slicing.source, plug: { status: () => offPlugStatus() } });
+    slicing.move('slicing');
+    const late = fakeClient();
+
+    live.open(late.client, { plug: true, slicing: true });
+
+    expect(late.sent.map((m) => m.type)).toEqual(['snapshot', 'plug', 'slicing']);
+    expect(statuses(late)).toEqual(['slicing']);
+  });
+
+  it('send each client the texts of a slicing in its own language', () => {
+    const slicing = fakeSlicings();
+    const { live } = setup({ slicing: slicing.source });
+    const german = fakeClient();
+    const english = fakeClient();
+    const plain = fakeClient();
+    live.open(german.client, { slicing: true, language: 'de' });
+    live.open(english.client, { slicing: true, language: 'en' });
+    live.open(plain.client, { slicing: true });
+
+    slicing.move('failed');
+
+    const text = (client: ReturnType<typeof fakeClient>) =>
+      client.sent.flatMap((m) => (m.type === 'slicing' ? [m.slicing.error?.message] : []));
+    expect(text(german)).toEqual(['timeout de']);
+    expect(text(english)).toEqual(['timeout en']);
+    expect(text(plain)).toEqual(['timeout default']);
+  });
+
+  it('send none on a bridge that does not slice, and stop listening when the feed closes', async () => {
+    const off = setup();
+    const admin = fakeClient();
+    off.live.open(admin.client, { slicing: true });
+    expect(statuses(admin)).toEqual([]);
+
+    const slicing = fakeSlicings();
+    const { live } = setup({ slicing: slicing.source });
+    expect(slicing.listeners.size).toBe(1);
+    await live.close();
+    expect(slicing.listeners.size).toBe(0);
   });
 });

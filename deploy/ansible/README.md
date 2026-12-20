@@ -72,8 +72,11 @@ roles in this order, each checked before the next:
 
 `/etc/bruno-bridge/bridge.env` (owner root, group `bruno`, mode 0640). The `bridge` role creates it once from the
 release's `.env.example` with three random tokens (43 letters and digits each) and never overwrites it. It keeps
-four lines in it: `HOST`, `PORT` and `DATA_DIR` (from `group_vars/all.yml`), because Tailscale Serve, the backup
-and the unit's write permissions depend on them, and `PLUG_MQTT_URL` (`bridge_plug_mqtt_url`, default
+six lines in it: `HOST`, `PORT` and `DATA_DIR` (from `group_vars/all.yml`), because Tailscale Serve, the backup
+and the unit's write permissions depend on them; `SLICER_ENABLED` (`bridge_slicer_enabled`, default `true`) and
+`SLICER_WORK_DIR` (`slicer_work_dir`), so that the bridge slices with the OrcaSlicer of the role `orcaslicer` (AP-60;
+the other `SLICER_*` values keep the bridge's defaults, which are that role's paths; `-e bridge_slicer_enabled=false`
+switches slicing off); and `PLUG_MQTT_URL` (`bridge_plug_mqtt_url`, default
 `mqtt://127.0.0.1:1883`): the server's local MQTT broker, through which the MQTT bridge that owns the printer's smart
 plug reports it and takes a switch (AP-44; bruno never connects to the plug itself, Home Assistant shares it). The
 plug's other settings (`PLUG_EUR_PER_KWH`, a broker login) are the owner's, in the file. `PLUG_AUTO_OFF_MINUTES`

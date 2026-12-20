@@ -28,6 +28,12 @@ bridge_config_dir: /etc/bruno-bridge
 # (RestrictAddressFamilies has AF_INET and no IPAddressDeny), so nothing else is needed for the broker.
 bridge_plug_mqtt_url: mqtt://127.0.0.1:1883
 
+# Slicing on the server (AP-60): whether the bridge slices an STL of a print request with the OrcaSlicer the role
+# orcaslicer installs. Written to SLICER_ENABLED in the environment file at every run, with SLICER_WORK_DIR
+# (slicer_work_dir in group_vars/all.yml, which the unit's write permission follows). The other SLICER_* values keep
+# the bridge's defaults, which are that role's paths. false: the bridge slices nothing and its slicing API answers 503.
+bridge_slicer_enabled: true
+
 # Upper limit of the service's memory; systemd stops it beyond (and starts it again).
 bridge_memory_max: 512M
 

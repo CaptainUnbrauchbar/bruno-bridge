@@ -25,8 +25,15 @@ import { createMockPrinterPower } from './adapters/printer/power-mock.ts';
 import { createGo2rtcConnector } from './adapters/camera/go2rtc.ts';
 import { createMockNfcHardware, type MockNfcControls } from './adapters/nfc/mock.ts';
 import { createPcscHardware } from './adapters/nfc/pcsc.ts';
-import { createAppClient, type AppDelivery, type AppInventory } from './adapters/app/client.ts';
+import {
+  createAppClient,
+  type AppDelivery,
+  type AppInventory,
+  type AppModels,
+} from './adapters/app/client.ts';
 import { createFakeApp } from './adapters/app/fake.ts';
+import { createCommandSlicer } from './adapters/slicer/command.ts';
+import { createMockSlicer, seedMockPresets } from './adapters/slicer/mock.ts';
 import { HMS_CATALOGUE_FILE, loadHmsCatalogue } from './services/hms/catalogue.ts';
 import { createNfcService, type NfcService } from './services/nfc/service.ts';
 import { createCameraRelay } from './services/camera/relay.ts';
@@ -57,6 +64,9 @@ import type { PrinterStateSource } from './services/printer/source.ts';
 import { watchFirmware } from './services/printer/firmware.ts';
 import { createPrinterStateStore, type PrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
+import { releasePreflightCheck } from './services/queue/intake.ts';
+import { slicingLiveSource } from './services/slicing/serialize.ts';
+import { createSlicingService, type SlicingService } from './services/slicing/service.ts';
 import { createPreflightRechecker } from './services/queue/preflight-recheck.ts';
 import { createSpoolService, type SpoolService } from './services/spools/service.ts';
 import { createSlotService } from './services/slots/service.ts';
@@ -137,18 +147,20 @@ const db = openDatabase(config.dataDir, log);
 function openAppAccess(): {
   inventory: AppInventory | null;
   delivery: AppDelivery | null;
+  /** The model files of the app's print requests, for slicing (AP-60). */
+  models: AppModels | null;
   source: 'app' | 'fake' | null;
 } {
   if (config.app) {
     const client = createAppClient(config.app);
-    return { inventory: client, delivery: client, source: 'app' };
+    return { inventory: client, delivery: client, models: client, source: 'app' };
   }
   if (config.mockHardware) {
     // It refuses a job event that does not fit contract 1, as the app does.
     const fake = createFakeApp({ checkChannel: true });
-    return { inventory: fake.inventory, delivery: fake.delivery, source: 'fake' };
+    return { inventory: fake.inventory, delivery: fake.delivery, models: fake.models, source: 'fake' };
   }
-  return { inventory: null, delivery: null, source: null };
+  return { inventory: null, delivery: null, models: null, source: null };
 }
 const appAccess = openAppAccess();
 if (config.appMissing) {
@@ -527,9 +539,57 @@ const offAfterPrint = plug
   ? createOffAfterPrint({ queue, plug, reading: () => printerSource.current(), log })
   : null;
 offAfterPrint?.start();
-// Changes of the snapshot, the NFC events, the changes of the slot assignment, the load window, the queue's revision
-// and the plug over a WebSocket (step 1.10).
-const live = createPrinterLive({ printer, log, nfc, slots, spoolLoad, queue: queueRevision, plug });
+/**
+ * Slicing on the server (AP-60): OrcaSlicer behind the server's unit with `SLICER_ENABLED=true`, a mock inside the
+ * bridge with mock hardware, else none. What it slices becomes an ordinary job on hold; it starts and releases nothing.
+ */
+function openSlicing(): SlicingService | null {
+  const slicer = config.slicer;
+  if (!slicer) return null;
+  const runner =
+    slicer.kind === 'mock'
+      ? createMockSlicer(slicer)
+      : createCommandSlicer({
+          command: slicer.command,
+          stopCommand: slicer.stopCommand,
+          workDir: slicer.workDir,
+          timeoutMs: slicer.timeoutSeconds * 1000,
+          log,
+        });
+  const service = createSlicingService({
+    db,
+    log,
+    slicer,
+    runner,
+    models: appAccess.models,
+    queue,
+    files: jobFiles,
+    dataDir: config.dataDir,
+    check: releasePreflightCheck(printer),
+    slots: () => slots.list(),
+    freshSpools: () => spools.fresh(),
+  });
+  // What a restart left behind goes first; the mock brings its own presets into an empty folder. Neither can fail
+  // the start: `recover` logs what it could not do.
+  const prepared = slicer.kind === 'mock' ? seedMockPresets(slicer.baseDir) : Promise.resolve();
+  void prepared
+    .catch((err: unknown) => log.warn('The presets of the mock slicer could not be written', { err }))
+    .then(() => service.recover());
+  return service;
+}
+const slicing = openSlicing();
+// Changes of the snapshot, the NFC events, the changes of the slot assignment, the load window, the queue's revision,
+// the plug and the slicings over a WebSocket (step 1.10).
+const live = createPrinterLive({
+  printer,
+  log,
+  nfc,
+  slots,
+  spoolLoad,
+  queue: queueRevision,
+  plug,
+  slicing: slicing ? slicingLiveSource(slicing, config.defaultLanguage) : null,
+});
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
 const preflightRechecker = createPreflightRechecker({
   queue,
@@ -598,6 +658,7 @@ const app = createApp(config, {
   outbox,
   plug,
   hms,
+  slicing,
 });
 
 const websocket = { server: createWebSocketServer() };
@@ -610,6 +671,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
     camera: camera !== null,
     nfc: nfc !== null,
     plug: plugConfig?.connection.kind ?? 'off',
+    slicer: config.slicer?.kind ?? 'off',
     app_access: spools.state().source,
   });
 });
@@ -651,6 +713,9 @@ const shutdown = createShutdown({
       : []),
     // The delivery under way is cut off; its entry goes again with the same key after the restart.
     { name: 'outbox', run: () => outbox.stop() },
+    // A slicing under way is stopped and ends as interrupted; its work folder goes. Before the app access (a model
+    // may be on its way) and the database.
+    ...(slicing ? [{ name: 'slicing', run: () => slicing.close() }] : []),
     // Before the HTTP server: a create or a link waiting for the app holds its request open.
     { name: 'app access', run: () => spools.close() },
     { name: 'http server', run: () => closeServer(server) },

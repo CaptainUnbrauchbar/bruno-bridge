@@ -23,6 +23,7 @@ import { plugRoutes } from './routes/plug.ts';
 import { printerRoutes } from './routes/printer.ts';
 import { printerControlRoutes } from './routes/printer-control.ts';
 import { slicerRoutes } from './routes/slicer.ts';
+import { slicingRoutes } from './routes/slicing.ts';
 import { slotRoutes } from './routes/slots.ts';
 import { spoolLoadRoutes } from './routes/spool-load.ts';
 import { spoolRoutes } from './routes/spools.ts';
@@ -39,6 +40,7 @@ import type { PrinterService } from './services/printer/snapshot.ts';
 import type { JobFileStore } from './services/queue/files.ts';
 import type { QueueRunner } from './services/queue/runner.ts';
 import type { QueueService } from './services/queue/service.ts';
+import type { SlicingService } from './services/slicing/service.ts';
 import { createHmsCatalogue, type HmsCatalogue } from './services/hms/catalogue.ts';
 import type { SlotService } from './services/slots/service.ts';
 import type { SpoolLoadService } from './services/spool-load/service.ts';
@@ -97,6 +99,8 @@ export type AppDeps = {
   plug?: PlugService | null;
   /** The texts of the printer's codes read at the start (AP-43), for `GET /api/health`; none unless given. */
   hms?: HmsCatalogue;
+  /** Slicing on the server (AP-60); `null` or not given: its routes answer 503. `src/index.ts` closes it. */
+  slicing?: SlicingService | null;
 };
 
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
@@ -122,6 +126,7 @@ export function createApp(
     outbox = null,
     plug = null,
     hms = createHmsCatalogue(),
+    slicing = null,
   }: AppDeps,
 ) {
   const app = createRouter();
@@ -135,7 +140,7 @@ export function createApp(
   app.use('/api/*', origin.guard);
   app.use('/api/*', authenticate(config.tokens, tickets));
 
-  app.route('/', healthRoutes(config, hms));
+  app.route('/', healthRoutes(config, hms, slicing !== null));
   app.route(
     '/',
     printerRoutes({
@@ -174,6 +179,7 @@ export function createApp(
   app.route('/', historyRoutes({ history }));
   app.route('/', outboxRoutes({ outbox, defaultLanguage: config.defaultLanguage }));
   app.route('/', plugRoutes({ plug }));
+  app.route('/', slicingRoutes({ slicing, defaultLanguage: config.defaultLanguage }));
   // The pages outside /api and without a token; their requests to /api carry one (OrcaSlicer or the kiosk proxy).
   app.route('/', deviceRoutes());
   app.route('/', panelRoutes());

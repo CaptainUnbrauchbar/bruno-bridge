@@ -9,6 +9,7 @@ import { PLATE_STATES } from '../services/queue/machine.ts';
 import { NfcEventSchema, NfcStateSchema } from './nfc.ts';
 import { PlugStatusSchema } from './plug.ts';
 import { PrinterSnapshotSchema } from './printer.ts';
+import { SlicingSchema } from './slicing.ts';
 import { SlotEventSchema, SlotFreshnessSchema, SlotListSchema, SlotSchema } from './slots.ts';
 import { SpoolLoadEventSchema, SpoolLoadStateSchema } from './spool-load.ts';
 
@@ -173,6 +174,25 @@ export const PrinterLivePlugMessageSchema = z
       'connection, what a switch would do now –, at most one per second. Only on a bridge with a plug',
   });
 
+export const PrinterLiveSlicingMessageSchema = z
+  .object({
+    type: z.literal('slicing'),
+    slicing: SlicingSchema.meta({
+      description:
+        'The slicing after the change, as `GET /api/slicings/{id}` answers, its texts in the language of the connection',
+    }),
+  })
+  .meta({
+    id: 'PrinterLiveSlicingMessage',
+    description:
+      'A slicing on the server changed (admin only, AP-60): its state (`fetching`, `slicing`, `importing`, ' +
+      '`done`, `failed`, `cancelled`), the name and size of the model once the app said them, and while it is ' +
+      'fetched the bytes so far, at most once a second. Sent at every change, and right after the plug’s status ' +
+      'when the connection opens while a slicing is under way – never otherwise, so a bridge that slices ' +
+      'nothing sends none. Count the seconds of a state from `status_since`; with `done` fetch the job ' +
+      '(`job_id`) and the preview',
+  });
+
 export const PrinterLiveMessageSchema = z
   .discriminatedUnion('type', [
     PrinterLiveSnapshotMessageSchema,
@@ -182,6 +202,7 @@ export const PrinterLiveMessageSchema = z
     PrinterLiveQueueMessageSchema,
     PrinterLiveSpoolLoadMessageSchema,
     PrinterLivePlugMessageSchema,
+    PrinterLiveSlicingMessageSchema,
   ])
   .meta({ id: 'PrinterLiveMessage' });
 export type PrinterLiveMessage = z.infer<typeof PrinterLiveMessageSchema>;

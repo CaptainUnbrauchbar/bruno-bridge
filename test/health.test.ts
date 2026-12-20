@@ -18,6 +18,7 @@ describe('GET /api/health', () => {
       mock_hardware: true,
       panel_build: panelBuild(),
       hms_texts: { loaded: false, ref: null, hms: 0, print_error: 0 },
+      slicing: false,
     });
   });
 

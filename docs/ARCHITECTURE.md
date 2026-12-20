@@ -379,7 +379,9 @@ when they need it. Read the section of the area you change; keep it current in t
   that did not answer the previous ping or has over 1 MiB waiting to be sent; at most 16 connections (close 1013
   for one that slips past the check of the handshake). A connection whose first messages cannot be read (the
   snapshot or the slots throw) is closed with 1011 and taken out of the count at once, not left to the heartbeat.
-  At the stop it closes every connection with 1001, waits up to 1 s for the answers and cuts off the rest.
+  At the stop it closes every connection with 1001, waits up to 1 s for the answers and cuts off the rest. For the
+  admin alone the feed also sends `{"type":"slicing","slicing":{…}}` at every change of a slicing on the server, and
+  right after the plug's status when a connection opens while one is under way (see "Slicing service").
 - The printer's reason on a failed job (to-do `job-print-error-code`, migration `0017_job_print_error.sql`): a job's
   `print_error` answer – `{ code, hex, message, hms: [{ code, message }] }` or `null`, additive to `failure_reason`,
   on every job answer (`GET /api/queue`, `/api/jobs`, `/api/jobs/{id}` and the actions) – is the last non-zero
@@ -3176,3 +3178,166 @@ when they need it. Read the section of the area you change; keep it current in t
     nothing right after it starts) – a retained `OFF` would switch the printer off whenever the MQTT bridge
     reconnects; (8) whether the broker allows anonymous login from 127.0.0.1 (else set `PLUG_MQTT_USERNAME` and
     `PLUG_MQTT_PASSWORD`).
+- Slicing service (AP-60, the bridge's side; to-do `slicer-bridge-service`; built 2026-12-20 against the mock slicer
+  and the fake app, **not yet run through the bridge with OrcaSlicer on the server**: that needs this version
+  deployed there and the app's endpoints for model files): the bridge turns one STL of a print request in the app into an
+  ordinary job of the queue, for the slicing view of the app (AP-61). The limits are the owner's
+  (`../docs/DECISIONS.md`, "Slicing on the server"): one STL, one filament, one plate, the existing profiles, turning
+  only. Three things hold whatever is added: **the result goes the way of every upload** (`queueSavedThreeMf`: on
+  hold, pre-flight pending; then `queue.edit` gives the one filament its slot and runs the release pre-flight) and
+  nothing here releases or starts a job or touches the plate; **one slicing at a time**; and the bridge **writes only
+  into its own work folder** – the model is the app's, the presets are the server's and the desktop's.
+  - **Who does what:** the server's side is the role `orcaslicer` – OrcaSlicer at a pinned version, the server's own
+    presets, the repository the desktop pushes its presets to, and the template unit `bruno-slicer@<id>.service`,
+    which runs OrcaSlicer's command line confined; a polkit rule lets the bridge's user start and stop exactly that
+    unit. **The interface between the two – the folders, `job.json`, the start, the exit codes – is written out
+    under "Slicing on the server" above**, and is not repeated here. The bridge never runs OrcaSlicer itself: it
+    writes `<SLICER_WORK_DIR>/<id>/in/`, runs the command and reads `<id>/out/`.
+  - **Code:** `src/services/slicing/` – `service.ts` (the states and the flow), `store.ts` (SQL), `presets.ts`
+    (the preset files and the profiles), `filament.ts` (the slot's filament and the spool's preset), `workdir.ts`
+    (the work folder, `job.json`), `outcome.ts` (exit codes and `result.json`), `preview.ts` (the BLP converter),
+    `stl.ts`, `serialize.ts`; `src/adapters/slicer/command.ts` (the command) and `mock.ts` (the stand-in);
+    `src/routes/slicing.ts`; `src/shared/slicing.ts` (schemas, the preview format); migration `0022_slicings.sql`.
+  - **Configuration:** `SLICER_ENABLED` (`true`: the server's slicer; not set: off, and with `MOCK_HARDWARE=true`
+    the mock slicer with its folders below `DATA_DIR/slicer-mock`; `false`: off), `SLICER_WORK_DIR`
+    (`/var/lib/bruno-slicer/work`), `SLICER_BASE_DIR` (`…/base`, the server's presets), `SLICER_PROFILES_DIR`
+    (`…/profiles`, the desktop's), `SLICER_FILAMENT_IDS` (OrcaSlicer's
+    `resources/printers/bambu_filament_ids.json` in its install), `SLICER_COMMAND` (`systemctl start --wait
+    bruno-slicer@{id}.service`) and `SLICER_STOP_COMMAND` (`systemctl stop bruno-slicer@{id}.service`) – words
+    separated by spaces, `{id}` in place of the id, run without a shell, quotes and `$` refused – and
+    `SLICER_TIMEOUT_S` (960: the unit's own limit of about 900 s comes first). Without a slicer every route below
+    answers 503 and `GET /api/health` says `slicing: false`. On the server the role `bridge` keeps
+    `SLICER_ENABLED=true` (`bridge_slicer_enabled`) and `SLICER_WORK_DIR` (`slicer_work_dir`) in the environment
+    file; the other variables keep their defaults, which are the paths of the role `orcaslicer`.
+  - **The states** of a slicing (a row of `slicings`, each change told to the live feed): `fetching` (the model is
+    fetched from the app) → `slicing` (the unit runs) → `importing` (the result becomes a job, the figures and the
+    preview are taken) → `done` (`job_id`). From `fetching` and `slicing` also `cancelled` (a person); from any of
+    the three `failed`, with a code. What the bridge can tell beforehand is refused before a row exists, as an
+    answer to the person: another slicing under way (409), no printer preset on the server (503), a profile that
+    is not there or does not fit (400, `profile_id`), no plate type set (409: the model is sliced for the plate on
+    the bed), a slot the bridge does not know, an empty one, or one of unknown material (409).
+  - **The model** stays the app's. The bridge asks the app with its `APP_API_TOKEN` for the request's model files
+    (`GET /api/bridge/requests/{request_id}/files`) and fetches the chosen one
+    (`GET …/files/{file_id}`, streamed to `in/model.stl`, retried like any GET; `AppModels` in
+    `src/adapters/app/client.ts`, the fake app holds four files per request). STL only, by the file's name and by
+    its content (a binary STL has the size its triangle count says, an ASCII one starts with `solid`); at most
+    64 MiB (the app takes models up to 50 MB), by the size the app names, by `Content-Length` and while the file
+    arrives. The contract for the app is in `../docs/BRIDGE_APP_CHANNEL.md` (section 12).
+  - **The work folder** `<SLICER_WORK_DIR>/<id>/` (`<id>` a UUID): the bridge makes it and `in/` for the group
+    (setgid, whatever its umask), the unit makes `out/` and hands everything back to the folder's owner when it
+    ends. `in/job.json` is what the unit reads, and it refuses a key it does not know:
+    `{ "model": "model.stl", "machine", "process", "filament": "filament.json", "rotate": { "x", "y", "z" },
+    "orient", "bed_type", "thumbnails": true, "filament_colour" }`. A preset is named by its file, `<name>.json`:
+    a plain name is looked up in `in/`, then in the server's presets, then the desktop's; one with folders (three
+    at most, as the desktop's `filament/base/…`) only in those two. `rotate` is degrees about the bed's axes, applied X, then
+    Y, then Z, after which the model is set down on the bed (`--ensure-on-bed`); with `orient` OrcaSlicer lays the
+    model down itself and the bridge sends zeros. `bed_type` is OrcaSlicer's name of the plate on the bed
+    (`ORCA_BED_TYPES`: `textured_plate` → `Textured PEI Plate`, …). `filament_colour` is there because OrcaSlicer's
+    command line takes the colour of a filament only as an option, never from a preset. The bridge removes the
+    folder when the slicing has ended, whatever came of it.
+  - **Profiles** (`GET /api/slicing/profiles`): the process presets that fit the printer preset, read from the files
+    at every call – the server's (`source: "server"`) and the desktop's, also from sub-folders (`"desktop"`). The
+    printer preset is always the server's own for the P2S with the 0.4 mm nozzle (the first in `base/machine/` whose
+    `inherits` chain ends at `Bambu Lab P2S 0.4 nozzle`), never one of the desktop, which carries the owner's print
+    host. A user preset holds only what differs from the preset it inherits; the chain is followed as far as it is
+    files, and where it ends at a name no file has, that is a system preset, **packed inside OrcaSlicer and not
+    readable by the bridge**. So a profile is listed by what the files say: it fits when its `compatible_printers`
+    names the printer preset or its system preset, else when the system preset it builds on ends in `@BBL P2S`
+    (other nozzles carry theirs); the layer height is the preset's own, else the one in that system preset's name;
+    `supports` is `enable_support` from the files, `false` when they leave it to the system preset. The id is
+    `<source>:<preset name>`; a desktop preset with the name of a server preset is not listed (the unit would find
+    the server's file first), nor is a file the unit would not take by its name (hidden, with a `;`, not ending in
+    `.json`, longer than 200 characters). The command line resolves `inherits` itself, so the bridge flattens
+    nothing.
+  - **The filament:** the slicing names a slot (`target`, as a job's `filament_overrides` do). What is in it comes
+    from what the printer reports of the slot first (the pre-flight compares the file with that) and from the spool
+    the bridge assigned, while that spool's material is the slot's. The bridge writes a preset of its own for the
+    spool, `in/filament.json` (`"from": "User"`, a `version`, `filament_id` – the slot's, else the one of the
+    inherited preset –, the spool's nozzle range as `nozzle_temperature_range_low`/`_high`), which inherits, in
+    this order (the plug-in's rules, `orca-plugin/`, without a catalog to look into): the preset named on the
+    spool's filament type in the app (`slicer_preset`, taken as typed; ` @BBL P2S` is added to a name without a
+    printer; refused when a file of that name says another material), else the system preset of the slot's
+    filament ID from OrcaSlicer's own list (`GFG97` → `Generic PCTG @BBL P2S`), else the generic preset of the
+    material. **The temperatures a print runs at stay the preset's**: a spool knows a range, not a setting, and the
+    desktop does the same. A name OrcaSlicer does not have ends the run with -5; the bridge then slices **once
+    more with the generic preset** and says so (`filament_preset_fallback`), and fails with `preset_invalid` when
+    that does not load either.
+  - **How a run ends** (`outcome.ts`): `systemctl` only says whether the unit succeeded, so the unit leaves its exit
+    code in `out/exit_code` – 124 its time limit (`timeout`), 125 a job it refuses (`job_refused`, its reason from
+    the `[slice]` lines of `out/run.log` as `detail`), 126 busy (`slicer_busy`), 143 stopped by someone else
+    (`interrupted`), 1 the wrapper's own failure (`slicer_unavailable`, with its line), otherwise OrcaSlicer's own
+    return code as a byte (-5 leaves as 251). OrcaSlicer's `result.json` (`return_code`, `error_string`, warnings)
+    is believed before the byte. Its codes map to `model_invalid` (-6), `preset_invalid` (-5, -7, -15 to -17),
+    `settings_refused` (-2, -4, -8, -18, -51, -62 to -65), `profile_missing` (-3), `does_not_fit` (-21, -50, -52,
+    -60), `filament_plate_mismatch` (-61), `too_complex` (-14, -58, -59), `slicer_unavailable` (-1, a command that
+    fails and leaves no exit code, a small positive code), anything else `slicing_failed`. A run the kernel ended
+    leaves no word of OrcaSlicer: the bridge reads systemd-run's summary from `run.log`
+    (`[systemd-run] Finished with result: …`, `readRunNotes`) – `oom-kill`, the unit's memory limit, is
+    `too_complex`, `signal`, a crash, `slicing_failed` (systemd-run answers 1 and 255 for them; **taken from
+    systemd's behaviour, not yet seen on the server**); for a command without that summary a byte of 128 plus a
+    signal's number says the same. The bridge's own limit
+    and a missing or unreadable result are `timeout` and `result_invalid`. An error carries its code, a text in
+    the reader's language, OrcaSlicer's own text as `detail` and the code as `exit_code`. Stopping (a cancel, the
+    limit, the bridge's stop, a leftover of a restart) always runs the stop command as well: ending the `systemctl`
+    that waits does not end the unit.
+  - **Result → job:** the one `.gcode.3mf` in `out/` is stored like an upload (`JobFileStore.saveNodeUpload`, named
+    after the model: `bracket.stl` → `bracket.gcode.3mf`), parsed and queued by `queueSavedThreeMf` with the
+    request's id – on hold, pre-flight pending, its thumbnail extracted (the unit slices with pictures). Then
+    `queue.edit` sets the job's one used filament to the chosen slot (`filament_overrides`) and runs the release
+    pre-flight; if that fails the job stays, pending. From there it is a job like any other: the app's request
+    hears of it through the job events, a person releases it and confirms the plate. A cancel is refused once
+    `importing` began: delete the job instead.
+  - **Figures** (`result`): print time and grams as the job has them (the file's `slice_info.config`), and from
+    OrcaSlicer's statistics in the archive (`Metadata/plate_N.statistics.json`, version 1) the supports' grams, the
+    layers and, where the job says none, the rest.
+  - **Preview** (`GET /api/slicings/{id}/preview`, `preview.ts` behind `PreviewBuilder`): a file in the format
+    "bruno layer preview" (**BLP v1**, the owner's choice of 2026-12-20 for a layer slider in the check step; the
+    format is written out in `src/shared/slicing.ts` and in the route's OpenAPI description): the magic `BLPV`, a
+    major and a minor version byte, the length of a JSON header, the header (`SlicingPreviewHeader`: source,
+    filament colours, the quanta, the feature names by id, the box, per layer its top, thickness, block length,
+    paths and points), then per layer its paths – feature id plus 32 × filament index, line width, points as
+    zigzag varint steps on a grid of 0.02 mm. The converter reads the plate's G-code from the archive as a stream
+    (never held in memory) by OrcaSlicer's own comments (`; CHANGE_LAYER`, `; Z_HEIGHT:`, `; LAYER_HEIGHT:`,
+    `; FEATURE:`, `; LINE_WIDTH:`, `; WIPE_START`/`END`, `; EXECUTABLE_BLOCK_END`; the marks of other slicers as
+    fallbacks) and its moves (G0 to G3, arcs as straight pieces within 0.05 mm): a move prints when X or Y change
+    and E is above 0 outside a wipe, anything else ends the path; `Custom` (the start sequence, the purge line) and
+    what comes after the end of the print are never drawn; a feature it does not know is `other` and is logged.
+    Paths are simplified to 0.03 mm (Ramer–Douglas–Peucker) as they end. Above **2 million segments** the preview is
+    reduced step by step and marked `reduced`: simplified to 0.06 and 0.12 mm, sparse infill kept in every second
+    and fourth layer and then in none, at last only walls and supports; over twice the budget even then there is no
+    preview (`no_preview`, the job is unaffected). Measured on files of OrcaSlicer 2.5.4's command line: a ball of
+    808,000 triangles with supports, 24 MB of G-code, becomes 1.5 MB (1.0 MB gzipped, 505,000 segments) in 0.36 s
+    on the development machine. Stored gzipped as `DATA_DIR/previews/<id>.blp.gz` and sent with
+    `Content-Encoding: gzip` to a client that accepts it; it never changes (`Cache-Control: immutable`).
+  - **API** (all `allow('admin')`: the app's browser reaches the bridge over the VPN, as for the extended control;
+    the panel and the slicer's key get none of it): `GET /api/slicing/profiles`; `POST /api/slicings`
+    (`request_id`, `file_id`, `profile_id`, `target`, `rotate`, `orient`; 202 with the slicing, the rest in the
+    background); `GET /api/slicings` (`?request_id=`, the newest first, `active_id`); `GET /api/slicings/{id}`;
+    `POST /api/slicings/{id}/cancel`; `GET /api/slicings/{id}/preview`. **Live:** a `slicing` message for the admin
+    at every change, with the texts in the client's language, and right after the plug's status when a connection
+    opens while a slicing runs – its state, the model's name and size, the bytes fetched (at most once a second);
+    the seconds of a state count from `status_since`. OrcaSlicer reports no progress the bridge could pass on.
+  - **Data:** `slicings` (migration 0022): the app's `request_id` and `file_id`, the model's name, the state with
+    its time, what was asked for and what the bridge made of it (`params_json`: profile, slot, spool, the filament
+    preset and how it was chosen, turn, plate type), the error or the warnings, the figures, `job_id` (no foreign
+    key: the job may be deleted, and the API then shows `job_id: null`) and the preview's path; a partial unique
+    index holds it to one slicing under way. The bridge keeps the **20 latest ended** slicings; older rows go with
+    their previews, the jobs stay.
+  - **Start and stop:** at its start the bridge fails what a restart cut off (`interrupted`), runs the stop command
+    for it and for every folder of a slicing left in the work folder, removes those folders (never one whose name
+    is no slicing's id) and previews no row names; a new slicing waits for that. At its stop the slicing under way
+    is stopped and ends `interrupted` (the shutdown step `slicing`, before the app access and the database).
+  - **Mock** (`src/adapters/slicer/mock.ts`, with `MOCK_HARDWARE=true` and in every test): it reads the work folder
+    as the unit does – refusing an unknown key of `job.json`, a model other than `model.stl`, a preset reference the
+    unit would not take, a preset it does not find or one without `name`, `version` and `"from": "User"` with 125
+    and a reason in `run.log` – and writes a `.gcode.3mf` the bridge's own
+    parser accepts: the box around the model, turned as asked, as walls, infill and (with a profile that generates
+    them) a support column, with time and grams guessed from it, a picture, statistics and `result.json`. A model
+    that is no STL ends as OrcaSlicer's -6, a filament preset that inherits an unknown name as -5, and a binary STL
+    whose header says `mock:exit=<code>`, `mock:ended=oom-kill|signal` or `mock:delay=<ms>` ends or waits as told
+    (the fake app's `unsliceable.stl`). Into an empty base folder it writes a printer preset and twelve profiles
+    named as the server's.
+  - **Open:** a run through the bridge with OrcaSlicer on the server (this version deployed, and the app's two
+    endpoints for a model that comes from a request); how a kill at the memory limit and a crash arrive there; the
+    owner's real models and presets from the desktop; whether every filament of the owner has a system preset of
+    the name the bridge derives.

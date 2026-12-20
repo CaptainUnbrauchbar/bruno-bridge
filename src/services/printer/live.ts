@@ -37,6 +37,11 @@
 // compared with what each was told, so that a change no event names (a value that went stale, a printer that cooled
 // down, which changes what an `off` would do) arrives too.
 //
+// Slicing (AP-60): for the admin, a `slicing` message at every change of a slicing on the server, and one right after
+// the plug's status when the connection opens while a slicing is under way. A slicing carries texts (why it failed),
+// so it is serialised once per language of the clients it goes to. Its changes are few: a handful per slicing, and
+// the bytes fetched at most once a second.
+//
 // Language (AP-43): the snapshot carries the texts of the printer's codes, so each client has a language (the route
 // takes the ticket's, else the handshake's `Accept-Language`). A tick reads the snapshot once per language that a
 // due client has, and once more for due clients opened without a language (the snapshot service's default; the
@@ -50,6 +55,7 @@ import type { PrinterLiveMessage } from '../../shared/live.ts';
 import type { NfcEvent, NfcState } from '../../shared/nfc.ts';
 import type { PlugStatus } from '../../shared/plug.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
+import type { Slicing } from '../../shared/slicing.ts';
 import type { SlotEvent, SlotFreshness, SlotList } from '../../shared/slots.ts';
 import type { SpoolLoadEvent, SpoolLoadState } from '../../shared/spool-load.ts';
 import type { QueueMark } from '../queue/revision.ts';
@@ -135,6 +141,14 @@ export interface LiveQueueSource {
   current(): QueueMark;
 }
 
+/** What the feed needs of the slicings (AP-60). */
+export interface LiveSlicingSource {
+  /** The slicing under way in a language (the default one without), or `null`. */
+  active(language: Language | undefined): Slicing | null;
+  /** Every change of a slicing; `view` gives the slicing afterwards in a language. */
+  subscribe(listener: (view: (language: Language | undefined) => Slicing) => void): () => void;
+}
+
 export type LiveOpenOptions = {
   /** Whether this client gets the NFC messages (admin and panel). */
   nfc?: boolean;
@@ -146,6 +160,8 @@ export type LiveOpenOptions = {
   queue?: boolean;
   /** Whether this client gets the `plug` messages (admin and panel). */
   plug?: boolean;
+  /** Whether this client gets the `slicing` messages (admin). */
+  slicing?: boolean;
   /** The language of the snapshot's texts for this client; the snapshot service's default unless given. */
   language?: Language;
 };
@@ -176,6 +192,8 @@ export type PrinterLiveOptions = Partial<typeof LIVE_DEFAULTS> & {
   queue?: LiveQueueSource | null;
   /** The smart plug; without one no client gets `plug` messages. */
   plug?: LivePlugSource | null;
+  /** The slicings; without them no client gets `slicing` messages. */
+  slicing?: LiveSlicingSource | null;
   log: Logger;
   now?: () => number;
 };
@@ -204,6 +222,8 @@ type Entry = {
   plug: boolean;
   /** The `plug` message this client got last; `null` before the first one. */
   plugText: string | null;
+  /** Gets the `slicing` messages. */
+  slicing: boolean;
   /** The language of its snapshots; `undefined` the snapshot service's default. */
   language: Language | undefined;
   onGone?: () => void;
@@ -228,6 +248,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     spoolLoad = null,
     queue = null,
     plug = null,
+    slicing = null,
   } = options;
   // A limit given as `undefined` keeps its default.
   const given = Object.entries(options).filter(([key, value]) => key in LIVE_DEFAULTS && value !== undefined);
@@ -489,6 +510,27 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     }
   }
 
+  // --- The slicings ------------------------------------------------------------------------------------------------
+
+  function slicingText(slicingNow: Slicing): string {
+    return JSON.stringify({ type: 'slicing', slicing: slicingNow } satisfies PrinterLiveMessage);
+  }
+
+  // Serialised once per language for all clients that see the slicings.
+  const unsubscribeSlicing = slicing?.subscribe((view) => {
+    const texts = new Map<Language | undefined, string>();
+    for (const entry of entries) {
+      if (!entry.slicing) continue;
+      try {
+        if (!texts.has(entry.language)) texts.set(entry.language, slicingText(view(entry.language)));
+      } catch (err) {
+        log.error('The live feed could not read a slicing', { err });
+        return;
+      }
+      deliver(entry, texts.get(entry.language) as string);
+    }
+  });
+
   function heartbeat() {
     const at = now();
     const message: PrinterLiveMessage = { type: 'heartbeat', sent_at: isoNow(new Date(at)) };
@@ -525,6 +567,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         queueRevision: null,
         plug: plug !== null && openOptions.plug === true,
         plugText: null,
+        slicing: slicing !== null && openOptions.slicing === true,
         language: openOptions.language,
       };
       entries.add(entry);
@@ -561,6 +604,15 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         const text = plugText();
         if (text !== null) sendPlug(entry, text);
       }
+      if (entry.slicing && slicing && entries.has(entry)) {
+        // Only one under way is worth a message to a client that just connected.
+        try {
+          const active = slicing.active(entry.language);
+          if (active) deliver(entry, slicingText(active));
+        } catch (err) {
+          log.error('The live feed could not read the slicing under way', { err });
+        }
+      }
       return {
         pong: () => {
           entry.alive = true;
@@ -581,6 +633,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       unsubscribeNfc?.();
       unsubscribeSlots?.();
       unsubscribeSpoolLoad?.();
+      unsubscribeSlicing?.();
       const open = [...entries];
       if (open.length === 0) return;
       log.info('Closing live connections', { clients: open.length });
