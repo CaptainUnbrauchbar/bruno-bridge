@@ -130,6 +130,11 @@ import {
   unitLabel,
   validBuild,
   WARM_BED_C,
+  waitsForPlate,
+  plateCheckDone,
+  plateCheckHoldBlock,
+  plateCheckHolds,
+  plateCheckOpens,
   willStartAfterConfirm,
   type PanelJob,
   type PanelSlot,
@@ -879,6 +884,144 @@ describe('running the queue from the panel', () => {
     expect(
       startOutlook(job, ready([job], { decision: { action: 'start', job_id: 1 } }), snapshot()).startsNow,
     ).toBe(true);
+  });
+
+  it('know when a released job waits for the plate alone: the plate check after a release and the waiting mark', () => {
+    const released = held(1, 1, { on_hold: false });
+    const occupied = { plate: { state: 'occupied', last_job_id: null } };
+    const waiting = ready([released], {
+      ...occupied,
+      decision: { action: 'wait', reason: 'plate_occupied' },
+    });
+    expect(waitsForPlate(released, waiting, snapshot())).toBe(true);
+    // An unknown plate (after a restart) is the plate as well; the live snapshot alone says so too.
+    expect(waitsForPlate(released, ready([released], { plate: { state: 'unknown' } }), snapshot())).toBe(
+      true,
+    );
+    expect(waitsForPlate(released, ready([released], occupied), snapshot())).toBe(true);
+
+    // A clear plate: the job starts, nothing to check.
+    expect(waitsForPlate(released, ready([released]), snapshot())).toBe(false);
+    // Still on hold (released with nothing: the release was refused), or not queued at all.
+    expect(waitsForPlate(held(1, 1), ready([held(1, 1)], occupied), snapshot())).toBe(false);
+    expect(waitsForPlate({ ...released, status: 'PRINTING' }, ready([released], occupied), snapshot())).toBe(
+      false,
+    );
+    expect(waitsForPlate(null, waiting, snapshot())).toBe(false);
+    // Something else comes first: the printer busy or out of sight, a job active.
+    expect(waitsForPlate(released, ready([released], occupied), snapshot({ state: 'printing' }))).toBe(false);
+    expect(
+      waitsForPlate(released, ready([released], occupied), snapshot({ connection: { reachable: false } })),
+    ).toBe(false);
+    const active = { id: 9, status: 'PRINTING', queue_position: null };
+    expect(waitsForPlate(released, ready([released, active], occupied), snapshot())).toBe(false);
+    // Another released job ahead starts on the confirmation, not this one.
+    const ahead = held(2, 1, { on_hold: false });
+    const second = held(1, 2, { on_hold: false });
+    expect(waitsForPlate(second, ready([ahead, second], occupied), snapshot())).toBe(false);
+    expect(waitsForPlate(ahead, ready([ahead, second], occupied), snapshot())).toBe(true);
+  });
+
+  it('open the plate check from the release’s answer only where the person is and the plate is the wait', () => {
+    const released = held(1, 1, { on_hold: false });
+    const occupied = ready([released], { plate: { state: 'occupied', last_job_id: null } });
+    const base = { job: released, queue: occupied, snapshot: snapshot() };
+    expect(plateCheckOpens(base)).toBe(true);
+    // Another sheet open, no panel token: nothing opens.
+    expect(plateCheckOpens({ ...base, otherSheetOpen: true })).toBe(false);
+    expect(plateCheckOpens({ ...base, stopped: true })).toBe(false);
+    // The plate clear (the job starts), a released job ahead, the printer busy.
+    expect(plateCheckOpens({ ...base, queue: ready([released]) })).toBe(false);
+    const ahead = held(2, 1, { on_hold: false });
+    const second = held(1, 2, { on_hold: false });
+    expect(
+      plateCheckOpens({
+        ...base,
+        job: second,
+        queue: ready([ahead, second], { plate: { state: 'occupied', last_job_id: null } }),
+      }),
+    ).toBe(false);
+    expect(plateCheckOpens({ ...base, snapshot: snapshot({ state: 'printing' }) })).toBe(false);
+  });
+
+  it('close the plate check by itself once the plate is no longer the wait, never during its own work', () => {
+    const released = held(1, 1, { on_hold: false });
+    const occupied = ready([released], { plate: { state: 'occupied', last_job_id: null } });
+    const work = { kind: 'plate-check' };
+    const base = { work, job: released, queue: occupied, snapshot: snapshot() };
+    expect(plateCheckDone(base)).toBe(false);
+    // Confirmed elsewhere, the job held, the printer gone.
+    expect(plateCheckDone({ ...base, queue: ready([released]) })).toBe(true);
+    expect(plateCheckDone({ ...base, job: held(1, 1) })).toBe(true);
+    expect(plateCheckDone({ ...base, snapshot: snapshot({ connection: { reachable: false } }) })).toBe(true);
+    // Not while its own confirmation runs, nor before the queue after the release was read.
+    expect(plateCheckDone({ ...base, queue: ready([released]), confirming: true })).toBe(false);
+    expect(plateCheckDone({ ...base, job: held(1, 1), settling: true })).toBe(false);
+    // Another work view is none of its business.
+    expect(plateCheckDone({ ...base, work: { kind: 'confirm-delete' }, queue: ready([released]) })).toBe(
+      false,
+    );
+  });
+
+  it('tie a hold in the plate check to the check and job it began on', () => {
+    const released = held(1, 1, { on_hold: false });
+    const queue = ready([released], { plate: { state: 'occupied', last_job_id: null } });
+    const ctx = {
+      mode: 'plate_clearance',
+      stopped: false,
+      busy: false,
+      powerState: 'on',
+      workKind: 'plate-check',
+      inspectedJobId: 1,
+      queue,
+    };
+    expect(plateCheckHoldBlock(ctx, 'start', 1)).toBeNull();
+    expect(plateCheckHoldBlock(ctx, 'keep', 1)).toBeNull();
+    // The gate's own reasons first.
+    expect(plateCheckHoldBlock({ ...ctx, busy: true }, 'keep', 1)).toBe('busy');
+    expect(plateCheckHoldBlock({ ...ctx, mode: 'printing' }, 'keep', 1)).toBe('gate_closed');
+    // The check closed or another job's details under the finger.
+    expect(plateCheckHoldBlock({ ...ctx, workKind: null }, 'keep', 1)).toBe('not_shown');
+    expect(plateCheckHoldBlock({ ...ctx, inspectedJobId: 2 }, 'keep', 1)).toBe('not_shown');
+    expect(plateCheckHoldBlock(ctx, 'start', null)).toBe('not_shown');
+    // Its job no longer the one a confirmation starts (held, another one released ahead).
+    expect(plateCheckHoldBlock({ ...ctx, queue: ready([held(1, 1)]) }, 'keep', 1)).toBe('not_next');
+    const ahead = held(2, 1, { on_hold: false });
+    expect(
+      plateCheckHoldBlock({ ...ctx, queue: ready([ahead, { ...released, queue_position: 2 }]) }, 'keep', 1),
+    ).toBe('not_next');
+  });
+
+  it('offer “Print failed” in the plate check after a print of the queue only, as the gate does', () => {
+    const last = { id: 5, status: 'COMPLETED', queue_position: null };
+    expect(
+      plateCheckHolds(ready([], { plate: { state: 'occupied', last_job_id: 5 }, jobs: [last] })),
+    ).toEqual({
+      clear: true,
+      failed: true,
+    });
+    expect(plateCheckHolds(ready([], { plate: { state: 'occupied', last_job_id: null } }))).toEqual({
+      clear: true,
+      failed: false,
+    });
+    expect(plateCheckHolds(null)).toEqual({ clear: true, failed: false });
+    // What each hold records: "Plate is clear" good after a completed print, "Print failed" bad.
+    expect(plateConfirmOutcome(last, 'clear')).toBe('good');
+    expect(plateConfirmOutcome(last, 'failed')).toBe('bad');
+  });
+
+  it('word the plate check after a release and the waiting mark in both languages', () => {
+    expect((TEXTS.en.plateCheckReleased as (name: string) => string)('bracket')).toBe(
+      '“bracket” is released and starts once the plate is clear.',
+    );
+    expect((TEXTS.de.plateCheckReleased as (name: string) => string)('bracket')).toBe(
+      '„bracket“ ist freigegeben und startet, sobald die Platte frei ist.',
+    );
+    expect(TEXTS.de.plateCheckLater).toBe('Später');
+    expect(TEXTS.de.plateWaitsCard).toBe('Wartet auf die Platte: oben „Platte ist frei“ halten');
+    // The card names the hold of the gate by its own label.
+    expect(TEXTS.en.plateWaitsCard).toContain(`“${TEXTS.en.plateClearBtn}”`);
+    expect(TEXTS.de.plateWaitsCard).toContain(`„${TEXTS.de.plateClearBtn}“`);
   });
 
   it('say why a release would wait: the queue’s reason, the live snapshot, a released job ahead', () => {

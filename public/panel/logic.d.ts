@@ -59,6 +59,36 @@ export function selectActiveJob(queue: unknown): Record<string, unknown> | null;
 export function selectQueuedJobs(queue: unknown): Record<string, unknown>[];
 export function selectNextJob(queue: unknown): Record<string, unknown> | null;
 export function willStartAfterConfirm(queue: unknown): Record<string, unknown> | null;
+export function waitsForPlate(job: unknown, queue: unknown, snapshot: unknown): boolean;
+export function plateCheckOpens(ctx: {
+  job: unknown;
+  queue: unknown;
+  snapshot: unknown;
+  otherSheetOpen?: boolean;
+  stopped?: boolean;
+}): boolean;
+export function plateCheckDone(ctx: {
+  work: unknown;
+  job: unknown;
+  queue: unknown;
+  snapshot: unknown;
+  confirming?: boolean;
+  settling?: boolean;
+}): boolean;
+export function plateCheckHoldBlock(
+  ctx: {
+    mode?: string;
+    stopped?: boolean;
+    busy?: boolean;
+    powerState?: string | null;
+    workKind?: string | null;
+    inspectedJobId?: number | null;
+    queue?: unknown;
+  },
+  phase?: 'start' | 'keep',
+  token?: unknown,
+): string | null;
+export function plateCheckHolds(queue: unknown): { clear: true; failed: boolean };
 export function selectLastJob(queue: unknown): Record<string, unknown> | null;
 
 // Running the queue from the panel. A job is an entry of `GET /api/queue` (src/shared/queue.ts), read defensively.
