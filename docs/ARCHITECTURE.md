@@ -664,7 +664,7 @@ when they need it. Read the section of the area you change; keep it current in t
   shows another job, or its job is no longer the one a confirmation starts (`plateCheckHoldBlock`, on top of the gate's
   `plateHoldBlock`). The details close once the bridge confirmed; a refusal keeps them open, its message in the
   banner. Not while another sheet is open; it closes by itself once the plate is no longer what the job waits for
-  (`plateCheckDone`, not before the queue after the release was read). It only asks: the plate becomes `clear` by a
+  (`plateCheckDone`, not before the queue after the release was read). When the answer met a stale wait in the queue from before the release (`printer_busy` right after a print ended), the check is judged once more on the queue read after it (`plateCheckOpensAfterRefresh`: only when it did not open, no details were opened meanwhile, no other sheet). It only asks: the plate becomes `clear` by a
   hold alone. A job released with **Later**, or from the app, stays marked
   while it waits: its card turns teal with the line "Waits for the plate: hold “Plate is clear” above", and the gate's
   green border turns teal (a plate in doubt or after a failed print keeps its amber or red). A refused
