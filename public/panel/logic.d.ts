@@ -59,6 +59,7 @@ export function selectActiveJob(queue: unknown): Record<string, unknown> | null;
 export function selectQueuedJobs(queue: unknown): Record<string, unknown>[];
 export function selectNextJob(queue: unknown): Record<string, unknown> | null;
 export function willStartAfterConfirm(queue: unknown): Record<string, unknown> | null;
+export function waitsForPlate(job: unknown, queue: unknown, snapshot: unknown): boolean;
 export function selectLastJob(queue: unknown): Record<string, unknown> | null;
 
 // Running the queue from the panel. A job is an entry of `GET /api/queue` (src/shared/queue.ts), read defensively.

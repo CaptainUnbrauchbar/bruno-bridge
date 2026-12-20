@@ -652,7 +652,17 @@ when they need it. Read the section of the area you change; keep it current in t
   409 with the forecast (`runoutRefusal`), and the details show the **run-out prompt** in the same confirm style –
   per spool the slot, the material, what is left and what the queue needs (`runoutLines`, a Bambu estimate marked),
   that the spool can be swapped during the print, **Release anyway** (or **Start anyway**) on the left, away from
-  Release, and **Cancel**; the confirm sends the same release with `acknowledge_runout: true` (`jobRetry`). A refused
+  Release, and **Cancel**; the confirm sends the same release with `acknowledge_runout: true` (`jobRetry`). **The
+  plate check after a release** (to-do `release-plate-clearance-prompt`, owner 2026-12-20): once a release (after its
+  run-out prompt, if the bridge asked one) leaves the job released while the plate is what its start waits for – it
+  is the job the confirmation starts and only the plate (`occupied` or `unknown`) stands between it and its start,
+  `waitsForPlate` over the queue read after the release –, its details open on the plate check: the plate's state, the
+  gate's guide and warm bed, the teal line "“x” is released and starts once the plate is clear.", **Later** and the
+  hold **Plate is clear** (1 s, the gate's `plateHoldBlock` and the same `POST /api/plate/confirm`). Not while
+  another sheet was opened meanwhile; it closes by itself once the plate is no longer what the job waits for. It only
+  asks: the plate becomes `clear` by the hold alone. A job released with **Later**, or from the app, stays marked
+  while it waits: its card turns teal with the line "Waits for the plate: hold “Plate is clear” above", and the gate's
+  green border turns teal (a plate in doubt or after a failed print keeps its amber or red). A refused
   release (`releaseRefusal`) shows the blockers (the job keeps the fresh result; the note
   goes once a re-check gives another result: `preflightKey`) or, for a changed filament mapping, the bridge's
   message above the new mapping with the button still there for a second release; any other failure the bridge's

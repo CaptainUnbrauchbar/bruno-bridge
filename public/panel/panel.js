@@ -175,6 +175,7 @@ import {
   validBuild,
   WARM_BED_C,
   willStartAfterConfirm,
+  waitsForPlate,
   wokeByItself,
 } from './logic.js';
 
@@ -216,6 +217,7 @@ $('plate-clear-label').textContent = t.plateClearBtn;
 $('plate-failed-label').textContent = t.plateFailedBtn;
 $('plate-clear-hint').textContent = holdHintText(PLATE_HOLD_MS, t, lang);
 $('plate-failed-hint').textContent = holdHintText(PLATE_HOLD_MS, t, lang);
+$('job-work-plate-hint').textContent = holdHintText(PLATE_HOLD_MS, t, lang);
 $('power-on-label').textContent = t.power.switchOn;
 $('power-on-hint').textContent = holdHintText(PLUG_HOLD_MS, t, lang);
 $('power-off-label').textContent = t.plug.switchOff;
@@ -1388,6 +1390,11 @@ function renderPlateGateStrip(box, snapshot, queue) {
   nextHint.textContent = startsNext
     ? t.plateConfirmStartsNext(jobDisplayName(startsNext, t))
     : t.noJobReleased;
+  // A released job waits for this hold: the gate turns teal (a plate in doubt or after a failed print keeps its tone).
+  box.classList.toggle(
+    'is-armed',
+    !isUnknown && !failed && startsNext !== null && waitsForPlate(startsNext, queue, snapshot),
+  );
 
   // The buttons are updated in place, never rebuilt, so a hold under the finger survives a live update.
   const clearBtn = $('btn-plate-clear');
@@ -1509,8 +1516,10 @@ function buildQueueJobCard(job, isNext, snapshot, queue) {
   const outlook = startOutlook(job, queue, snapshot);
   const action = cardAction(job, outlook);
   const fresh = freshJob !== null && freshJob.id === job.id && Date.now() < freshJob.until;
+  // Released and waiting for the plate alone: teal, and its line points to the hold in the gate above.
+  const plateWait = waitsForPlate(job, queue, snapshot);
   const card = document.createElement('article');
-  card.className = `q-job${isNext || fresh ? ' is-next' : ''}${blocked ? ' is-blocked' : ''}`;
+  card.className = `q-job${isNext || fresh || plateWait ? ' is-next' : ''}${blocked ? ' is-blocked' : ''}`;
   card.dataset.jobId = String(job.id);
   card.setAttribute('role', 'button');
   card.setAttribute('tabindex', '0');
@@ -1631,7 +1640,9 @@ function buildQueueJobCard(job, isNext, snapshot, queue) {
   }
   // Why it waits: a released job, or one whose release would not start it right away.
   const waits = !job.on_hold || action === 'release' || action === 'review';
-  if (waits && outlook.reason && own(t.startWaits, outlook.reason)) {
+  if (plateWait) {
+    card.append(buildCardLine(t.plateWaitsCard, 'next'));
+  } else if (waits && outlook.reason && own(t.startWaits, outlook.reason)) {
     card.append(buildCardLine(startWaitText(outlook.reason), 'wait'));
   }
 
@@ -2994,7 +3005,11 @@ function renderJobModal() {
   const ended = job !== null && own(ENDED_TONES, job.status) !== undefined;
   const queued = job?.status === 'QUEUED';
   // A job that started, or is gone, closes its details; an ended one shows the history's details.
-  if (!queued && !ended) {
+  // The plate check after a release closes, too, once the plate is no longer what the job waits for (confirmed
+  // elsewhere, the job held, the printer gone); not while its own confirmation runs.
+  const plateCheckDone =
+    jobWork?.kind === 'plate-check' && !busy.plateConfirm && !waitsForPlate(job, latestQueue, latestSnapshot);
+  if ((!queued && !ended) || plateCheckDone) {
     inspectedJobId = null;
     jobWork = null;
     jobNotice = null;
@@ -3231,7 +3246,48 @@ async function togglePowerOffAfter(row) {
   }
 }
 
-/** The work view of the job details: the delete confirmation, the run-out prompt, or a failed action with "Try again". */
+/**
+ * The plate check in the job's details right after its release (owner, 2026-12-20): the plate's state, what to do (the
+ * gate's guide), a warm bed, that the job is released and starts once the plate is clear; "Later" and the hold "Plate
+ * is clear" (PLATE_HOLD_MS), which confirms the plate as the gate's hold does.
+ */
+function renderPlateCheck(name) {
+  const plateState = latestQueue?.plate?.state ?? latestSnapshot?.plate?.state ?? 'unknown';
+  const lastJob = selectLastJob(latestQueue);
+  setLed($('mj-work-led'), own(t.plates, plateState) ?? t.plates.unknown, 's-warn');
+  $('mj-work-title').textContent = t.plateCheckTitle;
+  const lastName = lastJob ? jobDisplayName(lastJob, t) : latestSnapshot?.job?.name || null;
+  const failed =
+    latestSnapshot?.state === 'failed' || lastJob?.status === 'FAILED' || lastJob?.status === 'CANCELLED';
+  const text = $('mj-work-text');
+  text.hidden = false;
+  text.textContent =
+    plateState === 'unknown'
+      ? t.plateGuideUnknown
+      : failed && lastName
+        ? t.plateGuideFailed(lastName)
+        : lastName
+          ? t.plateGuideFinished(lastName)
+          : t.plateGuideOccupied;
+  $('mj-work-error').hidden = true;
+  const bed = latestSnapshot?.temperatures?.bed?.current;
+  const warm = $('mj-work-warm');
+  warm.hidden = !(typeof bed === 'number' && bed >= WARM_BED_C);
+  warm.textContent = warm.hidden ? '' : t.plateBedWarm(Math.round(bed));
+  const next = $('mj-work-next');
+  next.hidden = false;
+  next.textContent = t.plateCheckReleased(name);
+  $('btn-job-work-back').textContent = t.plateCheckLater;
+  const confirming = busy.plateConfirm;
+  $('job-work-plate-label').textContent = confirming ? t.plateConfirmBusy : t.plateClearBtn;
+  $('job-work-plate-hint').hidden = confirming;
+  $('btn-job-work-plate').disabled = stopped || confirming;
+}
+
+/**
+ * The work view of the job details: the delete confirmation, the run-out prompt, a failed action with "Try again", or
+ * the plate check after a release (`renderPlateCheck`).
+ */
 function renderJobWork(job, name) {
   const work = jobWork;
   const led = $('mj-work-led');
@@ -3242,6 +3298,16 @@ function renderJobWork(job, name) {
   const running = busy.job?.id === job.id;
   // The way back stays usable while the action runs: it gives the action up, like Close.
   main.disabled = stopped || running;
+  const plateCheck = work.kind === 'plate-check';
+  main.hidden = plateCheck;
+  $('btn-job-work-plate').hidden = !plateCheck;
+  $('mj-work-warm').hidden = true;
+  $('mj-work-next').hidden = true;
+  if (plateCheck) {
+    $('mj-work-actions').classList.remove('is-danger-left');
+    renderPlateCheck(name);
+    return;
+  }
   // The delete confirm puts its danger button on the left, away from where "Delete" stood in the rail on the right,
   // and "Cancel" where "Delete" was: a second tap on "Delete" can never confirm. The run-out prompt does the same for
   // "Release" (in the rail on the right, or on the card): a double tap never releases anyway.
@@ -3834,10 +3900,12 @@ async function runJobAction(jobId, action, shownJob = null, { acknowledgeRunout 
   renderAll();
   let refreshed = false;
   let showFresh = false;
+  let released = false;
   try {
     const created = await request(controller.signal);
     const target = jobAnswerTarget(run, busy.job, inspectedJobId);
     if (target !== 'ignore') clearNotice('action');
+    if (target === 'details' && (action === 'start' || action === 'release')) released = true;
     if (target === 'details') {
       jobWork = null;
       // Done with the job: a started, released or deleted job closes its details (a moved or held one keeps them).
@@ -3900,10 +3968,27 @@ async function runJobAction(jobId, action, shownJob = null, { acknowledgeRunout 
     if (busy.job === run) busy.job = null;
   }
   if (!refreshed) await refreshQueue();
+  if (released) openPlateCheckAfterRelease(jobId);
   renderAll();
   if (showFresh && freshJob !== null && queueView === 'queue') {
     $('queue-list').querySelector(`[data-job-id="${freshJob.id}"]`)?.scrollIntoView({ block: 'nearest' });
   }
+}
+
+/**
+ * Right after a release (a run-out prompt of the bridge came first, if it asked one), as the queue now stands: when
+ * the plate is what the job's start waits for (`waitsForPlate`), its details open on the plate check – unless a sheet
+ * was opened meanwhile. It only asks: the plate becomes clear through the hold alone, and "Later" leaves the job
+ * released and marked as waiting.
+ */
+function openPlateCheckAfterRelease(jobId) {
+  if (stopped || busy.job !== null || inspectedJobId !== null) return;
+  if ([...document.querySelectorAll('.modal-backdrop')].some((sheet) => !sheet.hidden)) return;
+  const job = selectQueuedJobs(latestQueue).find((other) => other.id === jobId) ?? null;
+  if (!waitsForPlate(job, latestQueue, latestSnapshot)) return;
+  inspectedJobId = jobId;
+  jobWork = { kind: 'plate-check' };
+  jobNotice = null;
 }
 
 /**
@@ -4180,6 +4265,19 @@ function attachPlateHold(button, kind) {
 
 attachPlateHold($('btn-plate-clear'), 'clear');
 attachPlateHold($('btn-plate-failed'), 'failed');
+// The plate check after a release: the same hold, the same confirmation; the details close once it is sent.
+attachHold($('btn-job-work-plate'), {
+  holdMs: PLATE_HOLD_MS,
+  block: (phase) => plateHoldBlock(plateHoldContext(), phase),
+  run: async () => {
+    await submitPlateConfirm('clear');
+    if (jobWork?.kind === 'plate-check') {
+      inspectedJobId = null;
+      jobWork = null;
+      renderAll();
+    }
+  },
+});
 
 function plugHoldContext() {
   return {
@@ -4307,6 +4405,8 @@ $('btn-job-delete').addEventListener('click', () => {
 });
 $('btn-job-work-back').addEventListener('click', () => {
   abandonShownJobAction();
+  // "Later" closes the plate check: the job stays released, its card and the gate say that it waits.
+  if (jobWork?.kind === 'plate-check') inspectedJobId = null;
   jobWork = null;
   renderAll();
 });

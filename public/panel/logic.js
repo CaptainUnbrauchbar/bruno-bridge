@@ -268,6 +268,12 @@ export const TEXTS = {
     plateConfirmOutcomeGood: 'Good',
     plateConfirmOutcomeBad: 'Failed',
     plateConfirmStartsNext: (name) => `Starts right away: ${name}`,
+    // Right after a release the plate is what the start waits for: the job's details check the plate at once (owner,
+    // 2026-12-20); a job released with "Later" says on its card that it waits, and the gate is marked teal.
+    plateCheckTitle: 'Check the plate',
+    plateCheckReleased: (name) => `“${name}” is released and starts once the plate is clear.`,
+    plateCheckLater: 'Later',
+    plateWaitsCard: 'Waits for the plate: hold “Plate is clear” above',
     plateConfirmBusy: 'Confirming',
     platePickerTitle: 'Plate on the bed',
     platePickerHint: 'Only records the plate type. Never confirms the plate clear.',
@@ -743,6 +749,10 @@ export const TEXTS = {
     plateConfirmOutcomeGood: 'Gelungen',
     plateConfirmOutcomeBad: 'Misslungen',
     plateConfirmStartsNext: (name) => `Startet sofort danach: ${name}`,
+    plateCheckTitle: 'Platte prüfen',
+    plateCheckReleased: (name) => `„${name}“ ist freigegeben und startet, sobald die Platte frei ist.`,
+    plateCheckLater: 'Später',
+    plateWaitsCard: 'Wartet auf die Platte: oben „Platte ist frei“ halten',
     plateConfirmBusy: 'Bestätige',
     platePickerTitle: 'Platte auf dem Bett',
     platePickerHint: 'Ändert nur den Plattentyp. Bestätigt die Platte nicht als frei.',
@@ -1289,6 +1299,20 @@ export function selectNextJob(queue) {
 export function willStartAfterConfirm(queue) {
   const queued = selectQueuedJobs(queue);
   return queued.find((job) => !job.on_hold && job.preflight === 'passed') ?? null;
+}
+
+/**
+ * Whether the plate is what the start of `job` waits for (to-do `release-plate-clearance-prompt`): the job is
+ * released, it is the one a confirmation starts (`willStartAfterConfirm`), and the only thing between it and its start
+ * is the plate (`startOutlook` says `plate_occupied` or `plate_unknown`). Then the job's details check the plate right
+ * after its release, and its card and the gate are marked while it waits. Only shows: the plate becomes clear through
+ * a person's hold alone.
+ */
+export function waitsForPlate(job, queue, snapshot) {
+  if (!job || job.status !== 'QUEUED' || job.on_hold) return false;
+  if (willStartAfterConfirm(queue)?.id !== job.id) return false;
+  const { reason } = startOutlook(job, queue, snapshot);
+  return reason === 'plate_occupied' || reason === 'plate_unknown';
 }
 
 /** The ended job referenced by `queue.plate.last_job_id`, or `null`. */
