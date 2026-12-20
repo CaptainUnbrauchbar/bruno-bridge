@@ -246,6 +246,8 @@ export function createSimulatedExtendedControl({
     }
     settle();
     let result = withAirduct(base);
+    // A change the mock runs shows as the printer reports it: `ams_status` high byte 1, no stage.
+    if (change) result = { ...result, filament_changing: true };
     const nozzle = change
       ? changeNozzle(change, base.temperatures.nozzle)
       : heaters.nozzle && heaterNow('nozzle', heaters.nozzle);
@@ -439,6 +441,15 @@ export function createSimulatedExtendedControl({
     async unloadFilament() {
       const { from, temperature } = requireUnloadAllowed(context(current()));
       return after(MOCK_CONTROL_LATENCY.changeStartMs, () => startChange('unload', from, temperature));
+    },
+
+    heatOffAt() {
+      // A hold whose time has passed is over: the overlay set the heater back to 0 then.
+      const at = (heater: Heater) => {
+        const h = heaters[heater];
+        return h && h.offAtMs !== null && h.offAtMs > nowMs() ? iso(h.offAtMs) : null;
+      };
+      return { nozzle: at('nozzle'), bed: at('bed') };
     },
 
     async releaseHeat() {

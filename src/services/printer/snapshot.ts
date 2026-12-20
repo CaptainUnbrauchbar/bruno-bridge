@@ -18,6 +18,7 @@ import {
   PRINTER_SNAPSHOT_VERSION,
   type AirductMode,
   type AirductModeName,
+  type HeatOffAt,
   type PlateInfo,
   type PrinterSnapshot,
   type PrinterPhase,
@@ -82,6 +83,8 @@ export type PrinterServiceDeps = {
   slicerPresets?: () => SlicerPresetLookup;
   /** What is left on the spools in the slots now (the slot assignment's `spoolRemaining`); none unless given. */
   spoolRemaining?: () => readonly SpoolRemainingInfo[];
+  /** When the bridge switches the heaters it holds back off (the extended control's `heatOffAt`); none unless given. */
+  heatOffAt?: () => HeatOffAt;
 };
 
 export function createPrinterService({
@@ -93,6 +96,7 @@ export function createPrinterService({
   slots = () => null,
   slicerPresets = () => () => null,
   spoolRemaining = () => [],
+  heatOffAt = () => ({ nozzle: null, bed: null }),
 }: PrinterServiceDeps): PrinterService {
   return {
     spoolIds: () => spoolIdsOfSlots(slots()),
@@ -122,6 +126,7 @@ export function createPrinterService({
             }
           : null,
         plate: plate(),
+        heat_off_at: heatOffAt(),
         hms: (reading.hms ?? []).map((entry) => ({ ...entry, message: hms.hms(entry.code, language) })),
         print_error_message: reading.print_error ? hms.printError(reading.print_error, language) : null,
         stage: reading.stage

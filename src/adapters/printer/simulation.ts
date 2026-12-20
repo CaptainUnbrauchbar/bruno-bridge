@@ -246,6 +246,7 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
     door_open: state === 'paused',
     speed_level: 'standard',
     chamber_light: true,
+    filament_changing: false,
     nozzle_diameter: 0.4,
     ...activity(state, at, nozzle),
   };
