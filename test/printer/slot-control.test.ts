@@ -634,6 +634,212 @@ describe('writeSlot on the simulated printer', () => {
   });
 });
 
+/** The external holder as the P2S reports it once reset: no material, no filament ID (OpenBambuAPI's empty tray). */
+const EMPTY_HOLDER = {
+  id: '255',
+  tray_type: '',
+  tray_info_idx: '',
+  tray_color: 'FFFFFF00',
+  nozzle_temp_min: '0',
+  nozzle_temp_max: '0',
+  cali_idx: -1,
+};
+
+describe('clearExternalHolder', () => {
+  it('sends ams_filament_setting with empty values once and confirms it by a report showing the holder empty', async () => {
+    const h = harness();
+    let done = false;
+    const pending = h.control.clearExternalHolder().finally(() => {
+      done = true;
+    });
+    await flush();
+
+    expect(h.published).toEqual([
+      {
+        print: {
+          sequence_id: expect.any(String) as unknown,
+          command: 'ams_filament_setting',
+          ams_id: 255,
+          tray_id: 0,
+          slot_id: 0,
+          tray_info_idx: '',
+          tray_color: 'FFFFFF00',
+          nozzle_temp_min: 0,
+          nozzle_temp_max: 0,
+          tray_type: '',
+        },
+      },
+    ]);
+    // Busy meanwhile: no other slot command races it.
+    expect(h.control.busy()).toBe(true);
+    // A SUCCESS answer alone confirms nothing; nor does a report still showing PLA.
+    h.reply({ command: 'ams_filament_setting', sequence_id: h.last().sequence_id, result: 'success' });
+    h.report();
+    await flush();
+    expect(done).toBe(false);
+
+    h.setExtra({ vir_slot: [EMPTY_HOLDER] });
+    h.report();
+    expect(await pending).toEqual({ status: 'cleared', at: '2026-12-18T10:00:05Z' });
+    expect(h.commands()).toEqual(['ams_filament_setting']);
+    expect(h.control.busy()).toBe(false);
+  });
+
+  it('sends nothing to a holder that reports empty already', async () => {
+    const h = harness();
+    h.setExtra({ vir_slot: [EMPTY_HOLDER] });
+    h.report();
+
+    expect(await h.control.clearExternalHolder()).toEqual({ status: 'already_empty', at: null });
+    expect(h.published).toEqual([]);
+  });
+
+  it('answers not_confirmed when the printer keeps its values, a FAIL or a lost connection – never sending again', async () => {
+    const ignored = harness();
+    const first = ignored.control.clearExternalHolder();
+    await flush();
+    ignored.report();
+    ignored.clock.fireNext();
+    expect(await first).toEqual({ status: 'not_confirmed', at: null });
+    expect(ignored.commands()).toEqual(['ams_filament_setting']);
+    expect(ignored.clock.pending).toEqual([]);
+    expect(ignored.control.busy()).toBe(false);
+
+    const refused = harness();
+    const second = refused.control.clearExternalHolder();
+    await flush();
+    refused.reply({
+      command: 'ams_filament_setting',
+      sequence_id: refused.last().sequence_id,
+      result: 'FAIL',
+    });
+    expect(await second).toEqual({ status: 'not_confirmed', at: null });
+    expect(refused.commands()).toEqual(['ams_filament_setting']);
+
+    const dropped = harness();
+    const third = dropped.control.clearExternalHolder();
+    await flush();
+    dropped.store.handle({ type: 'disconnected', at: '2026-12-18T10:00:30Z' });
+    expect(await third).toEqual({ status: 'not_confirmed', at: null });
+  });
+
+  it('refuses while the printer feeds from the holder, loaded or printing, and sends nothing', async () => {
+    const loaded = harness();
+    loaded.setExtra({ device: { extruder: { info: [{ snow: 0xff00 }] } } });
+    loaded.report();
+    const idle = await rejection(loaded.control.clearExternalHolder());
+    expect(idle.status).toBe(409);
+    expect(text(idle)).toContain('Unload it first');
+
+    const printing = harness();
+    printing.setExtra({ gcode_state: 'RUNNING', device: { extruder: { info: [{ snow: 0xff00 }] } } });
+    printing.report();
+    const error = await rejection(printing.control.clearExternalHolder());
+    expect(error.status).toBe(409);
+    expect(text(error)).toContain('after the print');
+    expect(error.text(API_MESSAGES.de)).toContain('nach dem Druck');
+    expect([...loaded.published, ...printing.published]).toEqual([]);
+  });
+
+  it('refuses during any print, also one that feeds from an AMS slot', async () => {
+    for (const [gcode, snow] of [
+      ['PREPARE', 0xffff],
+      ['RUNNING', 0x0000],
+      ['PAUSE', 0x0000],
+    ] as const) {
+      const h = harness();
+      h.setExtra({ gcode_state: gcode, device: { extruder: { info: [{ snow }] } } });
+      h.report();
+      const error = await rejection(h.control.clearExternalHolder());
+      expect(error.status, gcode).toBe(409);
+      expect(text(error), gcode).toContain('Remove the assignment after the print');
+      expect(h.published, gcode).toEqual([]);
+    }
+  });
+
+  it('denies by default: refuses in a state the bridge does not know, resets after a finished or failed print', async () => {
+    const unnamed = harness();
+    unnamed.setExtra({ gcode_state: 'INIT' });
+    unnamed.report();
+    const error = await rejection(unnamed.control.clearExternalHolder());
+    expect(error.status).toBe(409);
+    expect(text(error)).toContain('state the bridge does not know');
+    expect(error.text(API_MESSAGES.de)).toContain('nicht kennt');
+    expect(unnamed.published).toEqual([]);
+
+    for (const gcode of ['FINISH', 'FAILED']) {
+      const h = harness();
+      h.setExtra({ gcode_state: gcode });
+      h.report();
+      const pending = h.control.clearExternalHolder();
+      await flush();
+      expect(h.commands(), gcode).toEqual(['ams_filament_setting']);
+      h.setExtra({ gcode_state: gcode, vir_slot: [EMPTY_HOLDER] });
+      h.report();
+      expect(await pending, gcode).toMatchObject({ status: 'cleared' });
+    }
+  });
+
+  it('refuses during a filament change and while another command waits; 503 without a recent report', async () => {
+    const changing = harness();
+    changing.setExtra({ ams_status: 0x0103 });
+    changing.report();
+    expect((await rejection(changing.control.clearExternalHolder())).status).toBe(409);
+
+    const waiting = harness();
+    const write = control(waiting);
+    await flush();
+    expect((await rejection(waiting.control.clearExternalHolder())).status).toBe(409);
+    waiting.report();
+    waiting.clock.fireNext();
+    await write.catch(() => undefined);
+
+    const silent = harness();
+    silent.advance(REPORT_STALE_MS + 1);
+    expect((await rejection(silent.control.clearExternalHolder())).status).toBe(503);
+    expect(silent.published).toEqual([]);
+  });
+
+  it('is refused by the read-only control', async () => {
+    expect((await rejection(createReadOnlyPrinterControl(silentLogger).clearExternalHolder())).status).toBe(
+      503,
+    );
+  });
+});
+
+describe('clearExternalHolder on the simulated printer', () => {
+  function simulated() {
+    const start = new Date('2026-12-16T12:00:00Z');
+    return createSimulatedPrinterControl({
+      source: createPrinterSimulation({ now: () => start }),
+      plate: () => ({ state: 'unknown', type: null }),
+      log: silentLogger,
+      now: () => '2026-12-16T12:00:00Z',
+    });
+  }
+
+  it('resets a written holder in every reading afterwards, and then has nothing to send', async () => {
+    const { control: mock, source, slots } = simulated();
+    const setting = { ...PETG, tray_type: 'PLA', tray_info_idx: 'GFL99', tray_color: 'FF0000FF' };
+    await mock.writeSlot({ amsId: 255, trayId: 254, setting });
+    expect(source.current().external_spool).toMatchObject({ material: 'PLA', filament_id: 'GFL99' });
+
+    expect(await mock.clearExternalHolder()).toEqual({ status: 'cleared', at: '2026-12-16T12:00:00Z' });
+    expect(source.current().external_spool).toMatchObject({
+      material: null,
+      color_hex: null,
+      filament_id: null,
+    });
+    expect(slots()?.slots.find((slot) => slot.ams_id === 255)).toMatchObject({
+      tray_type: null,
+      tray_info_idx: null,
+      tray_color: null,
+      cali_idx: null,
+    });
+    expect(await mock.clearExternalHolder()).toEqual({ status: 'already_empty', at: null });
+  });
+});
+
 /** Starts writing `setting` (PETG unless given) into AMS 0 slot 0. */
 function control(h: Harness, setting: SlotSetting = PETG) {
   return h.control.writeSlot({ amsId: 0, trayId: 0, setting });

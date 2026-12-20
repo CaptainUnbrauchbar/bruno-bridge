@@ -213,6 +213,8 @@ describe('loading and unloading a slot in the simulation', () => {
     expect(m.control.busy()).toBe(true);
     await expect(m.control.checkSlotFeed({ amsId: 0, trayId: 0 })).rejects.toMatchObject({ status: 409 });
     await expect(m.control.setTemperature('nozzle', 200)).rejects.toMatchObject({ status: 409 });
+    // The external holder is never reset during a filament change, as by the real service.
+    await expect(m.control.clearExternalHolder()).rejects.toMatchObject({ status: 409 });
     await expect(m.control.unloadFilament()).rejects.toMatchObject({ status: 409 });
 
     m.at(start + third);

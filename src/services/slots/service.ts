@@ -8,7 +8,13 @@
 //   - A slot with an original Bambu spool is never written; it takes only the spool of the copy with its spool ID.
 //   - Any other slot is written first (`writeSlot`: confirmed by a report) and assigned only once that succeeded;
 //     a K profile that could not be selected does not undo it.
-//   - Forgetting an assignment sends nothing to the printer.
+//   - Forgetting an AMS slot's assignment sends nothing to the printer: the AMS reports its spool by itself.
+//   - Releasing the external holder, which has no sensor, also resets its filament setting at the printer
+//     (`clearExternalHolder`: once, read back from the next report), so that the printer, the panel and the app show it
+//     empty – with or without an assignment. Refused (409, nothing forgotten) unless the printer is in a known idle
+//     state and does not feed from the holder; 503 and nothing forgotten in the seconds after a reconnect
+//     (`awaiting_slots`, try again). A printer that is unreachable or silent, or does not show the holder empty, does
+//     not keep the assignment: the answer says so (`printer_reset`).
 //   - The load window after an NFC scan (../spool-load/) assigns through `assign` too, with the source `scan`: the
 //     same rules, the same write.
 //   - The feed check and the re-read of an AMS slot go through the control service (`checkSlotFeed`, `rereadSlot`).
@@ -28,10 +34,11 @@
 //     the AMS view, a live client connecting – asks the app in the background. Every assignment does too, and every
 //     change of the copy sends the list again (event `null`), so the panel shows the app's values without waiting.
 
-import { conflict, notFound, unavailable } from '../../lib/errors.ts';
+import { AppError, conflict, notFound, unavailable } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type {
+  ExternalReset,
   Slot,
   SlotAssignResult,
   SlotEvent,
@@ -40,12 +47,18 @@ import type {
   SlotList,
   SlotParam,
   SlotReleaseReason,
+  SlotReleaseResult,
   SlotRereadResult,
 } from '../../shared/slots.ts';
 import type { Spool } from '../../shared/spools.ts';
 import type { Database } from '../../db/database.ts';
 import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
-import { findSlot, slotsAwaitedError, type PrinterControlService } from '../printer/control.ts';
+import {
+  findSlot,
+  isSlotsAwaitedError,
+  slotsAwaitedError,
+  type PrinterControlService,
+} from '../printer/control.ts';
 import type { AssignedSlotProfile } from '../printer/kprofile.ts';
 import { normalizeMaterial, type SpoolRemainingInfo } from '../preflight/mapping.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
@@ -77,8 +90,11 @@ export interface SlotService {
     spoolId: number,
     options?: { source?: 'manual' | 'scan' },
   ): Promise<SlotAssignResult>;
-  /** Forgets the assignment of a slot; nothing is sent to the printer. */
-  release(slot: SlotParam): Slot;
+  /**
+   * Forgets the assignment of a slot. Nothing is sent to the printer for an AMS slot; the external holder's filament
+   * setting is reset as well (see the rules above), and `printer_reset` says how that ended.
+   */
+  release(slot: SlotParam): Promise<SlotReleaseResult>;
   /** The feed check of an AMS slot (`ams_select_slot`), with the slot afterwards. */
   checkFeed(slot: SlotParam): Promise<SlotFeedCheckResult>;
   /** Reads an AMS slot's spool again (`ams_get_rfid`), with the slot afterwards (see the rules above). */
@@ -343,6 +359,24 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     return viewOf(amsId, trayId, findSlot(observed, { amsId, trayId }), store.get(amsId, trayId));
   }
 
+  /**
+   * The reset of the external holder for its release (`clearExternalHolder`). A refusal (409) is thrown on, and so is
+   * the 503 of the seconds after a reconnect (`awaiting_slots`): the assignment stays and the person tries again. A
+   * printer that is unreachable or silent (any other 503 before sending) is `not_sent`, and the assignment is forgotten.
+   */
+  async function resetExternalHolder(): Promise<ExternalReset> {
+    try {
+      // `not_confirmed` is logged by the control service, with what the holder still shows.
+      return await control.clearExternalHolder();
+    } catch (error) {
+      if (error instanceof AppError && error.status === 503 && !isSlotsAwaitedError(error)) {
+        log.warn('Released the external holder without resetting it at the printer', { reason: error.code });
+        return { status: 'not_sent', at: null };
+      }
+      throw error;
+    }
+  }
+
   /** The watcher: one fresh report. */
   function observe(observation: SlotObservation): void {
     if (!observation.fresh) return;
@@ -454,9 +488,11 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       return { slot: currentView(amsId, trayId), k_profile: written.k_profile };
     },
 
-    release({ ams_id: amsId, tray_id: trayId }) {
+    async release({ ams_id: amsId, tray_id: trayId }) {
       requireWritable();
       validateSlotAddress({ amsId, trayId });
+      // The external holder first: a refusal (it feeds, a print may load it) keeps the assignment.
+      const printerReset = isExternal(amsId, trayId) ? await resetExternalHolder() : null;
       const row = store.remove(amsId, trayId);
       if (row) noteReleased(row, 'released');
       const known =
@@ -464,7 +500,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         isExternal(amsId, trayId) ||
         findSlot(source.current()?.slots ?? [], { amsId, trayId }) !== undefined;
       if (!known) throw notFound((m) => m.slots.unknownSlot(amsId, trayId));
-      return currentView(amsId, trayId);
+      return { ...currentView(amsId, trayId), printer_reset: printerReset };
     },
 
     async checkFeed({ ams_id: amsId, tray_id: trayId }) {

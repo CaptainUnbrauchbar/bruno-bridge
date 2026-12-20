@@ -122,6 +122,8 @@ import {
   releaseAction,
   releaseReasonText,
   releaseBody,
+  releaseConfirmText,
+  releaseDoneText,
   powerOffAfterView,
   releaseRefusal,
   refusedReleaseJob,
@@ -1980,7 +1982,13 @@ function renderSlotWork(code) {
   if (work.kind === 'confirm-release') {
     setLed(led, '', '');
     $('ms-work-spool').textContent = t.releaseTitle;
-    text.textContent = t.releaseBody(spoolName || t.slotTagLabel, code);
+    text.textContent = releaseConfirmText(
+      inspectedSlot?.amsId,
+      inspectedSlot?.trayId,
+      spoolName || t.slotTagLabel,
+      code,
+      t,
+    );
     back.textContent = t.cancelAction;
     main.textContent = t.releaseConfirm;
     main.className = 'btn btn-danger modal-btn modal-btn-primary';
@@ -3616,7 +3624,7 @@ async function runSlotAction(action, spool) {
       mergeSlot(slot);
       knownKProfiles.delete(slotKey(amsId, trayId));
       slotWork = null;
-      slotNote = { key: slotKey(amsId, trayId), text: t.releaseReasons.released };
+      slotNote = { key: slotKey(amsId, trayId), text: releaseDoneText(slot, t) };
     }
     clearNotice('action');
   } catch (error) {

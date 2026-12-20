@@ -78,6 +78,8 @@ import {
   reconnectDelay,
   releaseAction,
   releaseReasonText,
+  releaseConfirmText,
+  releaseDoneText,
   releaseBody,
   releaseRefusal,
   refusedReleaseJob,
@@ -1335,6 +1337,28 @@ describe('the spools in the slots (AP-33)', () => {
     }
     expect(releaseReasonText('removed', t)).toBe('Slot reported empty: assignment removed.');
     expect(releaseReasonText('future_reason', t)).toBe('Assignment removed.');
+  });
+
+  it('say that removing the external holder’s assignment resets it at the printer, and how that ended', () => {
+    expect(releaseConfirmText(0, 2, 'PETG Black', 'A3', t)).toBe(
+      'The bridge forgets PETG Black in A3. Nothing changes at the printer.',
+    );
+    expect(releaseConfirmText(255, 254, 'PLA Red', 'Ext', t)).toContain('resets the holder at the printer');
+    expect(releaseConfirmText(255, 254, 'PLA Red', 'Ext', TEXTS.de)).toContain(
+      'setzt den Halter am Drucker auf leer zurück',
+    );
+    for (const status of ['cleared', 'already_empty', undefined]) {
+      expect(releaseDoneText({ printer_reset: status ? { status, at: null } : null }, t)).toBe(
+        'Assignment removed.',
+      );
+    }
+    expect(releaseDoneText(null, t)).toBe('Assignment removed.');
+    expect(releaseDoneText({ printer_reset: { status: 'not_confirmed', at: null } }, t)).toContain(
+      'still shows the filament',
+    );
+    expect(releaseDoneText({ printer_reset: { status: 'not_sent', at: null } }, TEXTS.de)).toContain(
+      'nicht erreichbar',
+    );
   });
 
   it('find a slot, name it and normalise materials as the bridge writes them', () => {
