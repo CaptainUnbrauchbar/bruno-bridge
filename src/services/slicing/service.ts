@@ -22,10 +22,10 @@
 //     slot, an unknown profile): an answer to the person, no row. Everything later is a `failed` slicing.
 
 import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { AppDownloadTooLargeError, AppRequestError, type AppModels } from '../../adapters/app/client.ts';
 import type { SlicerRunner } from '../../adapters/slicer/command.ts';
 import type { SlicerConfig } from '../../config.ts';
@@ -69,7 +69,7 @@ import {
   readPresetLibrary,
   type PresetFile,
 } from './presets.ts';
-import { buildPreview, type PreviewBuilder } from './preview.ts';
+import { buildPreview, PreviewAbortedError, type PreviewBuilder } from './preview.ts';
 import { stlKindOfFile } from './stl.ts';
 import { createSlicingStore, type SlicingRecord, type StoredResult, type StoredWarning } from './store.ts';
 import {
@@ -79,9 +79,12 @@ import {
   findSlicedFile,
   JOB_FILE,
   MODEL_FILE,
+  openSlicedFile,
   ORCA_BED_TYPES,
+  readOutputText,
   readRunNotes,
   removeWorkFolder,
+  RESULT_FILE,
   workFolderIds,
   writeInput,
   type SlicerJob,
@@ -98,6 +101,11 @@ export const PREVIEW_DIR = 'previews';
 const PROGRESS_INTERVAL_MS = 1000;
 /** The statistics of a plate are a few hundred kilobytes for a large print. */
 const MAX_STATISTICS_BYTES = 16 * 1024 * 1024;
+/** OrcaSlicer's `result.json` is a few hundred bytes; a larger one is none the bridge reads. */
+const MAX_RESULT_BYTES = 1024 * 1024;
+
+/** Off the event loop: a preview is a megabyte or two. */
+const gzipAsync = promisify(gzip);
 
 export interface SlicingService {
   /** The process profiles that fit the printer preset, and what a slicing takes. */
@@ -233,7 +241,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   const { db, log, slicer, runner, models, queue, files, dataDir, check } = options;
   const now = options.now ?? (() => new Date());
   const newId = options.newId ?? randomUUID;
-  const preview = options.preview ?? ((gcode) => buildPreview(gcode));
+  const preview: PreviewBuilder = options.preview ?? ((gcode, build) => buildPreview(gcode, build));
   const store = createSlicingStore(db);
   const listeners = new Set<(slicing: SlicingRecord) => void>();
   const dirs = { baseDir: slicer.baseDir, profilesDir: slicer.profilesDir };
@@ -296,11 +304,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   }
 
   async function readResult(folder: WorkFolder): Promise<SlicerResult | null> {
-    try {
-      return parseSlicerResult(await readFile(join(folder.out, 'result.json'), 'utf8'));
-    } catch {
-      return null;
-    }
+    const text = await readOutputText(folder, RESULT_FILE, MAX_RESULT_BYTES);
+    return text === null ? null : parseSlicerResult(text);
   }
 
   /** What the app said of a request that did not go through, as the failure of a slicing. */
@@ -412,6 +417,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         });
         await writeFilament(plan.generic);
         await clearOutput(folder);
+        // A cancel may have come while the folder was made ready: the slicer is not started for nothing.
+        stopped();
         const again = await slice(record.id, folder, signal);
         if (again.failure === null) {
           // What the first run said stands when the second fails as well: it is no better known.
@@ -432,12 +439,17 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
 
       // --- importing: from here on there is a job, and no way back ----------------------------------------------
       const sliced = await findSlicedFile(folder);
-      if (!sliced) throw new Failed('result_invalid');
-      stopped();
+      // Never through a link, and a plain file only: OrcaSlicer wrote it.
+      const source = sliced === null ? null : await openSlicedFile(sliced).catch(() => null);
+      if (!source) throw new Failed('result_invalid');
+      if (signal.aborted) {
+        source.destroy();
+        throw new Failed('interrupted');
+      }
       record = save(record, { ...moved('importing'), warnings });
       let queued: JobRecord;
       try {
-        const saved = await files.saveNodeUpload(createReadStream(sliced), slicedName(record.filename));
+        const saved = await files.saveNodeUpload(source, slicedName(record.filename));
         queued = await queueSavedThreeMf({ queue, files, saved, requestId: record.requestId });
       } catch (error) {
         // A file the bridge's own parser refuses, or one over the upload limit: the result is no job.
@@ -479,13 +491,17 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         layer_count: statistics?.layers ?? null,
       };
 
+      // The job is in the queue: a bridge that is stopping does not wait for the preview, and the slicing still
+      // ends `done` with its job (a row left `importing` would fail as interrupted at the next start).
       let previewPath: string | null = null;
       try {
-        const built = await withPlateGcode(path, queued.plate, (gcode) => preview(gcode));
+        if (signal.aborted) throw new PreviewAbortedError();
+        const built = await withPlateGcode(path, queued.plate, (gcode) => preview(gcode, { signal }));
         if (built) {
+          if (signal.aborted) throw new PreviewAbortedError();
           const relative = `${PREVIEW_DIR}/${record.id}.blp.gz`;
           await mkdir(join(dataDir, PREVIEW_DIR), { recursive: true });
-          await writeFile(previewFile(relative), gzipSync(built.file));
+          await writeFile(previewFile(relative), await gzipAsync(built.file));
           previewPath = relative;
           if (built.unknownFeatures.length > 0) {
             // Drawn as "other": a name of a newer OrcaSlicer that the preview's list of features lacks.
@@ -496,7 +512,11 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           }
         }
       } catch (err) {
-        log.warn('The preview of a slicing could not be built', { slicing: record.id, err });
+        if (err instanceof PreviewAbortedError || signal.aborted) {
+          log.info('The preview of a slicing was left out: the bridge is stopping', { slicing: record.id });
+        } else {
+          log.warn('The preview of a slicing could not be built', { slicing: record.id, err });
+        }
       }
       if (previewPath === null) warnings.push({ code: 'no_preview', detail: null });
 

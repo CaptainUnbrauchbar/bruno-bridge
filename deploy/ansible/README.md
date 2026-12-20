@@ -255,7 +255,10 @@ interface with the bridge (paths, `job.json`, exit codes) is in `docs/ARCHITECTU
   `xauth` and Mesa's software OpenGL for the pictures in the 3MF, `python3`, `git`, `polkitd`. About 565 MB on the
   first install.
 - Group `bruno-slicer` (system) and account `orca` (system, no login, home `/nonexistent`) in it; the bridge's
-  account `bruno` joins the group (the running bridge sees it after its next restart).
+  account `bruno` joins the group. A running bridge keeps the groups it started with, and its unit's write access
+  to the work folder is fixed at its start, so the role **restarts the bridge** (the role `bridge`'s handler) when
+  it adds the account to the group or creates the work folder – on a fresh install, where the role `bridge` ran
+  first. A run that changes neither restarts nothing.
 - `/opt/orcaslicer/<version>/squashfs-root`: OrcaSlicer `orcaslicer_version` (2.5.4, as on the owner's desktop),
   the AppImage downloaded from the GitHub release, checked against `orcaslicer_sha256`, unpacked with its own
   `--appimage-extract` (no FUSE) in a staging folder, moved into place, made root's and readable for all (the

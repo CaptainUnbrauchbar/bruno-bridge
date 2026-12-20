@@ -13,7 +13,8 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { gunzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
 import { allow } from '../lib/auth.ts';
 import { payloadTooLarge, unavailable } from '../lib/errors.ts';
 import { requestMessages } from '../lib/language.ts';
@@ -46,6 +47,9 @@ export const SLICING_ROLES = ['admin'] as const;
 
 /** The body of a start is a few hundred bytes. */
 const MAX_BODY_BYTES = 4096;
+/** A preview is a few megabytes unpacked; more than this is no file the bridge wrote. */
+const MAX_PREVIEW_BYTES = 256 * 1024 * 1024;
+const gunzipAsync = promisify(gunzip);
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 const offResponse = {
@@ -252,7 +256,9 @@ export function slicingRoutes({ slicing, defaultLanguage }: SlicingRouteDeps) {
         Vary: 'Accept-Encoding',
       };
       const gzip = /\bgzip\b/i.test(c.req.header('Accept-Encoding') ?? '');
-      const body = new Uint8Array(gzip ? stored : gunzipSync(stored));
+      const body = new Uint8Array(
+        gzip ? stored : await gunzipAsync(stored, { maxOutputLength: MAX_PREVIEW_BYTES }),
+      );
       return c.body(body, 200, gzip ? { ...headers, 'Content-Encoding': 'gzip' } : headers);
     },
   );

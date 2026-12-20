@@ -3223,9 +3223,16 @@ when they need it. Read the section of the area you change; keep it current in t
     its content (a binary STL has the size its triangle count says, an ASCII one starts with `solid`); at most
     64 MiB (the app takes models up to 50 MB), by the size the app names, by `Content-Length` and while the file
     arrives. The contract for the app is in `../docs/BRIDGE_APP_CHANNEL.md` (section 12).
-  - **The work folder** `<SLICER_WORK_DIR>/<id>/` (`<id>` a UUID): the bridge makes it and `in/` for the group
-    (setgid, whatever its umask), the unit makes `out/` and hands everything back to the folder's owner when it
-    ends. `in/job.json` is what the unit reads, and it refuses a key it does not know:
+  - **The work folder** `<SLICER_WORK_DIR>/<id>/` (`<id>` a UUID): the bridge makes it and `in/` with mode 2750
+    (setgid, whatever its umask) – the group reads and passes through, **only the bridge writes** into the folder
+    and into `in/`. The wrapper makes `out/` and its data folder as root, so OrcaSlicer's account never needs to
+    write into `<id>/` itself, and cannot rename `in/` or `out/` and put a link in their place; the unit hands
+    `out/` back to the folder's owner when it ends. **What comes back in `out/` is read as something that may be
+    planted** (OrcaSlicer read a stranger's model): `in/` and `out/` have to be folders of their own (`lstat`, no
+    link), a file is opened with `O_NOFOLLOW` and has to be a plain file, `exit_code`, `result.json` and the end of
+    `run.log` are read up to a size, the sliced file is the one plain `.gcode.3mf` there and is read through a
+    checked handle, and a link named like a slicing in the work folder is removed as a link, never followed.
+    `in/job.json` is what the unit reads, and it refuses a key it does not know:
     `{ "model": "model.stl", "machine", "process", "filament": "filament.json", "rotate": { "x", "y", "z" },
     "orient", "bed_type", "thumbnails": true, "filament_colour" }`. A preset is named by its file, `<name>.json`:
     a plain name is looked up in `in/`, then in the server's presets, then the desktop's; one with folders (three
@@ -3245,10 +3252,11 @@ when they need it. Read the section of the area you change; keep it current in t
     names the printer preset or its system preset, else when the system preset it builds on ends in `@BBL P2S`
     (other nozzles carry theirs); the layer height is the preset's own, else the one in that system preset's name;
     `supports` is `enable_support` from the files, `false` when they leave it to the system preset. The id is
-    `<source>:<preset name>`; a desktop preset with the name of a server preset is not listed (the unit would find
-    the server's file first), nor is a file the unit would not take by its name (hidden, with a `;`, not ending in
-    `.json`, longer than 200 characters). The command line resolves `inherits` itself, so the bridge flattens
-    nothing.
+    `<source>:<preset name>`; a desktop preset with the name of a server preset is not listed, nor is a file the
+    unit would not take by its name (hidden, with a `;`, not ending in `.json`, longer than 200 characters), nor one
+    the unit would resolve to another file: a desktop file at a path the server's folder has as well (the unit finds
+    the server's first), and a top-level `job.json` or `filament.json` (the unit looks into the slicing's own `in/`
+    before anything else). The command line resolves `inherits` itself, so the bridge flattens nothing.
   - **The filament:** the slicing names a slot (`target`, as a job's `filament_overrides` do). What is in it comes
     from what the printer reports of the slot first (the pre-flight compares the file with that) and from the spool
     the bridge assigned, while that spool's material is the slot's. The bridge writes a preset of its own for the
@@ -3275,7 +3283,13 @@ when they need it. Read the section of the area you change; keep it current in t
     (`[systemd-run] Finished with result: …`, `readRunNotes`) – `oom-kill`, the unit's memory limit, is
     `too_complex`, `signal`, a crash, `slicing_failed` (systemd-run answers 1 and 255 for them; **taken from
     systemd's behaviour, not yet seen on the server**); for a command without that summary a byte of 128 plus a
-    signal's number says the same. The bridge's own limit
+    signal's number says the same. **A waiting `systemctl` that a signal ended** before the unit left a code is
+    no failure of the server: systemd stops the bridge's unit with a signal to every process in it, so at a restart
+    of the bridge (a deploy) the waiting command dies with it, often before the bridge's own shutdown reaches the
+    slicing. The runner then stops the unit and the run is `interrupted` – never `slicer_unavailable`, and never a
+    unit that slices on for its 900 s (the unit keeps its own end only if it had just ended by itself). The bridge's
+    unit keeps systemd's default `KillMode`: the code handles either order, and another mode would change how the
+    bridge's other children end. The bridge's own limit
     and a missing or unreadable result are `timeout` and `result_invalid`. An error carries its code, a text in
     the reader's language, OrcaSlicer's own text as `detail` and the code as `exit_code`. Stopping (a cancel, the
     limit, the bridge's stop, a leftover of a restart) always runs the stop command as well: ending the `systemctl`
@@ -3309,6 +3323,16 @@ when they need it. Read the section of the area you change; keep it current in t
     808,000 triangles with supports, 24 MB of G-code, becomes 1.5 MB (1.0 MB gzipped, 505,000 segments) in 0.36 s
     on the development machine. Stored gzipped as `DATA_DIR/previews/<id>.blp.gz` and sent with
     `Content-Encoding: gzip` to a client that accepts it; it never changes (`Cache-Control: immutable`).
+    **The converter runs inside the bridge, on G-code that came out of a stranger's model, so nothing it reads
+    grows without a bound and nothing it does holds the event loop:** a line over 4096 characters is skipped
+    (also one that never ends), a path is closed and begun again every 1024 points (the pieces join without a gap;
+    simplifying takes time with the square of the points where none can go, so a path of 100,000 would hold the
+    bridge for seconds), an arc becomes at most 2048 pieces and one around a centre out of this world a straight
+    line, a move beyond 100 m is none, a file of more than 100,000 layers gets no preview. The budget is weighed
+    after every line; reducing and writing the file give the event loop its turn every 15 ms (measured: the longest
+    block 15 ms, 6 ms while reducing), and gzip runs off the loop. The build takes an abort signal: **a bridge that
+    is stopping does not wait for a preview** – the slicing ends `done` with its job and `no_preview`, instead of
+    staying `importing` and failing as `interrupted` at the next start while its job sits in the queue.
   - **API** (all `allow('admin')`: the app's browser reaches the bridge over the VPN, as for the extended control;
     the panel and the slicer's key get none of it): `GET /api/slicing/profiles`; `POST /api/slicings`
     (`request_id`, `file_id`, `profile_id`, `target`, `rotate`, `orient`; 202 with the slicing, the rest in the
@@ -3326,7 +3350,11 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Start and stop:** at its start the bridge fails what a restart cut off (`interrupted`), runs the stop command
     for it and for every folder of a slicing left in the work folder, removes those folders (never one whose name
     is no slicing's id) and previews no row names; a new slicing waits for that. At its stop the slicing under way
-    is stopped and ends `interrupted` (the shutdown step `slicing`, before the app access and the database).
+    is stopped and ends `interrupted` (the shutdown step `slicing`, before the app access and the database); one
+    whose result is already being imported ends `done` without its preview. On the server the role `orcaslicer`
+    restarts the bridge when it adds the bridge's account to the slicer's group or creates the work folder (a
+    running process keeps its groups, and the unit's `ReadWritePaths` is fixed at its start) – a fresh install, where
+    the role `bridge` ran first; a run that changes neither restarts nothing.
   - **Mock** (`src/adapters/slicer/mock.ts`, with `MOCK_HARDWARE=true` and in every test): it reads the work folder
     as the unit does – refusing an unknown key of `job.json`, a model other than `model.stl`, a preset reference the
     unit would not take, a preset it does not find or one without `name`, `version` and `"from": "User"` with 125

@@ -569,12 +569,15 @@ function openSlicing(): SlicingService | null {
     slots: () => slots.list(),
     freshSpools: () => spools.fresh(),
   });
-  // What a restart left behind goes first; the mock brings its own presets into an empty folder. Neither can fail
-  // the start: `recover` logs what it could not do.
-  const prepared = slicer.kind === 'mock' ? seedMockPresets(slicer.baseDir) : Promise.resolve();
-  void prepared
-    .catch((err: unknown) => log.warn('The presets of the mock slicer could not be written', { err }))
-    .then(() => service.recover());
+  // What a restart left behind goes first, and at once: a slicing started from now on waits for it instead of being
+  // taken for a leftover. The mock then brings its own presets into an empty folder. Neither can fail the start:
+  // `recover` logs what it could not do.
+  const recovered = service.recover();
+  if (slicer.kind === 'mock') {
+    void recovered
+      .then(() => seedMockPresets(slicer.baseDir))
+      .catch((err: unknown) => log.warn('The presets of the mock slicer could not be written', { err }));
+  }
   return service;
 }
 const slicing = openSlicing();
