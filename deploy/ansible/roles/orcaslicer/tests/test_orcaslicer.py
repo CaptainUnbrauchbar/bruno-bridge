@@ -55,6 +55,9 @@ class ParseJob(unittest.TestCase):
         self.assertEqual(job["rotate"], {"x": 90, "y": -45.5, "z": 0})
         self.assertEqual(job["filament_colour"], "#1A2b3C")
 
+    def test_preset_in_a_subfolder(self):
+        self.assertEqual(slice_.parse_job(job_bytes(filament="base/My PLA.json"))["filament"], "base/My PLA.json")
+
     def test_refusals(self):
         cases = {
             "not json": b"{",
@@ -64,7 +67,10 @@ class ParseJob(unittest.TestCase):
             "duplicate key": b'{"model":"model.stl","model":"model.3mf","machine":"m.json","process":"p.json",'
                              b'"filament":"f.json"}',
             "other model": job_bytes(model="../model.stl"),
-            "folder in preset": job_bytes(machine="../m.json"),
+            "parent folder": job_bytes(machine="../m.json"),
+            "hidden folder": job_bytes(filament=".base/f.json"),
+            "too deep": job_bytes(filament="a/b/c/d/f.json"),
+            "absolute": job_bytes(filament="/f.json"),
             "semicolon": job_bytes(process="a;b.json"),
             "hidden preset": job_bytes(process=".p.json"),
             "no .json": job_bytes(filament="filament"),
@@ -193,6 +199,9 @@ class Files(unittest.TestCase):
         (self.root / "profiles/process/p.json").write_bytes(self.preset("desktop process", "process"))
         (self.root / "base/process/.hidden.json").write_bytes(b"x")
         (self.work / "in/filament.json").write_bytes(self.preset("spool", "filament"))
+        (self.root / "profiles/filament/base").mkdir()
+        (self.root / "profiles/filament/base/made.json").write_bytes(self.preset("made", "filament"))
+        os.symlink(self.root / "base", self.root / "profiles/filament/linked")
         (self.work / "in/model.stl").write_bytes(b"solid x\nendsolid x\n")
         job = slice_.parse_job(job_bytes())
         self.run_compose(job)
@@ -202,6 +211,8 @@ class Files(unittest.TestCase):
         self.assertEqual(json.loads((user / "process/p.json").read_text())["name"], "desktop process")
         self.assertFalse((user / "process/.hidden.json").exists())
         self.assertEqual(json.loads((user / "filament/filament.json").read_text())["name"], "spool")
+        self.assertEqual(json.loads((user / "filament/base/made.json").read_text())["name"], "made")
+        self.assertFalse((user / "filament/linked").exists())
         self.assertEqual((self.work / "datadir/input/model.stl").read_bytes(), b"solid x\nendsolid x\n")
         self.assertEqual(sorted(os.listdir(self.work / "datadir/system")), sorted(slice_.SYSTEM_BUNDLES))
 
@@ -214,6 +225,15 @@ class Files(unittest.TestCase):
         (self.work / "in/model.stl").write_bytes(b"x")
         with self.assertRaises(slice_.Refused):
             self.run_compose(slice_.parse_job(job_bytes()))
+
+    def test_preset_from_a_subfolder_of_profiles(self):
+        (self.root / "base/machine/m.json").write_bytes(self.preset("m", "machine"))
+        (self.root / "base/process/p.json").write_bytes(self.preset("p", "process"))
+        (self.root / "profiles/filament/base").mkdir()
+        (self.root / "profiles/filament/base/made.json").write_bytes(self.preset("made", "filament"))
+        (self.work / "in/model.stl").write_bytes(b"x")
+        self.run_compose(slice_.parse_job(job_bytes(filament="base/made.json")))
+        self.assertTrue((self.work / "datadir/user/default/filament/base/made.json").exists())
 
     def test_missing_preset_is_refused(self):
         (self.work / "in/model.stl").write_bytes(b"x")
@@ -245,8 +265,10 @@ class HookRules(unittest.TestCase):
     def test_paths(self):
         self.assertIsNone(hook.check_path("100644", "blob", "process/0.20mm Standard - x.json"))
         self.assertIsNone(hook.check_path("100644", "blob", "README.md"))
+        self.assertIsNone(hook.check_path("100644", "blob", "filament/base/My PLA.json"))
         for path, mode, kind in (("process/a.info", "100644", "blob"), ("other/a.json", "100644", "blob"),
-                                 ("a.json", "100644", "blob"), ("process/sub/a.json", "100644", "blob"),
+                                 ("a.json", "100644", "blob"), ("process/.sub/a.json", "100644", "blob"),
+                                 ("process/a/b/c/d/e.json", "100644", "blob"),
                                  ("process/.a.json", "100644", "blob"), ("process/a;b.json", "100644", "blob"),
                                  ("process/a.json", "120000", "blob"), ("process/a.json", "160000", "commit")):
             with self.subTest(path=path, mode=mode):
@@ -303,10 +325,15 @@ class HookRoundTrip(unittest.TestCase):
         self.assertIn("process/a.info", refused.stderr)
         self.commit_and_push({"process/a.info": None})
 
-        done = self.commit_and_push({"process/a.json": None, "filament/f.json": b'{"name": "f"}'})
+        done = self.commit_and_push({"process/a.json": None, "filament/base/f.json": b'{"name": "f"}'})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse((self.export / "process/a.json").exists())
-        self.assertTrue((self.export / "filament/f.json").exists())
+        self.assertTrue((self.export / "filament/base/f.json").exists())
+
+        done = self.commit_and_push({"filament/base/f.json": None})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((self.export / "filament/base").exists())
+        self.assertTrue((self.export / "filament").is_dir())
 
         other = self.commit_and_push({}, branch="other")
         self.assertNotEqual(other.returncode, 0)

@@ -80,6 +80,22 @@ ID_PATTERN = re.compile(r"[a-z0-9-]{8,64}")
 # A preset's file name: no folder, no hidden file, no control character, no ';' (it separates the presets on
 # OrcaSlicer's command line).
 PRESET_PATTERN = re.compile(r"[^./;\x00-\x1f\x7f][^/;\x00-\x1f\x7f]{0,195}\.json")
+# The desktop's user folder may have subfolders (filament/base/ for "Create filament"): the same rules, at most
+# three deep. The profile repository's hook applies the same ones.
+FOLDER_PATTERN = re.compile(r"[^./;\x00-\x1f\x7f][^/;\x00-\x1f\x7f]{0,99}")
+MAX_DEPTH = 3
+
+
+def is_preset_path(path):
+    """A preset's path below its type folder: [<folder>/...]<name>.json."""
+    if not isinstance(path, str):
+        return False
+    parts = path.split("/")
+    return (
+        len(parts) <= MAX_DEPTH + 1
+        and PRESET_PATTERN.fullmatch(parts[-1]) is not None
+        and all(FOLDER_PATTERN.fullmatch(folder) for folder in parts[:-1])
+    )
 
 JOB_MAX_BYTES = 64 * 1024
 PRESET_MAX_BYTES = 1024 * 1024
@@ -168,8 +184,8 @@ def parse_job(raw):
         raise Refused(f"job.json: model must be one of {', '.join(MODEL_NAMES)}")
     for kind in PRESET_TYPES:
         name = result[kind]
-        if not isinstance(name, str) or not PRESET_PATTERN.fullmatch(name):
-            raise Refused(f"job.json: {kind} is not a preset file name (<name>.json, no '/', ';' or leading '.')")
+        if not is_preset_path(name):
+            raise Refused(f"job.json: {kind} is not a preset path ([<folder>/]<name>.json, no ';' or leading '.')")
 
     rotate = result["rotate"]
     if not isinstance(rotate, dict) or set(rotate) - {"x", "y", "z"}:
@@ -388,13 +404,63 @@ def chown_tree(dir_fd, uid, gid):
             os.chown(name, uid, gid, dir_fd=root_fd, follow_symlinks=False)
 
 
-def list_presets(type_fd):
-    """The preset files of one folder of base/ or profiles/: regular *.json files, no hidden ones."""
-    names = []
-    for entry in os.scandir(type_fd):
-        if PRESET_PATTERN.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
-            names.append(entry.name)
-    return sorted(names)
+def collect_presets(dir_fd, prefix="", depth=0):
+    """{relative path: bytes} of a type folder of base/ or profiles/ and its subfolders: regular *.json files, no
+    hidden ones, no links followed. An odd file is left out: only the selected preset must be right."""
+    found = {}
+    for entry in sorted(os.scandir(dir_fd), key=lambda e: e.name):
+        if entry.is_dir(follow_symlinks=False):
+            if depth < MAX_DEPTH and FOLDER_PATTERN.fullmatch(entry.name):
+                sub_fd = open_dir(entry.name, dir_fd)
+                try:
+                    found.update(collect_presets(sub_fd, f"{prefix}{entry.name}/", depth + 1))
+                finally:
+                    os.close(sub_fd)
+        elif PRESET_PATTERN.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
+            try:
+                found[prefix + entry.name] = read_regular(dir_fd, entry.name, PRESET_MAX_BYTES, entry.name)
+            except Refused:
+                pass
+    return found
+
+
+def read_path(dir_fd, path, limit, what):
+    """Reads <folder>/.../<name> below dir_fd, following no link on the way."""
+    parts = path.split("/")
+    fds = []
+    try:
+        current = dir_fd
+        for folder in parts[:-1]:
+            try:
+                current = open_dir(folder, current)
+            except FileNotFoundError:
+                raise Refused(f"{what} is missing") from None
+            except OSError as error:
+                raise Refused(f"{what} cannot be opened ({error.strerror})") from None
+            fds.append(current)
+        return read_regular(current, parts[-1], limit, what)
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def write_path(dir_fd, path, data, uid, gid):
+    """Writes <folder>/.../<name> below dir_fd (a folder of the data folder), replacing an earlier file."""
+    parts = path.split("/")
+    fds = []
+    try:
+        current = dir_fd
+        for folder in parts[:-1]:
+            try:
+                current = open_dir(folder, current)
+            except FileNotFoundError:
+                current = make_dir(current, folder, uid, gid)
+            fds.append(current)
+        remove_entry(current, parts[-1])
+        write_new(current, parts[-1], data, uid, gid)
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 def open_optional_dir(path, follow=True):
@@ -475,33 +541,36 @@ def append_log(out_fd, text):
         os.close(fd)
 
 
-def find_preset(kind, name, in_fd, base_fd, profiles_fd):
-    """in/, then base/<kind>/, then profiles/<kind>/: the first that has the file. Returns its bytes."""
-    try:
-        return read_regular(in_fd, name, PRESET_MAX_BYTES, f"{kind} preset {name!r} in in/")
-    except Refused as error:
-        if "is missing" not in str(error):
-            raise
+def find_preset(kind, path, in_fd, base_fd, profiles_fd):
+    """in/ (a plain file name only), then base/<kind>/<path>, then profiles/<kind>/<path>: the first that has the
+    file. Returns its bytes."""
+    places = []
+    if "/" not in path:
+        places.append((in_fd, "in/"))
     for root_fd, label in ((base_fd, "base"), (profiles_fd, "profiles")):
         if root_fd is None:
             continue
         try:
-            type_fd = open_dir(kind, root_fd, follow=True)
+            places.append((open_dir(kind, root_fd, follow=True), f"{label}/{kind}/"))
         except (FileNotFoundError, NotADirectoryError):
             continue
-        try:
-            return read_regular(type_fd, name, PRESET_MAX_BYTES, f"{kind} preset {name!r} in {label}/")
-        except Refused as error:
-            if "is missing" not in str(error):
-                raise
-        finally:
-            os.close(type_fd)
-    raise Refused(f"{kind} preset {name!r} is in none of in/, base/{kind}/, profiles/{kind}/")
+    try:
+        for place_fd, label in places:
+            try:
+                return read_path(place_fd, path, PRESET_MAX_BYTES, f"{kind} preset {path!r} in {label}")
+            except Refused as error:
+                if "is missing" not in str(error):
+                    raise
+    finally:
+        for place_fd, _label in places:
+            if place_fd != in_fd:
+                os.close(place_fd)
+    raise Refused(f"{kind} preset {path!r} is in none of in/, base/{kind}/, profiles/{kind}/")
 
 
 def compose(job, run, in_fd, orca_uid, slicer_gid):
-    """work/<id>/datadir: system/ with the bundles, user/default/<kind>/ with profiles, then base, then the job's
-    presets (a later one wins over an earlier one of the same file name), input/ with the model."""
+    """work/<id>/datadir: system/ with the bundles, user/default/<kind>/ with profiles (subfolders kept), then
+    base, then the job's presets (a later one wins over an earlier one of the same path), input/ with the model."""
     base_fd = open_optional_dir(BASE_DIR)
     profiles_fd = open_optional_dir(PROFILES_DIR)
     fds = []
@@ -536,16 +605,12 @@ def compose(job, run, in_fd, orca_uid, slicer_gid):
                 except (FileNotFoundError, NotADirectoryError):
                     continue
                 try:
-                    for name in list_presets(type_fd):
-                        try:
-                            files[name] = read_regular(type_fd, name, PRESET_MAX_BYTES, name)
-                        except Refused:
-                            pass  # an odd file of the desktop's is left out; only the selected one must be right
+                    files.update(collect_presets(type_fd))
                 finally:
                     os.close(type_fd)
             files[job[kind]] = selected[kind]
-            for name, data in files.items():
-                write_new(kind_fd, name, data, orca_uid, slicer_gid)
+            for path, data in files.items():
+                write_path(kind_fd, path, data, orca_uid, slicer_gid)
         input_fd = make_dir(data_fd, "input", orca_uid, slicer_gid)
         fds.append(input_fd)
         write_new(input_fd, job["model"], model, orca_uid, slicer_gid)

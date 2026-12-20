@@ -3,11 +3,12 @@
 # /var/lib/bruno-slicer/profiles.git; what it does depends on the name it is called by.
 """The desktop's OrcaSlicer profiles, pushed over SSH, for slicing on the server (AP-60).
 
-The repository mirrors the desktop's user folder `user/default/{machine,process,filament}/*.json`.
+The repository mirrors the desktop's user folder `user/default/{machine,process,filament}/**/*.json` (subfolders
+such as `filament/base/`, where OrcaSlicer keeps filaments made with "Create filament", included).
 
 pre-receive   refuses a push that the server would not use: a branch other than `main`, deleting `main`, or a
-              commit of `main` whose tree holds anything but `<machine|process|filament>/<name>.json` files with a
-              JSON object in them (a top-level `.gitignore`, `.gitattributes` or `README.md` is allowed and not
+              commit of `main` whose tree holds anything but `<machine|process|filament>/[<folder>/...]<name>.json`
+              files with a JSON object in them (at most three folders deep) (a top-level `.gitignore`, `.gitattributes` or `README.md` is allowed and not
               exported). Links, submodules, hidden files, other folders: refused, with the paths named.
 post-receive  exports `main` into the profiles folder (default /var/lib/bruno-slicer/profiles): every file is
               replaced through a temporary file and a rename, files no longer in `main` are removed, and nothing
@@ -24,8 +25,11 @@ PROFILES_DIR = os.environ.get("BRUNO_SLICER_PROFILES_DIR", "/var/lib/bruno-slice
 BRANCH = "refs/heads/main"
 ZERO = re.compile(r"0{40}|0{64}")
 TYPES = ("machine", "process", "filament")
-# The same rule as the slicing wrapper's for a preset's file name: no hidden file, no control character, no ';'.
+# The same rules as the slicing wrapper's: a preset's file name and its folders have no hidden name, no control
+# character and no ';'.
 NAME = re.compile(r"[^./;\x00-\x1f\x7f][^/;\x00-\x1f\x7f]{0,195}\.json")
+FOLDER = re.compile(r"[^./;\x00-\x1f\x7f][^/;\x00-\x1f\x7f]{0,99}")
+MAX_DEPTH = 3
 IGNORED = (".gitignore", ".gitattributes", "README.md")
 MAX_BYTES = 1024 * 1024
 
@@ -49,13 +53,17 @@ def check_path(mode, kind, path):
     if path in IGNORED and kind == "blob" and mode in ("100644", "100755"):
         return None
     parts = path.split("/")
-    if len(parts) != 2 or parts[0] not in TYPES:
+    if len(parts) < 2 or parts[0] not in TYPES:
         return "only machine/, process/ and filament/ with *.json files in them"
+    if len(parts) > 2 + MAX_DEPTH:
+        return f"more than {MAX_DEPTH} folders deep"
     try:
-        parts[1].encode("utf-8", "strict")
+        path.encode("utf-8", "strict")
     except UnicodeEncodeError:
-        return "the file name is not UTF-8"
-    if not NAME.fullmatch(parts[1]):
+        return "the path is not UTF-8"
+    if not all(FOLDER.fullmatch(folder) for folder in parts[1:-1]):
+        return "not a folder name (no hidden folder, no ';')"
+    if not NAME.fullmatch(parts[-1]):
         return "not a preset file name (<name>.json, no hidden file, no ';')"
     if kind != "blob" or mode not in ("100644", "100755"):
         return "not a regular file (link or submodule)"
@@ -75,15 +83,14 @@ def check_content(data):
 
 
 def wanted_files(commit):
-    """{(type, name): blob} of the commit's presets, and the problems with the reasons."""
+    """{path: blob} of the commit's presets, and the problems with the reasons."""
     files, problems = {}, []
     for mode, kind, obj, path in tree_entries(commit):
         reason = check_path(mode, kind, path)
         if reason is None and path not in IGNORED:
             reason = check_content(git("cat-file", "blob", obj, data=True))
             if reason is None:
-                kind_dir, name = path.split("/")
-                files[(kind_dir, name)] = obj
+                files[path] = obj
         if reason:
             problems.append(f"{path}: {reason}")
     return files, problems
@@ -108,34 +115,42 @@ def pre_receive(lines):
 
 
 def export(commit, target):
+    """Mirrors the presets of `main` into target: changed files through a temporary file and a rename, files and
+    folders no longer in `main` removed (also anything else found there), nothing else touched."""
     files, _problems = wanted_files(commit)  # pre-receive refused problems already; skip any defensively
     os.umask(0o027)
     written = removed = 0
-    for kind in TYPES:
-        folder = os.path.join(target, kind)
+    for path in sorted(files):
+        destination = os.path.join(target, *path.split("/"))
+        folder = os.path.dirname(destination)
         os.makedirs(folder, mode=0o2750, exist_ok=True)
-        keep = {name for (k, name) in files if k == kind}
-        for name in sorted(keep):
-            data = git("cat-file", "blob", files[(kind, name)], data=True)
-            path = os.path.join(folder, name)
-            try:
-                with open(path, "rb") as current:
-                    if current.read() == data:
-                        continue
-            except FileNotFoundError:
-                pass
-            temporary = os.path.join(folder, f".{name}.tmp")
-            with open(temporary, "wb") as out:
-                out.write(data)
-            os.chmod(temporary, 0o640)
-            os.replace(temporary, path)
-            written += 1
-        for entry in os.listdir(folder):
-            if entry not in keep:
-                path = os.path.join(folder, entry)
-                if os.path.isfile(path) or os.path.islink(path):
-                    os.unlink(path)
+        data = git("cat-file", "blob", files[path], data=True)
+        try:
+            with open(destination, "rb") as current:
+                if current.read() == data:
+                    continue
+        except FileNotFoundError:
+            pass
+        temporary = os.path.join(folder, f".{os.path.basename(destination)}.tmp")
+        with open(temporary, "wb") as out:
+            out.write(data)
+        os.chmod(temporary, 0o640)
+        os.replace(temporary, destination)
+        written += 1
+    keep = {os.path.join(target, *path.split("/")) for path in files}
+    for kind in TYPES:
+        top = os.path.join(target, kind)
+        os.makedirs(top, mode=0o2750, exist_ok=True)
+        for root, dirs, names, in_fd in os.fwalk(top, topdown=False):
+            for name in names:
+                if os.path.join(root, name) not in keep:
+                    os.unlink(name, dir_fd=in_fd)
                     removed += 1
+            for name in dirs:
+                try:
+                    os.rmdir(name, dir_fd=in_fd)  # only if empty
+                except OSError:
+                    pass
     print(f"bruno-slicer: profiles exported ({len(files)} presets, {written} written, {removed} removed)")
 
 

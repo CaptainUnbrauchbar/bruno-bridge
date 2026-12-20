@@ -225,7 +225,10 @@
 
 - name: Note the base presets of the role
   ansible.builtin.set_fact:
-    orcaslicer_role_presets: "{{ query('ansible.builtin.fileglob', role_path ~ '/files/presets/*/*.json') }}"
+    # fileglob takes a wildcard in the file name only, so one query per folder (the role has no filament preset).
+    orcaslicer_role_presets: >-
+      {{ query('ansible.builtin.fileglob', role_path ~ '/files/presets/machine/*.json')
+         + query('ansible.builtin.fileglob', role_path ~ '/files/presets/process/*.json') }}
 
 - name: Install the base presets
   ansible.builtin.copy:
