@@ -394,6 +394,8 @@ export const de = {
       `Auf dem Server fehlt das Druckerprofil für den P2S mit der ${diameter.replace('.', ',')}-mm-${highFlow ? 'High-Flow-' : ''}Düse, deshalb kann dafür nichts geslict werden.`,
     nozzleUnknown:
       'Die Bridge weiß nicht, welche Düse im Drucker ist. Schalte den Drucker ein und warte, bis er seine Düse meldet: Das Modell wird für sie geslict.',
+    nozzleKindUnknown: (diameter: string) =>
+      `Der Drucker meldet eine ${diameter.replace('.', ',')}-mm-Düse einer Art, die die Bridge nicht lesen kann: Sie weiß nicht, ob es eine Standard- oder eine High-Flow-Düse ist. Dafür kann nichts geslict werden.`,
     profileWrongNozzle: (diameter: string) =>
       `Dieses Profil ist nicht für die Düse im Drucker (${diameter.replace('.', ',')} mm). Wähle eines der Profile, die dafür aufgelistet sind.`,
     unknownProfile: 'Dieses Profil gibt es nicht mehr, oder es passt nicht zum Drucker. Wähle ein anderes.',

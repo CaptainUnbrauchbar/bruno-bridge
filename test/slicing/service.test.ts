@@ -718,16 +718,24 @@ describe('what is refused before a slicing begins', () => {
   });
 
   it.each([
-    ['the printer never reported a nozzle', { diameter_mm: null, flow: null, known: false }],
-    ['the nozzle is of a kind the bridge cannot read', { diameter_mm: 0.4, flow: null, known: false }],
-  ] as const)('is every slicing while %s, with a code of its own', async (_name, unknown) => {
+    [
+      'the printer never reported a nozzle',
+      { diameter_mm: null, flow: null, known: false },
+      'does not know which nozzle is in the printer',
+    ],
+    [
+      'the nozzle is of a kind the bridge cannot read',
+      { diameter_mm: 0.8, flow: null, known: false },
+      'The printer reports a 0.8 mm nozzle of a kind the bridge cannot read',
+    ],
+  ] as const)('is every slicing while %s, with a code of its own', async (_name, unknown, says) => {
     nozzle = unknown;
 
     const error = await refusal();
 
     expect(error).toMatchObject({ status: 409, code: 'conflict' });
     expect(error.details?.map((detail) => detail.path)).toEqual(['slicing.nozzle_unknown']);
-    expect(error.message).toContain('does not know which nozzle is in the printer');
+    expect(error.message).toContain(says);
     expect(await service.profiles()).toEqual({
       profiles: [],
       nozzle: unknown,

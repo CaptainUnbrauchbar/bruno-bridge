@@ -3324,7 +3324,8 @@ when they need it. Read the section of the area you change; keep it current in t
     with real hardware every status report is looked at and a change written, with the simulation the reading is
     looked at when a slicing asks. A report that names a diameter and a code the bridge cannot read keeps the
     diameter with no flow type – the one of the nozzle before is never carried over. **Known** means a diameter
-    and a flow type: without both nothing is listed and a start is refused (`slicing.nozzle_unknown`). The nozzle
+    and a flow type: without both nothing is listed and a start is refused (`slicing.nozzle_unknown`; its text
+    says which of the two it is – no nozzle reported yet, or one of a kind the bridge cannot read). The nozzle
     is read at every list and at every start, and a slicing keeps what it was sliced for
     (`nozzle: { diameter_mm, flow }`; a row from before shows the 0.4 mm standard nozzle, which every slicing was
     for then). In the moments after a reconnect the reading may still show the nozzle of before the outage; a model

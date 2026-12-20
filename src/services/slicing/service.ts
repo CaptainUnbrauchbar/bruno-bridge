@@ -719,7 +719,16 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         // not known – never reported, or of a kind the bridge cannot read – is no nozzle to slice for.
         const nozzleState = options.nozzle();
         const nozzle = nozzleOf(nozzleState);
-        if (!nozzle) throw refusal('nozzle_unknown', (m) => m.slicing.nozzleUnknown);
+        if (!nozzle) {
+          // Two reasons, one code: no nozzle was ever reported, or one of a kind the bridge cannot read.
+          const diameter = nozzleState.diameter_mm;
+          throw refusal(
+            'nozzle_unknown',
+            diameter === null
+              ? (m) => m.slicing.nozzleUnknown
+              : (m) => m.slicing.nozzleKindUnknown(millimetres(diameter)),
+          );
+        }
         const library = await readPresetLibrary(dirs);
         const machine = machinePreset(library, nozzle);
         if (!machine) {
