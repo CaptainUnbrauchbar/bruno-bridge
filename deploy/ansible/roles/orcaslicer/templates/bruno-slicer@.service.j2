@@ -6,6 +6,8 @@
 [Unit]
 Description=bruno slicing job %i
 Documentation=file://{{ bridge_install_dir | default('/opt/bruno-bridge') }}/current/docs/ARCHITECTURE.md
+# A failed instance is unloaded when it ends: no list of failed units after refused or cancelled jobs.
+CollectMode=inactive-or-failed
 
 [Service]
 Type=oneshot
@@ -19,8 +21,6 @@ TimeoutStartSec={{ orcaslicer_runtime_max_sec | int + 300 }}
 # A stop (the bridge's cancel) reaches the wrapper, which stops OrcaSlicer's own unit; this catches the rest
 # (the wrapper killed before it could). Quiet when there is nothing to stop.
 ExecStopPost=-/bin/sh -c 'if systemctl --quiet is-active bruno-slicer-orca-%i.service; then systemctl stop --no-block bruno-slicer-orca-%i.service; fi'
-# A failed instance is forgotten when it ends, so the same id can be started again.
-CollectMode=inactive-or-failed
 SyslogIdentifier=bruno-slicer
 PrivateTmp=yes
 ProtectHome=yes
