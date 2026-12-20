@@ -16,3 +16,7 @@ bridge_env_file: /etc/bruno-bridge/bridge.env
 
 # Name of the bridge's systemd unit (without .service).
 bridge_service: bruno-bridge
+
+# Slicing on the server (AP-60): one folder per slicing, written by the bridge, read by the slicing wrapper (roles
+# bridge and orcaslicer; the interface in docs/ARCHITECTURE.md, "Slicing on the server").
+slicer_work_dir: /var/lib/bruno-slicer/work

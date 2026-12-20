@@ -1,0 +1,334 @@
+---
+# Slicing on the server (AP-60). See README.md, "orcaslicer", and docs/ARCHITECTURE.md, "Slicing on the server".
+
+- name: Install what OrcaSlicer's command line and its pictures need
+  ansible.builtin.apt:
+    name: '{{ orcaslicer_packages }}'
+    state: present
+    install_recommends: false
+
+# Accounts ------------------------------------------------------------------------------------------------------
+
+- name: Create the slicer group
+  ansible.builtin.group:
+    name: '{{ orcaslicer_group }}'
+    system: true
+
+- name: Create the account OrcaSlicer runs as
+  ansible.builtin.user:
+    name: '{{ orcaslicer_user }}'
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+    comment: OrcaSlicer for bruno
+    groups: ['{{ orcaslicer_group }}']
+    append: true
+
+- name: Read the list of local accounts
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Check that the bridge's account and the profile repository's owner exist
+  ansible.builtin.assert:
+    that:
+      - bridge_user in getent_passwd
+      - orcaslicer_profiles_user | length > 0
+      - orcaslicer_profiles_user != 'root'
+      - orcaslicer_profiles_user in getent_passwd
+    fail_msg: >-
+      The role needs the bridge's account '{{ bridge_user }}' (run the role bridge first) and a login other than
+      root for the profile repository (orcaslicer_profiles_user is '{{ orcaslicer_profiles_user }}'; run the
+      playbook as the server's admin, or set it with -e).
+    quiet: true
+
+# The running bridge sees the group after its next restart (the next deploy of the bridge).
+- name: Let the bridge's account read the presets and write the work folder
+  ansible.builtin.user:
+    name: '{{ bridge_user }}'
+    groups: ['{{ orcaslicer_group }}']
+    append: true
+
+# OrcaSlicer, unpacked once from the AppImage (no FUSE) -----------------------------------------------------------
+
+- name: Note the version folder
+  ansible.builtin.set_fact:
+    orcaslicer_version_dir: '{{ orcaslicer_install_root }}/{{ orcaslicer_version }}'
+    orcaslicer_staging_dir: '{{ orcaslicer_install_root }}/.staging-{{ orcaslicer_version }}'
+
+- name: Create the folder for OrcaSlicer
+  ansible.builtin.file:
+    path: '{{ orcaslicer_install_root }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Look for a finished installation of this version
+  ansible.builtin.stat:
+    path: '{{ orcaslicer_version_dir }}/.install-complete'
+  register: orcaslicer_marker
+
+- name: Say which version check mode would install
+  ansible.builtin.debug:
+    msg: 'A real run downloads and unpacks OrcaSlicer {{ orcaslicer_version }}.'
+  when: ansible_check_mode and not orcaslicer_marker.stat.exists
+
+- name: Install OrcaSlicer {{ orcaslicer_version }}
+  when: not orcaslicer_marker.stat.exists and not ansible_check_mode
+  block:
+    - name: Remove a half-done installation of this version
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - '{{ orcaslicer_staging_dir }}'
+        - '{{ orcaslicer_version_dir }}'
+
+    - name: Create the staging folder
+      ansible.builtin.file:
+        path: '{{ orcaslicer_staging_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Download the AppImage and check its SHA-256
+      ansible.builtin.get_url:
+        url: '{{ orcaslicer_url }}'
+        dest: '{{ orcaslicer_staging_dir }}/OrcaSlicer.AppImage'
+        checksum: 'sha256:{{ orcaslicer_sha256 }}'
+        owner: root
+        group: root
+        mode: '0700'
+        timeout: 120
+      register: orcaslicer_download
+      retries: 3
+      delay: 10
+      until: orcaslicer_download is succeeded
+
+    # The AppImage's runtime unpacks itself into squashfs-root/ of the current folder, without FUSE.
+    - name: Unpack the AppImage
+      ansible.builtin.command:
+        argv: ['{{ orcaslicer_staging_dir }}/OrcaSlicer.AppImage', --appimage-extract]
+        chdir: '{{ orcaslicer_staging_dir }}'
+        creates: '{{ orcaslicer_staging_dir }}/squashfs-root/AppRun'
+
+    - name: Create the version folder
+      ansible.builtin.file:
+        path: '{{ orcaslicer_version_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Move the unpacked files into the version folder
+      ansible.builtin.command:
+        argv: [mv, '{{ orcaslicer_staging_dir }}/squashfs-root', '{{ orcaslicer_version_dir }}/squashfs-root']
+        creates: '{{ orcaslicer_version_dir }}/squashfs-root/AppRun'
+
+    # The unpacked tree keeps the AppImage's modes (its top folder 0700). Readable for all, so that orca runs it
+    # and the bridge reads resources/printers/bambu_filament_ids.json; writable for root only.
+    - name: Make the files root's and readable for all
+      ansible.builtin.command:
+        argv:
+          [
+            sh,
+            -c,
+            'chown -R root:root "$1" && chmod -R u+rwX,go+rX,go-w "$1"',
+            sh,
+            '{{ orcaslicer_version_dir }}/squashfs-root',
+          ]
+      changed_when: true
+
+    - name: Remove the staging folder
+      ansible.builtin.file:
+        path: '{{ orcaslicer_staging_dir }}'
+        state: absent
+
+- name: Create the machine_full folder
+  ansible.builtin.file:
+    path: '{{ orcaslicer_version_dir }}/squashfs-root/resources/profiles/BBL/machine_full'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Add the printer's model id that the command line misses
+  ansible.builtin.copy:
+    dest: '{{ orcaslicer_version_dir }}/squashfs-root/resources/profiles/BBL/machine_full/{{ item.printer_model }}.json'
+    content: '{{ {"model_id": item.model_id} | to_json }}{{ "\n" }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop: '{{ orcaslicer_machine_full }}'
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Mark the installation as finished
+  ansible.builtin.copy:
+    dest: '{{ orcaslicer_version_dir }}/.install-complete'
+    content: '{{ orcaslicer_version }} {{ orcaslicer_sha256 }}{{ "\n" }}'
+    owner: root
+    group: root
+    mode: '0644'
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Link the current version
+  ansible.builtin.file:
+    src: '{{ orcaslicer_version }}'
+    dest: '{{ orcaslicer_install_root }}/current'
+    state: link
+    owner: root
+    group: root
+    force: true
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# Folders and the base presets -------------------------------------------------------------------------------------
+
+- name: Create the slicer's folders
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: directory
+    owner: '{{ item.owner }}'
+    group: '{{ orcaslicer_group }}'
+    mode: '{{ item.mode }}'
+  loop:
+    # 0755: the admin reaches profiles.git and profiles/ through it; each folder below guards itself.
+    - { path: '{{ orcaslicer_data_dir }}', owner: root, mode: '0755' }
+    - { path: '{{ orcaslicer_data_dir }}/base', owner: root, mode: '0750' }
+    - { path: '{{ orcaslicer_data_dir }}/base/machine', owner: root, mode: '0750' }
+    - { path: '{{ orcaslicer_data_dir }}/base/process', owner: root, mode: '0750' }
+    - { path: '{{ orcaslicer_data_dir }}/base/filament', owner: root, mode: '0750' }
+    # The bridge creates one folder per slicing in it; setgid, so that they belong to the group and orca reaches
+    # them.
+    - { path: '{{ slicer_work_dir }}', owner: '{{ bridge_user }}', mode: '2750' }
+    # Written by the profile repository's hook as the admin; setgid for the group.
+    - { path: '{{ orcaslicer_data_dir }}/profiles', owner: '{{ orcaslicer_profiles_user }}', mode: '2750' }
+    - {
+        path: '{{ orcaslicer_data_dir }}/profiles/machine',
+        owner: '{{ orcaslicer_profiles_user }}',
+        mode: '2750',
+      }
+    - {
+        path: '{{ orcaslicer_data_dir }}/profiles/process',
+        owner: '{{ orcaslicer_profiles_user }}',
+        mode: '2750',
+      }
+    - {
+        path: '{{ orcaslicer_data_dir }}/profiles/filament',
+        owner: '{{ orcaslicer_profiles_user }}',
+        mode: '2750',
+      }
+  loop_control:
+    label: '{{ item.path }}'
+
+- name: Note the base presets of the role
+  ansible.builtin.set_fact:
+    # fileglob takes a wildcard in the file name only, so one query per folder (the role has no filament preset).
+    orcaslicer_role_presets: >-
+      {{ query('ansible.builtin.fileglob', role_path ~ '/files/presets/machine/*.json')
+         + query('ansible.builtin.fileglob', role_path ~ '/files/presets/process/*.json') }}
+
+- name: Install the base presets
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ orcaslicer_data_dir }}/base/{{ item | dirname | basename }}/{{ item | basename }}'
+    owner: root
+    group: '{{ orcaslicer_group }}'
+    mode: '0640'
+  loop: '{{ orcaslicer_role_presets }}'
+  loop_control:
+    label: '{{ item | dirname | basename }}/{{ item | basename }}'
+
+- name: Find base presets the role no longer has
+  ansible.builtin.find:
+    paths:
+      - '{{ orcaslicer_data_dir }}/base/machine'
+      - '{{ orcaslicer_data_dir }}/base/process'
+      - '{{ orcaslicer_data_dir }}/base/filament'
+    hidden: true
+    file_type: any
+  register: orcaslicer_installed_presets
+
+- name: Remove them
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: absent
+  loop: '{{ orcaslicer_installed_presets.files }}'
+  loop_control:
+    label: '{{ item.path }}'
+  when: >-
+    (role_path ~ '/files/presets/' ~ (item.path | dirname | basename) ~ '/' ~ (item.path | basename))
+    not in orcaslicer_role_presets
+
+# The wrapper, its unit and the polkit rule -----------------------------------------------------------------------
+
+- name: Create the folder for the wrapper
+  ansible.builtin.file:
+    path: '{{ orcaslicer_lib_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the wrapper and the profile repository's hook
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ orcaslicer_lib_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [slice, profiles-hook]
+
+- name: Install the slicing unit
+  ansible.builtin.template:
+    src: bruno-slicer@.service.j2
+    dest: /etc/systemd/system/bruno-slicer@.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: orcaslicer_unit
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: orcaslicer_unit is changed
+
+# polkit watches /etc/polkit-1/rules.d and reloads rules by itself.
+- name: Install the polkit rule for the bridge's account
+  ansible.builtin.template:
+    src: bruno-slicer.rules.j2
+    dest: /etc/polkit-1/rules.d/49-bruno-slicer.rules
+    owner: root
+    group: root
+    mode: '0644'
+
+# The profile repository ------------------------------------------------------------------------------------------
+
+- name: Create the profile repository's folder
+  ansible.builtin.file:
+    path: '{{ orcaslicer_data_dir }}/profiles.git'
+    state: directory
+    owner: '{{ orcaslicer_profiles_user }}'
+    group: '{{ orcaslicer_profiles_user }}'
+    mode: '0700'
+
+- name: Create the bare profile repository
+  ansible.builtin.command:
+    argv: [git, init, --quiet, --bare, --initial-branch=main, '{{ orcaslicer_data_dir }}/profiles.git']
+    creates: '{{ orcaslicer_data_dir }}/profiles.git/HEAD'
+  become: true
+  become_user: '{{ orcaslicer_profiles_user }}'
+
+# The hooks are copies of the same script, which acts by its name (files/profiles-hook). Root's, so that a push
+# cannot change them.
+- name: Install the hooks
+  ansible.builtin.copy:
+    src: profiles-hook
+    dest: '{{ orcaslicer_data_dir }}/profiles.git/hooks/{{ item }}'
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [pre-receive, post-receive]
+  ignore_errors: '{{ ansible_check_mode }}'

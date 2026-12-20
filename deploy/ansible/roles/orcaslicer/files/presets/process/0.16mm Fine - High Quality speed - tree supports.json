@@ -1,0 +1,9 @@
+{
+  "type": "process",
+  "from": "User",
+  "name": "0.16mm Fine - High Quality speed - tree supports",
+  "inherits": "0.16mm High Quality @BBL P2S",
+  "version": "2.5.4.0",
+  "enable_support": "1",
+  "support_type": "tree(auto)"
+}

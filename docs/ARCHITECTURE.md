@@ -449,6 +449,109 @@ when they need it. Read the section of the area you change; keep it current in t
   limits. Tailscale Serve publishes the bridge at `https://<server>.<tailnet>.ts.net/` in the tailnet; the bridge
   knows nothing of it (`../docs/DECISIONS.md`, E3). A timer copies `bridge.sqlite` every night with SQLite's
   online backup into `/var/backups/bruno-bridge` and keeps 14 copies – on the server only, no copy elsewhere yet.
+- **Slicing on the server** (AP-60, the server side; role `orcaslicer`, details and checks in
+  `deploy/ansible/README.md`): OrcaSlicer's command line slices a model on the server, in a sandbox, with pictures.
+  The interface between the bridge and the server:
+  - **OrcaSlicer** 2.5.4 – the same version as on the owner's desktop, keep them equal – unpacked from the AppImage
+    into `/opt/orcaslicer/2.5.4/squashfs-root` (no FUSE), linked as `/opt/orcaslicer/current`, pinned by version and
+    SHA-256 and downloaded at deploy time (AGPL-3.0: unmodified, a separate process, never committed;
+    `../docs/OPEN_SOURCE.md`). The install is readable for all, so the bridge reads
+    `resources/printers/bambu_filament_ids.json`. The role adds `resources/profiles/BBL/machine_full/Bambu Lab
+    P2S.json` with the model id `N7`, which the command line misses since the profiles are packed into `.opc` files
+    (spike D). **A new version:** change `orcaslicer_version` and `orcaslicer_sha256` (the digest GitHub lists for
+    the AppImage asset) in `roles/orcaslicer/defaults/main.yml` when the desktop moves, check that the twelve system
+    presets below still exist under the same names (`resources/profiles/BBL/process/` at the release tag), run
+    `--tags orcaslicer`, slice each base preset once, then remove the old version folder by hand.
+  - **Accounts:** OrcaSlicer runs as `orca` (system, no login); the group `bruno-slicer` holds `bruno` and `orca`.
+  - **`/var/lib/bruno-slicer/base/{machine,process,filament}/`**: the base presets, versioned in
+    `roles/orcaslicer/files/presets/` (root:`bruno-slicer`, 0640; the role removes one it no longer has). The machine
+    preset `P2S 0.4 nozzle (server)` inherits `Bambu Lab P2S 0.4 nozzle`. Twelve process presets, each a small user
+    preset that inherits an OrcaSlicer 2.5.4 system preset for the P2S, the owner's three layer heights ("fine" is
+    0.16 mm), each at the High Quality and the Standard speed, each without and with tree supports
+    (`enable_support` `1`, `support_type` `tree(auto)`; the others set `enable_support` `0`):
+
+    | Base preset (file name without `.json`) | Inherits |
+    | --- | --- |
+    | `0.16mm Fine - High Quality speed[ - tree supports]` | `0.16mm High Quality @BBL P2S` |
+    | `0.16mm Fine - Standard speed[ - tree supports]` | `0.16mm Standard @BBL P2S` |
+    | `0.20mm Standard - High Quality speed[ - tree supports]` | `0.20mm High Quality @BBL P2S` |
+    | `0.20mm Standard - Standard speed[ - tree supports]` | `0.20mm Standard @BBL P2S` |
+    | `0.24mm Draft - High Quality speed[ - tree supports]` | `0.24mm Standard @BBL P2S`, with the High Quality speeds |
+    | `0.24mm Draft - Standard speed[ - tree supports]` | `0.24mm Standard @BBL P2S` |
+
+    2.5.4 has no `0.24mm High Quality @BBL P2S` (and no "Draft" for the P2S; its 0.24 mm preset is `0.24mm
+    Standard`), so the 0.24 mm High Quality variants set what the High Quality presets of 0.16 and 0.20 mm change
+    against their Standard ones: accelerations 4000 (outer wall 2000), outer wall 60, inner wall 150, solid and
+    sparse infill 200 mm/s, top surface 150, the overhang speeds 60/30/10/10 and gyroid infill.
+  - **`/var/lib/bruno-slicer/profiles.git`**: the bare repository the desktop pushes its OrcaSlicer user folder to
+    over SSH, as the server's admin, who owns it (to-do `slicer-profiles-sync`). Its `pre-receive` hook refuses only
+    what is unsafe, so that one odd preset never stops the sync: another branch than `main`, deleting `main`, and in
+    any new commit of the push a link, a submodule, a path with an empty, `.` or `..` part or a preset file that is
+    no JSON object (a byte order mark is fine), and at the tip a file larger than 1 MiB (its size read before its
+    content), naming the paths. Its `post-receive` hook mirrors the presets of `main` into **`/var/lib/bruno-slicer/profiles/`** (the
+    admin's, group `bruno-slicer`, files 0640): `{machine,process,filament}/[<folder>/…]<name>.json`, at most three
+    folders deep, no part with a leading `.`, a control character or `;` (it separates presets on OrcaSlicer's
+    command line), file names up to 200 characters. Anything else stays in the repository and is left out of the
+    export with a line `bruno-slicer: left out: <path> (<reason>)` in the push's output (a top-level `.gitignore`,
+    `.gitattributes` or `README.md` silently). Changed files through a temporary file and a rename, deleted ones
+    removed, empty folders too. Nothing else writes there.
+  - **`/var/lib/bruno-slicer/work/<id>/`** (`<id>` matches `^[a-z0-9-]{8,64}$`): one folder per slicing; the work
+    folder is `bruno`'s, group `bruno-slicer`, setgid. The bridge writes `in/` (`model.stl`, at most 256 MiB –
+    STL only, a 3MF is refused because it could carry project settings such as `post_process` –, `job.json`,
+    optionally `filament.json`) and deletes the folder when it is done; the slicing writes `out/` and
+    hands it to the folder's owner at the end: `model.gcode.3mf`, `plate_1.gcode`, `plate_1.statistics.json`,
+    `result.json` (OrcaSlicer's), `run.log` (OrcaSlicer's output, systemd-run's summary with the time and the memory
+    peak, and the wrapper's own lines, marked `[slice]`) and `exit_code`.
+  - **`job.json`**: `{"model": "model.stl", "machine": "<preset>", "process": "<preset>", "filament": "<preset>",
+    "rotate": {"x": 0, "y": 0, "z": 0}, "orient": false, "bed_type": "Textured PEI Plate", "thumbnails": true,
+    "filament_colour": "#RRGGBB"}`; the first four are required, the others have these defaults (no colour: the 3MF
+    says the filament preset's own). A `<preset>` is a path below the type folder, `[<folder>/…]<name>.json`: a plain
+    name is looked up in `in/`, then `base/<type>/`, then `profiles/<type>/`; one with a folder (such as
+    `base/My PLA.json`, a filament made with "Create filament") in `base/` and `profiles/` only. The preset must be a
+    JSON object with `name`, `version` (without it OrcaSlicer skips the preset silently) and `from` (`"User"` for a
+    user preset; without it OrcaSlicer ends with -5, "from unsupported", tried on the server), and of its type if it
+    says one; a byte order mark is fine. `bed_type` is one of `Cool Plate`, `Engineering Plate`, `High Temp Plate`, `Textured PEI Plate`,
+    `Textured Cool Plate`, `Supertack Plate`; the angles are degrees from -360 to 360. An unknown key is refused.
+  - **The start:** `systemctl start --wait bruno-slicer@<id>.service`, as `bruno`, without sudo: the bridge's unit
+    keeps `NoNewPrivileges`, an empty capability set and `SystemCallFilter=~@privileged`, so sudo cannot work there.
+    systemctl asks systemd over D-Bus (a Unix socket; the bridge's unit allows `AF_UNIX`), and the polkit rule
+    `/etc/polkit-1/rules.d/49-bruno-slicer.rules` lets `bruno` start and stop `bruno-slicer@<id>.service` with such
+    an id, nothing else – never a transient unit of that name (`systemd-run --unit=bruno-slicer@<id>.service` asks
+    polkit the same action, unit and verb, and would run any command as root). The rule fails closed: it allows
+    only the exact messages of a start and a stop of an existing unit (systemd 257/259, untranslated, with the
+    placeholder `$(unit)`), so a transient unit or a reworded message is refused (tried on the server); systemd
+    refuses the name anyway while the template exists. After a systemd upgrade the README's check applies. A later
+    replacement without polkit could be socket activation (`bruno-slicer.socket`, `Accept=yes`, `SocketUser=bruno`,
+    mode 0600; not built).
+    The bridge's unit has `ReadWritePaths=-/var/lib/bruno-slicer/work` for the work folder.
+    **A cancel** is `systemctl stop bruno-slicer@<id>.service`; the waiting `start` returns at once ("canceled"),
+    the `stop` once the slicing has ended, and `out/exit_code` is there after the `stop` returns. systemctl reports
+    only success or failure, so the bridge reads **`out/exit_code`**: OrcaSlicer's own exit code (0: sliced; it
+    writes `result.json` with its return code and error text), 124 the time limit, 125 a refused job (an invalid
+    id, work folder, `job.json`, preset or model; the reason is in `run.log`), 126 another slicing runs (one at a
+    time), 143 stopped, 1 the wrapper failed. Every way out writes `out/exit_code`, also a stop before OrcaSlicer
+    started; only without a work folder there is none, and the unit's journal has the reason.
+  - **The wrapper** `/usr/local/lib/bruno-slicer/slice <id>` (Python, root's; `roles/orcaslicer/files/slice`, tests
+    in `roles/orcaslicer/tests/`) is the unit's only command. It composes the data folder `work/<id>/datadir`: the
+    system bundles (`BBL.opc`, `OrcaFilamentLibrary.opc`, `Custom.opc`) in `system/`, and in `user/default/<type>/`
+    the profiles (subfolders kept), then the base presets, then the job's three presets (a later one wins over an
+    earlier one of the same path; files that are no JSON object are left out). **`post_process` is emptied in every
+    copy** (the desktop's presets may name local scripts; 2.5.4 runs none when it slices to a 3MF, but the path
+    would land in the 3MF; the originals stay as they are). It copies the model to `datadir/input/` in the kernel (descriptor to descriptor, never into its memory; the
+    unit's own `MemoryMax` is 256M), refusing a file with a second name (a hard link) as anything else odd, then runs
+    OrcaSlicer as `orca` through `systemd-run --wait --collect --pipe` with `PrivateNetwork`, `ProtectSystem=strict`,
+    `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`, no capabilities, `ReadWritePaths` for
+    `work/<id>` only, the bridge's folders made inaccessible, `MemoryMax` 3G, `CPUWeight` 20, `IOWeight` 20, `Nice`
+    10, `RuntimeMaxSec` 900, inside `xvfb-run` when `thumbnails` is true (Mesa's software OpenGL), with the flags of
+    spike D: `--orient 0|1 --arrange 1 --ensure-on-bed --rotate-x X --rotate-y Y --rotate Z [--filament-colour C]
+    --curr-bed-type <bed> --slice 0 --export-statistics --export-3mf model.gcode.3mf`. It reads nothing outside
+    `base/`, `profiles/`, the OrcaSlicer install and `work/<id>/`, and opens what lies in `work/<id>` (the bridge's)
+    through directory descriptors without following links. At the end it removes `datadir/`.
+  - **Measured on the server** (2026-12-20, N150, with pictures): a small model with overhangs 1.3 s without and
+    1.5–1.7 s with tree supports for each of the twelve presets (0.3 GB), 72–530 KB; a sphere of 640,000 triangles
+    with tree supports 15 s, 0.9 GB, 9.8 MB.
+  - The spike's OrcaSlicer in `/opt/orca-spike` and `/var/lib/orca-spike` is no longer used; remove it by hand
+    when it is not needed any more.
 - Camera (step 1.12, decided 2026-12-17): go2rtc holds the printer's one RTSPS connection (`rtspx://`, port 322) and
   passes H.264 through without transcoding. Its API and web page have no authentication, so they listen on loopback
   only and are **never published** – not through Tailscale Serve, not in the home network. **The app reaches the

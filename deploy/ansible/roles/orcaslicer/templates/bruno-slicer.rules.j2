@@ -1,0 +1,32 @@
+// Managed by Ansible (role orcaslicer).
+// The bridge's account may start and stop one slicing unit, bruno-slicer@<id>.service, and nothing else of
+// systemd's. The bridge's own unit keeps NoNewPrivileges and an empty capability set, so it cannot use sudo; it
+// asks systemd over D-Bus, and systemd asks polkit.
+//
+// Fail closed: only the exact messages systemd sends for starting and stopping an existing unit are allowed
+// (systemd 257 and 259 send them untranslated, with the placeholder still in). A transient unit of the same name
+// (`systemd-run --unit=bruno-slicer@<id>.service`, which would run any command as root) comes with the same action,
+// unit and verb "start" but another message, and so does anything a later systemd words differently: refused.
+// systemd refuses that name anyway while the template bruno-slicer@.service exists ("has a fragment file").
+// After a systemd or Debian upgrade, check that start and stop still work as the bridge's account and that the
+// transient check is still refused (deploy/ansible/README.md, role orcaslicer).
+var BRUNO_SLICER_MESSAGES = {
+  start: "Authentication is required to start '$(unit)'.",
+  stop: "Authentication is required to stop '$(unit)'.",
+};
+
+polkit.addRule(function (action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "{{ bridge_user }}") {
+    var unit = action.lookup("unit");
+    var verb = action.lookup("verb");
+    var message = action.lookup("polkit.message");
+    if (
+      unit &&
+      /^bruno-slicer@[a-z0-9-]{8,64}\.service$/.test(unit) &&
+      BRUNO_SLICER_MESSAGES.hasOwnProperty(verb) &&
+      message === BRUNO_SLICER_MESSAGES[verb]
+    ) {
+      return polkit.Result.YES;
+    }
+  }
+});

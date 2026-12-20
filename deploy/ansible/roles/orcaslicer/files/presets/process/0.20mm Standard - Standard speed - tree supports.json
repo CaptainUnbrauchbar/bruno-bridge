@@ -1,0 +1,9 @@
+{
+  "type": "process",
+  "from": "User",
+  "name": "0.20mm Standard - Standard speed - tree supports",
+  "inherits": "0.20mm Standard @BBL P2S",
+  "version": "2.5.4.0",
+  "enable_support": "1",
+  "support_type": "tree(auto)"
+}

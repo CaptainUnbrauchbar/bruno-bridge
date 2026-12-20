@@ -1,0 +1,75 @@
+---
+# Slicing on the server (AP-60): OrcaSlicer's command line in a sandbox, started by the bridge through the unit
+# bruno-slicer@<id>.service. The paths below /var/lib/bruno-slicer and the wrapper's path are the interface with
+# the bridge (docs/ARCHITECTURE.md, "Slicing on the server"); change them only together with the wrapper
+# (files/slice) and the bridge.
+
+# OrcaSlicer, pinned: the same version as on the owner's desktop (keep them equal). The SHA-256 is the one GitHub
+# lists for the asset OrcaSlicer_Linux_AppImage_Ubuntu2404_V<version>.AppImage of the release (spike D, 2026-12-15).
+# A new version: change both values together with the desktop, run with --tags orcaslicer, slice the twelve
+# presets once (README.md), then remove the old /opt/orcaslicer/<version> by hand.
+# OrcaSlicer is AGPL-3.0: it runs unmodified as a separate process and is never committed (docs/OPEN_SOURCE.md).
+orcaslicer_version: 2.5.4
+orcaslicer_sha256: aea86c5739040cec064a9e39b60ed3ac2eaa9e8955d2f5a72a2dc021cb91f594
+orcaslicer_url: 'https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v{{ orcaslicer_version }}/OrcaSlicer_Linux_AppImage_Ubuntu2404_V{{ orcaslicer_version }}.AppImage'
+orcaslicer_install_root: /opt/orcaslicer
+
+# The model id the command line misses since 2.5 (spike D): it looks for it in
+# resources/profiles/BBL/machine_full/<printer_model>.json, which the packing of the profiles into .opc files
+# removed, and writes an empty printer_model_id. N7 is the P2S (resources/printers/N7.json).
+orcaslicer_machine_full:
+  - { printer_model: Bambu Lab P2S, model_id: N7 }
+
+# What the binary links against and the AppImage does not bring (ldd on 2.5.4, spike D), and Xvfb with Mesa's
+# software OpenGL for the pictures in the 3MF.
+orcaslicer_packages:
+  - libgtk-3-0t64
+  - libwebkit2gtk-4.1-0
+  - libgstreamer1.0-0
+  - libgstreamer-plugins-base1.0-0
+  - libsecret-1-0
+  - libsoup-3.0-0
+  - libegl1
+  - libgl1
+  - libopengl0
+  - libglx0
+  - libwayland-client0
+  - libwayland-egl1
+  - libwayland-server0
+  - libxkbcommon0
+  - libsm6
+  - libice6
+  - libx11-6
+  - libxext6
+  - libfontconfig1
+  - xvfb
+  - xauth
+  - libgl1-mesa-dri
+  - libglx-mesa0
+  - libegl-mesa0
+  - python3
+  - git
+  - polkitd
+
+# Accounts: OrcaSlicer runs as orca; the group lets the bridge (bridge_user) and orca read the presets and the
+# work folder.
+orcaslicer_user: orca
+orcaslicer_group: bruno-slicer
+
+orcaslicer_data_dir: /var/lib/bruno-slicer
+orcaslicer_lib_dir: /usr/local/lib/bruno-slicer
+
+# The login that pushes the desktop's profiles over SSH and owns the profile repository: the server's admin, by
+# default the login that runs the playbook (it runs on the server as that login, with sudo for become).
+orcaslicer_profiles_user: "{{ lookup('ansible.builtin.env', 'SUDO_USER') or lookup('ansible.builtin.env', 'USER') }}"
+
+# The sandbox of one slicing (handed to the wrapper by the unit). The bridge keeps priority: a low CPU and I/O
+# weight and a nice value. bigball.stl (808,212 triangles) took 13 s and 0.76 GB on the N150 (spike D).
+orcaslicer_memory_max: 3G
+orcaslicer_runtime_max_sec: 900
+orcaslicer_cpu_weight: 20
+orcaslicer_nice: 10
+
+# The wrapper's own memory (the unit bruno-slicer@<id>.service, root). OrcaSlicer runs in a unit of its own with
+# orcaslicer_memory_max; the wrapper copies the model from descriptor to descriptor and holds only presets.
+orcaslicer_wrapper_memory_max: 256M

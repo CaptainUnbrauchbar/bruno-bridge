@@ -129,9 +129,12 @@ OrcaSlicer, SSH or the network: the server is a local bare repository). Commands
 variables, all optional: `BRUNO_PROFILE_SYNC_HOME` (the tool's folder), `BRUNO_PROFILE_SYNC_REMOTE` and
 `BRUNO_PROFILE_SYNC_SOURCE` (override `config.json`).
 
-The server side it expects (the Ansible role of the slicer): a bare repository the admin user can push to, branch
-`main`; a post-receive hook that checks `main` out into `/var/lib/bruno-slicer/profiles/` with deletions (e.g.
-`GIT_WORK_TREE=/var/lib/bruno-slicer/profiles git checkout -f main`, which removes the files a push deleted). The
+The server side (the Ansible role `orcaslicer`, `deploy/ansible/README.md`): a bare repository the admin user can
+push to, branch `main`. Its pre-receive hook refuses only an unsafe push (a link, a submodule, a file over 1 MiB, a
+preset that is no JSON object, another branch); its post-receive hook mirrors the usable presets into
+`/var/lib/bruno-slicer/profiles/` with deletions and names what it leaves out (a name with `;`, more than three
+folders deep) as `bruno-slicer: left out: …` in the push's output, which this program logs. The rules:
+`docs/ARCHITECTURE.md`, "Slicing on the server". The
 pushes are normal fast-forward pushes, never forced: should the server have commits the mirror lacks (a new PC, a
 deleted mirror), the program commits the desktop's state on top of the server's history. Presets may sit in
 subfolders (OrcaSlicer keeps filament presets made with *Create filament* in `filament/base/`).

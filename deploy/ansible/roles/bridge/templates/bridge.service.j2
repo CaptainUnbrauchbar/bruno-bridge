@@ -35,6 +35,10 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectSystem=strict
 ReadWritePaths={{ bridge_data_dir }}
+# The slicing work folder (role orcaslicer; '-': the bridge starts without it). The bridge starts a slicing with
+# `systemctl start --wait bruno-slicer@<id>.service`: systemctl asks systemd over D-Bus (the socket below /run,
+# AF_UNIX), polkit allows it for this account only, and nothing here needs a privilege for it.
+ReadWritePaths=-{{ slicer_work_dir }}
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
