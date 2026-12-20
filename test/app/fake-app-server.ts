@@ -130,12 +130,14 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
         return json(res, 200, await delivery.hello());
       }
       if (req.method === 'GET' && /^\/api\/bridge\/requests\/\d+\/files$/.test(url.pathname)) {
+        // The six fields the app sends (umbrella docs/BRIDGE_APP_CHANNEL.md, 12.1), oldest first.
         const files = models.files.map(({ id, filename, data }) => ({
           id,
           kind: 'model',
           filename,
-          size: data.length,
           content_type: 'model/stl',
+          size: data.length,
+          created_at: '2026-12-18T14:03:00Z',
         }));
         return json(res, 200, models.listing ?? { files });
       }
@@ -146,6 +148,9 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
         res.writeHead(200, {
           'Content-Type': 'model/stl',
           'Content-Disposition': `attachment; filename="${file.filename}"`,
+          'X-Content-Type-Options': 'nosniff',
+          // As the app sends it: `no-transform` keeps the edge from compressing the body and dropping its length.
+          'Cache-Control': 'private, no-store, no-transform',
           ...(models.chunked ? {} : { 'Content-Length': String(file.data.length) }),
         });
         // In two parts, so that a limit can be passed while the file arrives.
