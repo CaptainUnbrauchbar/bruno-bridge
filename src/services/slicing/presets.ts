@@ -10,7 +10,12 @@
 
 import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { SlicingProfile, SlicingProfileSource } from '../../shared/slicing.ts';
+import type {
+  SlicingProfile,
+  SlicingProfileQuality,
+  SlicingProfileSource,
+  SlicingProfileSpeed,
+} from '../../shared/slicing.ts';
 import { FILAMENT_FILE, JOB_FILE } from './workdir.ts';
 
 export const PRESET_KINDS = ['machine', 'process', 'filament'] as const;
@@ -238,20 +243,55 @@ const enabled = (value: unknown) => {
 
 export const profileId = (preset: Pick<PresetFile, 'source' | 'name'>) => `${preset.source}:${preset.name}`;
 
+const SPEEDS: Record<string, SlicingProfileSpeed> = { 'high quality': 'high_quality', standard: 'standard' };
+
+/**
+ * The speed a profile prints at. The server's presets say it in their name (`0.24mm Draft - High Quality speed`:
+ * the role names them so, and the 0.24 mm one inherits a `Standard` preset and sets the High Quality speeds
+ * itself); any other preset by the system preset it inherits, which OrcaSlicer names by its line for the P2S
+ * (`0.20mm High Quality @BBL P2S`, `0.20mm Standard @BBL P2S`). `null` when neither says.
+ */
+export function profileSpeed(name: string, system: string | null): SlicingProfileSpeed | null {
+  const own = /-\s*(high quality|standard) speed\b/i.exec(name)?.[1];
+  const inherited = /\b(high quality|standard)\s*@/i.exec(system ?? '')?.[1];
+  return SPEEDS[(own ?? inherited ?? '').toLowerCase()] ?? null;
+}
+
+const QUALITIES: Record<string, SlicingProfileQuality> = {
+  'extra fine': 'extra_fine',
+  fine: 'fine',
+  optimal: 'optimal',
+  standard: 'standard',
+  draft: 'draft',
+  'extra draft': 'extra_draft',
+};
+
+/** The word after the layer height in a preset's name (`0.16mm Fine - …` → `fine`); `null` for any other word. */
+export function profileQuality(name: string): SlicingProfileQuality | null {
+  const word = /^\s*\d+(?:\.\d+)?\s*mm\s+([a-z ]+?)(?:\s*[-@,(]|$)/i.exec(name)?.[1];
+  return QUALITIES[(word ?? '').trim().toLowerCase()] ?? null;
+}
+
 /** What the API says of a process preset. */
 export function describeProfile(library: PresetLibrary, preset: PresetFile): SlicingProfile {
   const chain = presetChain(library, preset);
   const own = Number(firstText(chain.value('layer_height')));
   const named = Number(/^(\d+(?:\.\d+)?)\s*mm\b/.exec(chain.system ?? preset.name)?.[1]);
   const height = Number.isFinite(own) && own > 0 ? own : Number.isFinite(named) && named > 0 ? named : null;
+  const supports = enabled(chain.value('enable_support'));
+  const supportType = firstText(chain.value('support_type'));
   return {
     id: profileId(preset),
     name: preset.name,
     source: preset.source,
     layer_height_mm: height,
-    supports: enabled(chain.value('enable_support')),
-    support_type: firstText(chain.value('support_type')),
+    supports,
+    support_type: supportType,
     inherits: chain.system,
+    speed: profileSpeed(preset.name, chain.system),
+    quality: profileQuality(preset.name),
+    // Supports of a type the files do not name are of a kind the bridge cannot tell.
+    tree_supports: supports ? (supportType === null ? null : /^tree/i.test(supportType)) : false,
   };
 }
 

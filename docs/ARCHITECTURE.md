@@ -3181,9 +3181,10 @@ when they need it. Read the section of the area you change; keep it current in t
     reconnects; (8) whether the broker allows anonymous login from 127.0.0.1 (else set `PLUG_MQTT_USERNAME` and
     `PLUG_MQTT_PASSWORD`).
 - Slicing service (AP-60, the bridge's side; to-do `slicer-bridge-service`; built 2026-12-20 against the mock slicer
-  and the fake app, **not yet run through the bridge with OrcaSlicer on the server**: that needs this version
-  deployed there, and an app with the routes for model files, `bruno-workshop` PR 136): the bridge turns one STL
-  of a print request in the app into an
+  and the fake app, and **run through the bridge with OrcaSlicer on the server the same day** – two STLs of the
+  app's requests, 10 KB and 2.6 MB, sliced in 1.5 s and 2.6 s and queued on hold with their pre-flight passed, the
+  preview a BLP file of 109 KB, the work folder empty afterwards; see "Open" for what that run found): the bridge
+  turns one STL of a print request in the app into an
   ordinary job of the queue, for the slicing view of the app (AP-61). The limits are the owner's
   (`../docs/DECISIONS.md`, "Slicing on the server"): one STL, one filament, one plate, the existing profiles, turning
   only. Three things hold whatever is added: **the result goes the way of every upload** (`queueSavedThreeMf`: on
@@ -3260,6 +3261,15 @@ when they need it. Read the section of the area you change; keep it current in t
     the unit would resolve to another file: a desktop file at a path the server's folder has as well (the unit finds
     the server's first), and a top-level `job.json` or `filament.json` (the unit looks into the slicing's own `in/`
     before anything else). The command line resolves `inherits` itself, so the bridge flattens nothing.
+    **Facets** (to-do `slicing-service-followups`), so that a client chooses without reading names:
+    `layer_height_mm`, `speed` (`standard`, `high_quality`), `tree_supports` (`true`, `false`, `null` for supports
+    of a type the files do not name) and `quality`, the word for the layer height (`extra_fine`, `fine`, `optimal`,
+    `standard`, `draft`, `extra_draft`). The speed is what the preset's own name says (`… - High Quality speed`,
+    `… - Standard speed`: the role names the server's presets so, and its 0.24 mm one inherits a `Standard` preset
+    with the High Quality speeds set in the file), else what the system preset it inherits says
+    (`0.20mm High Quality @BBL P2S`); the quality word is the one after the layer height in the preset's own name.
+    Each is `null` where nothing says it; the server's twelve presets say all of them (a test reads the role's own
+    files).
   - **The filament:** the slicing names a slot (`target`, as a job's `filament_overrides` do). What is in it comes
     from what the printer reports of the slot first (the pre-flight compares the file with that) and from the spool
     the bridge assigned, while that spool's material is the slot's. The bridge writes a preset of its own for the
@@ -3284,8 +3294,11 @@ when they need it. Read the section of the area you change; keep it current in t
     fails and leaves no exit code, a small positive code), anything else `slicing_failed`. A run the kernel ended
     leaves no word of OrcaSlicer: the bridge reads systemd-run's summary from `run.log`
     (`[systemd-run] Finished with result: …`, `readRunNotes`) – `oom-kill`, the unit's memory limit, is
-    `too_complex`, `signal`, a crash, `slicing_failed` (systemd-run answers 1 and 255 for them; **taken from
-    systemd's behaviour, not yet seen on the server**); for a command without that summary a byte of 128 plus a
+    `too_complex`, `signal`, a crash, `slicing_failed` (systemd-run answers 1 and 255 for them; both were tried
+    on the server on 2026-12-20: a SIGSEGV to OrcaSlicer's unit arrives as `slicing_failed`, and with a limit of
+    48M the run ends after 0.3 s as `too_complex` – since the unit has `MemorySwapMax=0`; before, the limit only
+    pushed OrcaSlicer into swap); for a command without
+    that summary a byte of 128 plus a
     signal's number says the same. **A waiting `systemctl` that a signal ended** before the unit left a code is
     no failure of the server: systemd stops the bridge's unit with a signal to every process in it, so at a restart
     of the bridge (a deploy) the waiting command dies with it, often before the bridge's own shutdown reaches the
@@ -3304,6 +3317,32 @@ when they need it. Read the section of the area you change; keep it current in t
     pre-flight; if that fails the job stays, pending. From there it is a job like any other: the app's request
     hears of it through the job events, a person releases it and confirms the plate. A cancel is refused once
     `importing` began: delete the job instead.
+  - **Slicing a model again** (`replaces_job_id` of the start, to-do `slicing-service-followups`): the job of the
+    earlier result goes **in the transaction that adds the new one** (`queue.addReplacing`), and only while it
+    still waits on hold (`QUEUED`, not released) for the same request; the new job takes its place in the queue,
+    and the old job's files go with it unless another job still uses them. Decided there and nowhere earlier,
+    because a look and a `DELETE` by the client are two steps a release at the panel fits between – `canDelete`
+    refuses only an active job, so a job a person had just released would be deleted. A job that was released or
+    started meanwhile, has ended, or belongs to another request (or none) **stays**; the new job joins the queue
+    beside it and the slicing carries the warning `replaced_job_kept` with `detail` `released`, `started`, `ended`
+    or `other_request`. A job that is gone by then is nothing to replace, and no warning. A start that is refused
+    and a slicing that fails, is cancelled or is cut off never reach that transaction: the earlier result is never
+    lost for nothing. **Only the job an earlier slicing of the same request and model file became can be named**
+    (`store.becameJob`, among the slicings the bridge still keeps): any other id – a `.gcode.3mf` somebody uploaded
+    for the request, the result of another model, a job that is not there – is ignored at the start and stored as
+    none (`replaces_job_id: null` in the answer), so a wrong id never deletes somebody's upload and never comes to
+    name a later job. Files of the replaced job that cannot be removed (in use) are logged and left; the slicing
+    is `done` all the same. `machine.ts` is unchanged: the rule only narrows what `canDelete` allows.
+  - **What OrcaSlicer says** (`outcome.ts`, `service.ts`): a warning is told once – OrcaSlicer reports the same
+    one as the plate's `warning_message` and as an entry of `warnings` with a class and the plate's number; the
+    entry's text is the warning. Two warnings are the same when one says every sentence of the other (whole
+    sentences, compared without regard to spacing and case: a short warning is never swallowed because a longer
+    one holds its words), and the fuller one stays. The work has an end: each warning is brought into the form it
+    is compared in once, at most 20 are kept and nothing is read once they are, of each list the first 1000
+    entries are looked at and of a text its first 4000 characters – a megabyte of distinct warnings takes 5 ms
+    (comparing each with all before it took 26 s, with the bridge's event loop held). OrcaSlicer knows the model as
+    `model.stl`, the bridge's copy; in its warnings and its error text the name of the uploaded file stands
+    instead.
   - **Figures** (`result`): print time and grams as the job has them (the file's `slice_info.config`), and from
     OrcaSlicer's statistics in the archive (`Metadata/plate_N.statistics.json`, version 1) the supports' grams, the
     layers and, where the job says none, the rest.
@@ -3328,9 +3367,15 @@ when they need it. Read the section of the area you change; keep it current in t
     `Content-Encoding: gzip` to a client that accepts it; it never changes (`Cache-Control: immutable`).
     **The converter runs inside the bridge, on G-code that came out of a stranger's model, so nothing it reads
     grows without a bound and nothing it does holds the event loop:** a line over 4096 characters is skipped
-    (also one that never ends), a path is closed and begun again every 1024 points (the pieces join without a gap;
-    simplifying takes time with the square of the points where none can go, so a path of 100,000 would hold the
-    bridge for seconds), an arc becomes at most 2048 pieces and one around a centre out of this world a straight
+    (also one that never ends), a path is read and simplified in pieces of 1024 points (simplifying takes time
+    with the square of the points where none can go, so a path of 100,000 would hold the bridge for seconds) and
+    **the pieces are joined again when the file is written** – a long wall or a line of gyroid infill is one path
+    in the file, and a cut costs at most the point it was made at; the paths are kept **packed**
+    (`PreviewPathStore`: 8 bytes a path and 8 a point in typed arrays, where an object per path cost about 250
+    bytes and a print of a million short lines took 330 MB of heap, more than the bridge has, long before the
+    budget of segments was reached – packed it is 24 MB; and in the budget a path counts for at least two
+    segments, so that a print of nothing but single lines reaches it at a million paths, not two), an arc becomes
+    at most 2048 pieces and one around a centre out of this world a straight
     line, a move beyond 100 m is none, a file of more than 100,000 layers gets no preview. The budget is weighed
     after every line; reducing and writing the file give the event loop its turn every 15 ms (measured: the longest
     block 15 ms, 6 ms while reducing), and gzip runs off the loop. The build takes an abort signal: **a bridge that
@@ -3338,11 +3383,12 @@ when they need it. Read the section of the area you change; keep it current in t
     staying `importing` and failing as `interrupted` at the next start while its job sits in the queue.
   - **API** (all `allow('admin')`: the app's browser reaches the bridge over the VPN, as for the extended control;
     the panel and the slicer's key get none of it): `GET /api/slicing/profiles`; `POST /api/slicings`
-    (`request_id`, `file_id`, `profile_id`, `target`, `rotate`, `orient`; 202 with the slicing, the rest in the
-    background); `GET /api/slicings` (`?request_id=`, the newest first, `active_id`); `GET /api/slicings/{id}`;
+    (`request_id`, `file_id`, `profile_id`, `target`, `rotate`, `orient`, `replaces_job_id`; 202 with the slicing,
+    the rest in the background); `GET /api/slicings` (`?request_id=`, the newest first, `active_id`); `GET /api/slicings/{id}`;
     `POST /api/slicings/{id}/cancel`; `GET /api/slicings/{id}/preview`. **Live:** a `slicing` message for the admin
     at every change, with the texts in the client's language, and right after the plug's status when a connection
-    opens while a slicing runs – its state, the model's name and size, the bytes fetched (at most once a second);
+    opens while a slicing runs – its state, the model's name and size, the bytes fetched (at most once a second;
+    the last count stays on the slicing after the download);
     the seconds of a state count from `status_since`. OrcaSlicer reports no progress the bridge could pass on.
   - **Data:** `slicings` (migration 0022): the app's `request_id` and `file_id`, the model's name, the state with
     its time, what was asked for and what the bridge made of it (`params_json`: profile, slot, spool, the filament
@@ -3368,7 +3414,8 @@ when they need it. Read the section of the area you change; keep it current in t
     whose header says `mock:exit=<code>`, `mock:ended=oom-kill|signal` or `mock:delay=<ms>` ends or waits as told
     (the fake app's `unsliceable.stl`). Into an empty base folder it writes a printer preset and twelve profiles
     named as the server's.
-  - **Open:** a run through the bridge with OrcaSlicer on the server (this version deployed, and an app that has
-    the two routes for a model that comes from a request); how a kill at the memory limit and a crash arrive there; the
-    owner's real models and presets from the desktop; whether every filament of the owner has a system preset of
-    the name the bridge derives.
+  - **Found on the server (2026-12-20):** real models of the app slice and queue as built; a restart of the bridge
+    in the middle of a slicing ends it `interrupted` with the unit stopped; a crash of OrcaSlicer is
+    `slicing_failed`, and the memory limit ends one as `too_complex`; the work folder's mode 2750 is enough for
+    the wrapper; the app's edge keeps the `Content-Length` of a model. **Open:** the owner's presets from the
+    desktop; whether every filament of the owner has a system preset of the name the bridge derives.

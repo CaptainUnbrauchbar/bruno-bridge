@@ -121,6 +121,16 @@ export type NewJob = {
   metadata?: Partial<JobMetadata>;
 };
 
+/** Why a job that a new one was to replace stays (`addReplacing`). */
+export type ReplacementKept = 'released' | 'started' | 'ended' | 'other_request';
+
+/** What became of the job a new one was to replace. */
+export type Replacement =
+  /** It was deleted; its record as it was, so that the caller can remove its files. */
+  | { replaced: true; job: JobRecord }
+  /** It stays, for this reason; `gone`: there is no such job any more, so there was nothing to replace. */
+  | { replaced: false; reason: 'gone' | ReplacementKept };
+
 export type QueueService = {
   // What is there
   /** The jobs in the order of `listJobs`; with `ended`, only that many of the ended ones, the latest. */
@@ -142,6 +152,14 @@ export type QueueService = {
 
   // What a person does. A refusal is an `AppError`.
   add(job: NewJob): JobRecord;
+  /**
+   * Adds a job as `add` does and, in the same transaction, deletes the job it replaces – the earlier result of
+   * slicing the same model again. Only a job that still waits on hold and belongs to the new job's request goes: one
+   * that was released or started meanwhile, has ended, or is of another request (or of none) stays, and the new job
+   * simply joins the queue. The new job takes the place of the one it replaces. Never refuses for the old job's
+   * sake; nothing is released or started.
+   */
+  addReplacing(job: NewJob, replacesId: number): { job: JobRecord; replacement: Replacement };
   /**
    * Releases a queued job whose pre-flight passed. With `check` the pre-flight runs again first and its result is
    * kept whatever comes of the release: a job that is now blocked, or whose filament mapping changed, is refused
@@ -614,6 +632,50 @@ export function createQueueService({
         ),
       ),
 
+    addReplacing: (job, replacesId) =>
+      db.transaction(() => {
+        const added = insertJob(
+          db,
+          {
+            filename: job.filename,
+            filePath: job.filePath,
+            plate: job.plate,
+            requestId: job.requestId ?? null,
+            requeuedFrom: null,
+            metadata: job.metadata,
+          },
+          now(),
+        );
+        const old = findJob(db, replacesId, corrupt);
+        if (!old || old.id === added.id)
+          return { job: added, replacement: { replaced: false, reason: 'gone' } };
+        // Decided here, in the transaction that adds the new job: what a person did to the old one a moment ago
+        // (a release at the panel) is seen, and nothing can come between this look and the delete.
+        const kept: ReplacementKept | null = isFinal(old.status)
+          ? 'ended'
+          : old.status !== 'QUEUED'
+            ? 'started'
+            : !old.onHold
+              ? 'released'
+              : old.requestId === null || old.requestId !== added.requestId
+                ? 'other_request'
+                : null;
+        if (kept !== null) return { job: added, replacement: { replaced: false, reason: kept } };
+        allowed(canDelete(core(old)));
+        // The new job takes the place of the one it replaces.
+        const order = listQueuedJobs(db, corrupt)
+          .map((queued) => queued.id)
+          .filter((id) => id !== added.id);
+        deleteJob(db, old.id);
+        jobDeleted(old);
+        setQueueOrder(
+          db,
+          order.flatMap((id) => (id === old.id ? [added.id] : [id])),
+        );
+        log.info('Job replaced by a newly sliced one', { job: old.id, replaced_by: added.id });
+        return { job: mustFind(added.id), replacement: { replaced: true, job: old } };
+      }),
+
     release: (id: number, check?: PreflightCheck, seen?: string, options: ReleaseOptions = {}) => {
       if (seen !== undefined && check === undefined) {
         throw new Error('A release with what the person saw needs a fresh pre-flight to compare it with');
@@ -891,6 +953,7 @@ export function createQueueService({
   // Every change is told to the listeners once its transaction is over (reading is not a change).
   const MUTATIONS = [
     'add',
+    'addReplacing',
     'release',
     'checkPreflight',
     'edit',

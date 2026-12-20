@@ -22,6 +22,8 @@ export type SlicingParams = {
   rotate: { x: number; y: number; z: number };
   orient: boolean;
   plateType: PlateType;
+  /** The job the result is to replace in the queue; not there in rows from before it could be asked for. */
+  replacesJobId?: number | null;
 };
 
 export type StoredError = { code: SlicingErrorCode; detail: string | null; exitCode: number | null };
@@ -143,6 +145,21 @@ export function createSlicingStore(db: Database) {
     active(): SlicingRecord | null {
       const row = db.get<Row>(`${SELECT} WHERE status IN (${ACTIVE}) LIMIT 1`);
       return row ? toRecord(row) : null;
+    },
+
+    /**
+     * Whether a job is the result of a slicing of this request and this model file, as far as the bridge still
+     * knows (it keeps the latest ended slicings): only such a job may be replaced by slicing the model again.
+     */
+    becameJob(jobId: number, requestId: number, fileId: number): boolean {
+      return (
+        db.get<{ found: number }>(
+          "SELECT 1 AS found FROM slicings WHERE job_id = ? AND request_id = ? AND file_id = ? AND status = 'done' LIMIT 1",
+          jobId,
+          requestId,
+          fileId,
+        ) !== undefined
+      );
     },
 
     /** Every slicing under way: more than one only if the rule of the schema were gone. */

@@ -20,6 +20,21 @@ export const SLICING_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 export const SLICING_PROFILE_SOURCES = ['server', 'desktop'] as const;
 export type SlicingProfileSource = (typeof SLICING_PROFILE_SOURCES)[number];
 
+/** The speed a profile prints at, as OrcaSlicer's presets for the P2S name their two lines. */
+export const SLICING_PROFILE_SPEEDS = ['standard', 'high_quality'] as const;
+export type SlicingProfileSpeed = (typeof SLICING_PROFILE_SPEEDS)[number];
+
+/** The word OrcaSlicer's presets give a layer height (`0.16mm Fine`, `0.24mm Draft`). */
+export const SLICING_PROFILE_QUALITIES = [
+  'extra_fine',
+  'fine',
+  'optimal',
+  'standard',
+  'draft',
+  'extra_draft',
+] as const;
+export type SlicingProfileQuality = (typeof SLICING_PROFILE_QUALITIES)[number];
+
 export const SlicingProfileSchema = z
   .object({
     id: z.string().meta({
@@ -57,6 +72,35 @@ export const SlicingProfileSchema = z
       description: 'The system preset the profile builds on; `null` for a preset that stands on its own',
       example: '0.20mm Standard @BBL P2S',
     }),
+    speed: z
+      .enum(SLICING_PROFILE_SPEEDS)
+      .nullable()
+      .meta({
+        description:
+          'A facet to choose by, beside `layer_height_mm` and `tree_supports`: the speed the profile prints at. ' +
+          'Said by the preset’s name (`… - High Quality speed`, `… - Standard speed`, as the server’s presets ' +
+          'are named), else by the system preset it inherits (`0.20mm High Quality @BBL P2S`); `null` when ' +
+          'neither says. The server’s twelve presets all say it',
+        example: 'high_quality',
+      }),
+    quality: z
+      .enum(SLICING_PROFILE_QUALITIES)
+      .nullable()
+      .meta({
+        description:
+          'The word the preset’s name gives its layer height (`0.16mm Fine - …` → `fine`, `0.24mm Draft - …` → ' +
+          '`draft`), for a label beside the number; `null` for a name without one of these words',
+        example: 'standard',
+      }),
+    tree_supports: z
+      .boolean()
+      .nullable()
+      .meta({
+        description:
+          'Whether the profile generates tree supports: `true` for `supports` with a `support_type` that begins ' +
+          'with `tree`, `false` without supports or with another type, `null` when it generates supports and the ' +
+          'files do not say of which type',
+      }),
   })
   .meta({ id: 'SlicingProfile' });
 export type SlicingProfile = z.infer<typeof SlicingProfileSchema>;
@@ -122,6 +166,25 @@ export const StartSlicingBodySchema = z
     orient: z.boolean().default(false).meta({
       description: '`true`: OrcaSlicer lays the model down itself (auto-orient); `rotate` is then ignored',
     }),
+    replaces_job_id: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .optional()
+      .meta({
+        description:
+          'The job of an earlier result that this slicing is to replace, for slicing the same model again. The ' +
+          'bridge deletes that job when the new result enters the queue, in the same transaction, and only if it ' +
+          'still waits on hold and belongs to the same `request_id`; the new job takes its place in the queue. A ' +
+          'job that was released or started meanwhile, has ended, or is of another request stays, the new job ' +
+          'joins the queue beside it, and the slicing says so (warning `replaced_job_kept`). A start that is ' +
+          'refused and a slicing that fails or is cancelled never touch the old job. Only the job that an ' +
+          'earlier slicing of the same `request_id` and `file_id` became can be named (one of the slicings the ' +
+          'bridge still lists): any other id – a job that was uploaded, one of another model, one that is not ' +
+          'there – is ignored, and `replaces_job_id` of the slicing is then `null`',
+        example: 17,
+      }),
   })
   .meta({ id: 'StartSlicingRequest' });
 export type StartSlicingBody = z.infer<typeof StartSlicingBodySchema>;
@@ -160,8 +223,17 @@ export const SLICING_ERROR_CODES = [
 export type SlicingErrorCode = (typeof SLICING_ERROR_CODES)[number];
 
 /** What a finished slicing has to say without having failed. */
-export const SLICING_WARNING_CODES = ['filament_preset_fallback', 'slicer_warning', 'no_preview'] as const;
+export const SLICING_WARNING_CODES = [
+  'filament_preset_fallback',
+  'slicer_warning',
+  'no_preview',
+  'replaced_job_kept',
+] as const;
 export type SlicingWarningCode = (typeof SLICING_WARNING_CODES)[number];
+
+/** Why the job a slicing was to replace stays: the `detail` of the warning `replaced_job_kept`. */
+export const SLICING_REPLACED_KEPT_REASONS = ['released', 'started', 'ended', 'other_request'] as const;
+export type SlicingReplacedKeptReason = (typeof SLICING_REPLACED_KEPT_REASONS)[number];
 
 export const SlicingErrorSchema = z
   .object({
@@ -203,7 +275,11 @@ export const SlicingWarningSchema = z
       description:
         '`filament_preset_fallback`: the filament preset of the spool could not be loaded, so the generic preset ' +
         'of its material was used (`detail`: the preset tried); `slicer_warning`: a warning of OrcaSlicer ' +
-        '(`detail`); `no_preview`: the preview could not be built, the job is unaffected',
+        '(`detail`, said once and with the name of the uploaded file); `no_preview`: the preview could not be ' +
+        'built, the job is unaffected; `replaced_job_kept`: the job named by `replaces_job_id` was not deleted, ' +
+        'the new job is in the queue beside it (`detail`: `released` – it was released meanwhile, `started` – ' +
+        'it is on its way to the printer or printing, `ended`, or `other_request` – it belongs to another ' +
+        'request or to none)',
     }),
     message: z.string(),
     detail: z.string().nullable(),
@@ -279,13 +355,27 @@ export const SlicingSchema = z
     }),
     rotate: z.object({ x: z.number(), y: z.number(), z: z.number() }),
     orient: z.boolean(),
+    replaces_job_id: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .meta({
+        description:
+          'The job this slicing replaces when its result enters the queue (`replaces_job_id` of the start); `null` ' +
+          'for none, and for an id that was ignored: no job, or not the result of an earlier slicing of this model',
+      }),
     plate_type: PlateTypeSchema.meta({ description: 'The plate on the bed when the slicing began' }),
     fetched_bytes: z
       .number()
       .int()
       .min(0)
       .nullable()
-      .meta({ description: 'While `fetching`: how much of the model has arrived' }),
+      .meta({
+        description:
+          'How much of the model has arrived: it grows while `fetching` and stays at the last count afterwards ' +
+          '(the size of the model once it is fetched); `null` before the download began',
+      }),
     total_bytes: z.number().int().min(0).nullable().meta({ description: 'The size of the model file' }),
     error: SlicingErrorSchema.nullable(),
     warnings: z.array(SlicingWarningSchema),

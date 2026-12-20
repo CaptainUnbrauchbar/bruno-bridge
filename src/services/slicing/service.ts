@@ -12,7 +12,9 @@
 //   cancelled  a person cancelled it, while `fetching` or `slicing`
 //
 // What must hold whatever is added here:
-//   - The result goes the way of every upload: `queueSavedThreeMf` adds it on hold with its pre-flight pending,
+//   - The result goes the way of every upload: `queueSavedThreeMf` adds it on hold with its pre-flight pending
+//     (and, asked to with `replaces_job_id`, deletes the earlier result's job in the same transaction while that
+//     still waits on hold for the same request),
 //     `queue.edit` gives the filament its slot and runs the pre-flight. Nothing here releases or starts a job, and
 //     nothing touches the plate. A slicing ends at a job a person still has to release.
 //   - One slicing at a time (also a rule of the schema): the server has one slicer.
@@ -46,8 +48,8 @@ import type { Slot, SlotList } from '../../shared/slots.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID } from '../printer/model.ts';
 import { isFilamentUsed } from '../preflight/mapping.ts';
 import type { JobFileStore } from '../queue/files.ts';
-import { queueSavedThreeMf } from '../queue/intake.ts';
-import type { PreflightCheck, QueueService } from '../queue/service.ts';
+import { queueSavedThreeMf, removeJobFiles } from '../queue/intake.ts';
+import type { PreflightCheck, QueueService, Replacement } from '../queue/service.ts';
 import type { JobRecord } from '../queue/store.ts';
 import { readThreeMfText, withPlateGcode } from '../threemf/index.ts';
 import {
@@ -303,9 +305,20 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
     }
   }
 
-  async function readResult(folder: WorkFolder): Promise<SlicerResult | null> {
+  /**
+   * OrcaSlicer's word on a run. It knows the model by the name the bridge gave its copy (`model.stl`); a person
+   * knows it by the name of the file they uploaded, so that name stands in what OrcaSlicer says.
+   */
+  async function readResult(folder: WorkFolder, filename: string | null): Promise<SlicerResult | null> {
     const text = await readOutputText(folder, RESULT_FILE, MAX_RESULT_BYTES);
-    return text === null ? null : parseSlicerResult(text);
+    const result = text === null ? null : parseSlicerResult(text);
+    if (!result || !filename || filename === MODEL_FILE) return result;
+    const named = (said: string) => said.replaceAll(MODEL_FILE, filename);
+    return {
+      ...result,
+      errorText: result.errorText === null ? null : named(result.errorText),
+      warnings: result.warnings.map(named),
+    };
   }
 
   /** What the app said of a request that did not go through, as the failure of a slicing. */
@@ -327,13 +340,13 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
 
   /** Runs the slicer once and says how it ended; a stop from outside throws. */
   async function slice(
-    id: string,
+    record: SlicingRecord,
     folder: WorkFolder,
     signal: AbortSignal,
   ): Promise<{ failure: SlicingFailure | null; result: SlicerResult | null }> {
-    const exit = await runner.run(id, { signal });
+    const exit = await runner.run(record.id, { signal });
     if (signal.aborted) throw new Failed('interrupted');
-    const result = await readResult(folder);
+    const result = await readResult(folder, record.filename);
     const notes = await readRunNotes(folder);
     const failure = failureOf(exit, result, notes.ended);
     // Where OrcaSlicer said nothing, the server's wrapper may have: why it refused the job.
@@ -408,7 +421,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       stopped();
       record = save(record, moved('slicing'));
       const warnings: StoredWarning[] = [];
-      let { failure, result } = await slice(record.id, folder, signal);
+      let { failure, result } = await slice(record, folder, signal);
       if (failure?.code === 'preset_invalid' && chosen !== plan.generic) {
         // The first choice may be a name OrcaSlicer does not have: once more with the generic preset of the material.
         log.info('Slicing again with the generic filament preset', {
@@ -419,7 +432,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         await clearOutput(folder);
         // A cancel may have come while the folder was made ready: the slicer is not started for nothing.
         stopped();
-        const again = await slice(record.id, folder, signal);
+        const again = await slice(record, folder, signal);
         if (again.failure === null) {
           // What the first run said stands when the second fails as well: it is no better known.
           failure = null;
@@ -448,13 +461,56 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       }
       record = save(record, { ...moved('importing'), warnings });
       let queued: JobRecord;
+      const replaced: { outcome: Replacement | null } = { outcome: null };
       try {
         const saved = await files.saveNodeUpload(source, slicedName(record.filename));
-        queued = await queueSavedThreeMf({ queue, files, saved, requestId: record.requestId });
+        const replacesJobId = record.params.replacesJobId ?? null;
+        queued = await queueSavedThreeMf({
+          queue,
+          files,
+          saved,
+          requestId: record.requestId,
+          // An earlier result this one replaces goes in the transaction that adds the new job, and only while it
+          // still waits on hold for the same request.
+          add: (job) => {
+            if (replacesJobId === null) return queue.add(job);
+            const added = queue.addReplacing(job, replacesJobId);
+            replaced.outcome = added.replacement;
+            return added.job;
+          },
+        });
       } catch (error) {
         // A file the bridge's own parser refuses, or one over the upload limit: the result is no job.
         if (error instanceof AppError) throw new Failed('result_invalid', error.message);
         throw error;
+      }
+      const { outcome } = replaced;
+      if (outcome?.replaced) {
+        try {
+          removeJobFiles(queue, files, outcome.job);
+        } catch (err) {
+          // The old job is deleted and the new one queued: a file that cannot be removed now (in use, no
+          // permission) is a leftover on the disk, not a failed slicing.
+          log.warn('The files of a replaced job could not be removed', {
+            slicing: record.id,
+            replaced_job_id: outcome.job.id,
+            err,
+          });
+        }
+        log.info('A sliced job replaced the earlier result', {
+          slicing: record.id,
+          job_id: queued.id,
+          replaced_job_id: outcome.job.id,
+        });
+      } else if (outcome && outcome.reason !== 'gone') {
+        // Released, started or ended meanwhile, or of another request: it stays, and the person is told.
+        warnings.push({ code: 'replaced_job_kept', detail: outcome.reason });
+        log.info('The earlier result of a slicing was kept', {
+          slicing: record.id,
+          job_id: queued.id,
+          kept_job_id: record.params.replacesJobId,
+          reason: outcome.reason,
+        });
       }
       const filament = queued.filaments.filter(isFilamentUsed)[0] ?? queued.filaments[0];
       if (filament) {
@@ -658,6 +714,15 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
             rotate: input.orient ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0, z: 0, ...input.rotate },
             orient: input.orient,
             plateType,
+            // Only the job an earlier slicing of this very model became may be replaced – never a file somebody
+            // uploaded for the request, whatever id comes. A job that is not there is nothing to replace either,
+            // and an id of no job must not come to name a later one: all of these are stored as none.
+            replacesJobId:
+              input.replaces_job_id != null &&
+              jobExists(input.replaces_job_id) &&
+              store.becameJob(input.replaces_job_id, input.request_id, input.file_id)
+                ? input.replaces_job_id
+                : null,
           },
           fetchedBytes: null,
           totalBytes: null,

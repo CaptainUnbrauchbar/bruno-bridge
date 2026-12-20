@@ -34,6 +34,12 @@
 // The G-code is a stranger's by way of OrcaSlicer, and this runs inside the bridge, which has a printer to watch:
 // nothing it reads grows without a bound (a line, a path, the pieces of an arc, a coordinate, the layers), and the
 // long steps – reducing, writing the file – let the rest of the bridge run in between and can be told to stop.
+//
+// The paths are kept packed (`PreviewPathStore`): three small numbers per path and its points in one row of whole
+// numbers, 8 bytes a path and 8 a point. As objects a path cost about 250 bytes before its first point, and a print
+// of a million short lines ran the bridge out of memory long before the budget of segments said a word. A long path
+// is read and simplified in pieces (`maxPathPoints`), and the pieces are joined again when the file is written, so a
+// long wall or a line of gyroid infill is one path in the file.
 
 import {
   BLP_FEATURES,
@@ -66,10 +72,17 @@ export type PreviewBuilder = (
 ) => Promise<PreviewFile>;
 
 export type PreviewOptions = {
-  /** Above this many segments the preview is reduced. Default 2 million. */
+  /**
+   * Above this many segments the preview is reduced; a path counts for at least two of them. Default 2 million.
+   */
   maxSegments?: number;
   /** How far a simplified path may leave the printed one, in mm. Default 0.03. */
   toleranceMm?: number;
+  /**
+   * A path is read and simplified in pieces of this many points, joined again in the file. Default
+   * `PREVIEW_MAX_PATH_POINTS`; the tests take other values to compare.
+   */
+  maxPathPoints?: number;
   /** Ends the build early, with a `PreviewAbortedError`. */
   signal?: AbortSignal;
 };
@@ -98,7 +111,8 @@ export const PREVIEW_MAX_LINE_CHARS = 4096;
  * A path is closed and begun again at this many points, so that an endless one is counted and simplified in pieces.
  * Small on purpose: simplifying takes time with the square of the points where none can go (a zigzag), and a path
  * is simplified in one go – a thousand points are a millisecond or two, a hundred thousand ten seconds in which the
- * bridge would do nothing else. The pieces join without a gap, and each costs a few bytes.
+ * bridge would do nothing else. The pieces are joined again when the file is written: the cut costs a path nothing
+ * but the point it was made at.
  */
 export const PREVIEW_MAX_PATH_POINTS = 1024;
 /** More layers than a printer could ever stack: a file with more gets no preview. */
@@ -148,24 +162,73 @@ const ARC_ERROR_MM = 0.05;
 const MAX_FILAMENTS = 64;
 const KIND_FILAMENT = 32;
 
-type Path = {
-  feature: number;
-  filament: number;
-  /** In steps of 0.01 mm. */
-  width: number;
-  /** Absolute points `[x0, y0, x1, y1, …]` in steps of the grid. */
-  points: number[];
+/** In `kind` of a stored path: it goes on where the path before it ended (a long path, cut for its length). */
+const KIND_CONTINUES = 0x8000;
+const KIND_MASK = 0x7fff;
+/** The feature id in `kind`: its lowest five bits. */
+const FEATURE_MASK = KIND_FILAMENT - 1;
+
+const grown = <T extends Uint16Array | Uint32Array | Int32Array>(array: T, needed: number): T => {
+  if (needed <= array.length) return array;
+  // Half as much again: a full double would hold up to twice what is used.
+  const larger = new (array.constructor as new (length: number) => T)(
+    Math.max(needed, Math.ceil(array.length * 1.5)),
+  );
+  larger.set(array);
+  return larger;
 };
 
-type Layer = { z: number; h: number | null; paths: Path[] };
+/**
+ * The paths kept so far, packed, in the order they were printed: per path its `kind` (feature id plus 32 times the
+ * filament, as in the file, and `KIND_CONTINUES`), its width in steps of 0.01 mm and the number of its points; the
+ * points of all paths one after the other, `x, y` on the grid. 8 bytes a path and 8 a point, whatever their number.
+ * A layer knows only how many of the paths are its own.
+ */
+export class PreviewPathStore {
+  /** Paths in the store. */
+  count = 0;
+  /** Numbers of `points` in use: two per point. */
+  used = 0;
+  kinds = new Uint16Array(256);
+  widths = new Uint16Array(256);
+  sizes = new Uint32Array(256);
+  points = new Int32Array(2048);
+
+  /** Appends a path of at least two points, given as `[x0, y0, x1, y1, …]` on the grid. */
+  add(kind: number, width: number, points: ArrayLike<number>): void {
+    this.kinds = grown(this.kinds, this.count + 1);
+    this.widths = grown(this.widths, this.count + 1);
+    this.sizes = grown(this.sizes, this.count + 1);
+    this.points = grown(this.points, this.used + points.length);
+    this.kinds[this.count] = kind;
+    this.widths[this.count] = Math.min(0xffff, Math.max(0, width));
+    this.sizes[this.count] = points.length / 2;
+    this.points.set(points, this.used);
+    this.count += 1;
+    this.used += points.length;
+  }
+
+  /** Segments of all paths: a path of n points has n - 1. */
+  get segments(): number {
+    return this.used / 2 - this.count;
+  }
+
+  /** The memory the store holds, in bytes. */
+  get byteLength(): number {
+    return this.kinds.byteLength + this.widths.byteLength + this.sizes.byteLength + this.points.byteLength;
+  }
+}
+
+/** A layer as it is read: its top, its thickness, and how many of the stored paths are its own. */
+type Layer = { z: number; h: number | null; paths: number };
 
 /**
  * Ramer–Douglas–Peucker over absolute points `[x0, y0, x1, y1, …]`: drops every point that lies within `tolerance`
  * of the line between the points kept around it. First and last point always stay.
  */
-export function simplifyPath(points: readonly number[], tolerance: number): number[] {
+export function simplifyPath(points: ArrayLike<number>, tolerance: number): number[] {
   const count = points.length / 2;
-  if (count <= 2 || tolerance <= 0) return [...points];
+  if (count <= 2 || tolerance <= 0) return Array.from(points);
   const keep = new Uint8Array(count);
   keep[0] = 1;
   keep[count - 1] = 1;
@@ -277,6 +340,7 @@ export async function buildPreview(
 ): Promise<PreviewFile> {
   const maxSegments = options.maxSegments ?? PREVIEW_DEFAULTS.maxSegments;
   const baseTolerance = options.toleranceMm ?? PREVIEW_DEFAULTS.toleranceMm;
+  const maxPathPoints = Math.max(2, options.maxPathPoints ?? PREVIEW_MAX_PATH_POINTS);
   const { signal } = options;
 
   let turnSince = performance.now();
@@ -310,13 +374,26 @@ export async function buildPreview(
   let skipped = true;
   let width = DEFAULT_WIDTH_MM;
   let wiping = false;
-  /** The path being printed, in mm. */
-  let open: { feature: number; filament: number; width: number; points: number[] } | null = null;
+  /** The path being printed, in mm; `continues`: it goes on where the path stored last ended. */
+  let open: {
+    feature: number;
+    filament: number;
+    width: number;
+    points: number[];
+    continues: boolean;
+  } | null = null;
+  const store = new PreviewPathStore();
 
   // How far the preview is reduced, and what that means for the paths still to come.
   let level = 0;
   let tolerance = baseTolerance;
-  let segments = 0;
+  /**
+   * What the budget weighs: the segments kept, a path counting for at least two. A path of one segment costs as
+   * much to keep as one of two (its two points and itself), so a print of nothing but single lines would
+   * otherwise hold twice the memory before the budget speaks.
+   */
+  let load = 0;
+  const loadOf = (points: number) => Math.max(2, points - 1);
   /** Sparse infill is kept in every this many layers; 0: in none. */
   let infillEvery = 1;
   let outlineOnly = false;
@@ -328,7 +405,8 @@ export async function buildPreview(
 
   /**
    * One step further: simplify more, then thin the sparse infill, at last keep the outline only. Goes over every
-   * path there is, so it takes its turns.
+   * path there is, so it takes its turns. The store is packed down in place: what is kept never lies behind where
+   * it was read.
    */
   async function reduce(): Promise<void> {
     level += 1;
@@ -338,61 +416,87 @@ export async function buildPreview(
     else if (level === 5) infillEvery = 0;
     else outlineOnly = true;
     const gridTolerance = tolerance / BLP_XY_QUANTUM_MM;
-    let counted = 0;
+    let read = 0;
+    let readAt = 0;
+    let write = 0;
+    let writeAt = 0;
+    let weighed = 0;
     for (let index = 0; index < layers.length; index += 1) {
       const entry = layers[index] as Layer;
-      entry.paths = entry.paths.filter((path) => keeps(path.feature, index));
-      for (let at = 0; at < entry.paths.length; at += 1) {
-        const path = entry.paths[at] as Path;
-        if (level <= 2) path.points = simplifyPath(path.points, gridTolerance);
-        counted += path.points.length / 2 - 1;
+      let kept = 0;
+      for (let left = entry.paths; left > 0; left -= 1, read += 1) {
+        const from = readAt;
+        let length = (store.sizes[read] as number) * 2;
+        readAt += length;
+        const kind = store.kinds[read] as number;
+        // The pieces of one long path share their feature and their layer: they stay or go together.
+        if (!keeps(kind & FEATURE_MASK, index)) continue;
+        if (level <= 2) {
+          const simplified = simplifyPath(store.points.subarray(from, from + length), gridTolerance);
+          store.points.set(simplified, writeAt);
+          length = simplified.length;
+        } else if (writeAt !== from) {
+          store.points.copyWithin(writeAt, from, from + length);
+        }
+        store.kinds[write] = kind;
+        store.widths[write] = store.widths[read] as number;
+        store.sizes[write] = length / 2;
+        write += 1;
+        writeAt += length;
+        kept += 1;
+        weighed += loadOf(length / 2);
         if (due()) await breathe();
       }
+      entry.paths = kept;
       if (due()) await breathe();
     }
-    // Nothing was read meanwhile: the count is the whole of it.
-    segments = counted;
+    // Nothing was read meanwhile: this is the whole of it.
+    store.count = write;
+    store.used = writeAt;
+    load = weighed;
   }
 
   /** Brings the preview back under its budget once a line took it over, or gives up on it. */
   async function fit(): Promise<void> {
-    while (segments > maxSegments && level < 6) await reduce();
-    if (segments > maxSegments * 2) {
-      throw new PreviewTooLargeError(`${segments} segments after every reduction`);
+    while (load > maxSegments && level < 6) await reduce();
+    if (load > maxSegments * 2) {
+      throw new PreviewTooLargeError(
+        `${store.segments} segments in ${store.count} paths after every reduction`,
+      );
     }
   }
 
-  function closePath() {
+  /** Ends the path being printed and keeps it; `false` when there was none worth keeping. */
+  function closePath(): boolean {
     const path = open;
     open = null;
-    if (!path || !layer || path.points.length < 4) return;
-    if (!keeps(path.feature, layers.length - 1)) return;
+    if (!path || !layer || path.points.length < 4) return false;
+    if (!keeps(path.feature, layers.length - 1)) return false;
     const points = toGrid(simplifyPath(path.points, tolerance));
-    if (points.length < 4) return;
-    layer.paths.push({
-      feature: path.feature,
-      filament: path.filament,
-      width: Math.max(0, Math.round(path.width * 100)),
+    if (points.length < 4) return false;
+    store.add(
+      path.feature + KIND_FILAMENT * path.filament + (path.continues ? KIND_CONTINUES : 0),
+      Math.round(path.width * 100),
       points,
-    });
+    );
+    layer.paths += 1;
     // Counted here, weighed after the line that ended the path (`fit`).
-    segments += points.length / 2 - 1;
+    load += loadOf(points.length / 2);
+    return true;
   }
 
   function extrudeTo(nx: number, ny: number) {
     if (!layer || skipped) return;
-    if (
-      !open ||
-      open.feature !== feature ||
-      open.width !== width ||
-      open.filament !== filament ||
-      // A path without an end is closed, simplified and counted in pieces, and goes on from where it is.
-      open.points.length >= PREVIEW_MAX_PATH_POINTS * 2
-    ) {
-      closePath();
-      open = { feature, filament, width, points: [x, y] };
+    const same =
+      open !== null && open.feature === feature && open.width === width && open.filament === filament;
+    // A path without an end is closed, simplified and counted in pieces, and goes on from where it is.
+    const cut = same && open !== null && open.points.length >= maxPathPoints * 2;
+    if (!same || cut) {
+      const kept = closePath();
+      // Only a piece that follows one that was kept goes on from it: the file joins the two again.
+      open = { feature, filament, width, points: [x, y], continues: cut && kept };
     }
-    open.points.push(nx, ny);
+    (open as NonNullable<typeof open>).points.push(nx, ny);
   }
 
   function move(line: string, arc: 0 | 2 | 3) {
@@ -461,7 +565,7 @@ export async function buildPreview(
       if (layers.length >= PREVIEW_MAX_LAYERS) {
         throw new PreviewTooLargeError(`more than ${PREVIEW_MAX_LAYERS} layers`);
       }
-      layer = { z: 0, h: null, paths: [] };
+      layer = { z: 0, h: null, paths: 0 };
       layers.push(layer);
       return;
     }
@@ -574,7 +678,7 @@ export async function buildPreview(
       } else if (to - from <= PREVIEW_MAX_LINE_CHARS) {
         const line = text.charCodeAt(to - 1) === 13 ? text.slice(from, to - 1) : text.slice(from, to);
         if (line.length > 1) read(line);
-        if (segments > maxSegments) await fit();
+        if (load > maxSegments) await fit();
         // A chunk of nothing but paths that are slow to simplify is not read in one go either.
         if (due()) await breathe();
       }
@@ -605,29 +709,65 @@ export async function buildPreview(
   let pointCount = 0;
   let below = 0;
   let thickness = 0.2;
+  /** The path being written, and where its points lie in the store. */
+  let at = 0;
+  let pointsAt = 0;
   for (const entry of layers) {
     if (due()) await breathe();
     const start = body.length;
     let px = 0;
     let py = 0;
     let points = 0;
-    for (const path of entry.paths) {
-      body.unsigned(path.feature + KIND_FILAMENT * path.filament);
-      body.unsigned(path.width);
-      body.unsigned(path.points.length / 2);
-      for (let index = 0; index < path.points.length; index += 2) {
-        const qx = path.points[index] as number;
-        const qy = path.points[index + 1] as number;
-        body.signed(qx - px);
-        body.signed(qy - py);
-        px = qx;
-        py = qy;
-        if (qx < box.minX) box.minX = qx;
-        if (qx > box.maxX) box.maxX = qx;
-        if (qy < box.minY) box.minY = qy;
-        if (qy > box.maxY) box.maxY = qy;
+    let paths = 0;
+    for (const end = at + entry.paths; at < end;) {
+      // A long path was kept in pieces: those that go on from the one before them – the same feature, filament and
+      // width, begun at the point the other ended at – are one path in the file, the points they share written
+      // once.
+      const kind = (store.kinds[at] as number) & KIND_MASK;
+      const width = store.widths[at] as number;
+      let pieces = 1;
+      let count = store.sizes[at] as number;
+      let lastAt = pointsAt + (count - 1) * 2;
+      for (let next = at + 1; next < end; next += 1) {
+        const firstAt = lastAt + 2;
+        if (
+          store.kinds[next] !== (kind | KIND_CONTINUES) ||
+          store.widths[next] !== width ||
+          store.points[firstAt] !== store.points[lastAt] ||
+          store.points[firstAt + 1] !== store.points[lastAt + 1]
+        ) {
+          break;
+        }
+        const size = store.sizes[next] as number;
+        pieces += 1;
+        count += size - 1;
+        lastAt = firstAt + (size - 1) * 2;
       }
-      points += path.points.length / 2;
+      body.unsigned(kind);
+      body.unsigned(width);
+      body.unsigned(count);
+      for (let piece = 0; piece < pieces; piece += 1) {
+        const size = store.sizes[at + piece] as number;
+        // The first point of a piece that goes on is the last one of the piece before it.
+        for (let index = piece === 0 ? 0 : 1; index < size; index += 1) {
+          const qx = store.points[pointsAt + index * 2] as number;
+          const qy = store.points[pointsAt + index * 2 + 1] as number;
+          body.signed(qx - px);
+          body.signed(qy - py);
+          px = qx;
+          py = qy;
+          if (qx < box.minX) box.minX = qx;
+          if (qx > box.maxX) box.maxX = qx;
+          if (qy < box.minY) box.minY = qy;
+          if (qy > box.maxY) box.maxY = qy;
+        }
+        pointsAt += size * 2;
+      }
+      at += pieces;
+      points += count;
+      paths += 1;
+      // A layer of very many paths is not written in one go either.
+      if ((paths & 1023) === 0 && due()) await breathe();
     }
     // A layer that never said its height takes the one before it; one that never said its top, the top below plus that.
     thickness = entry.h ?? thickness;
@@ -636,9 +776,9 @@ export async function buildPreview(
     list.z.push(Math.round(z / BLP_Z_QUANTUM_MM));
     list.h.push(Math.round(thickness / BLP_Z_QUANTUM_MM));
     list.bytes.push(body.length - start);
-    list.paths.push(entry.paths.length);
+    list.paths.push(paths);
     list.points.push(points);
-    pathCount += entry.paths.length;
+    pathCount += paths;
     pointCount += points;
   }
   const mm = (value: number) => Math.round(value * 100) / 100;
