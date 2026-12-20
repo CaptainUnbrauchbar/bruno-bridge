@@ -3294,9 +3294,10 @@ when they need it. Read the section of the area you change; keep it current in t
     fails and leaves no exit code, a small positive code), anything else `slicing_failed`. A run the kernel ended
     leaves no word of OrcaSlicer: the bridge reads systemd-run's summary from `run.log`
     (`[systemd-run] Finished with result: …`, `readRunNotes`) – `oom-kill`, the unit's memory limit, is
-    `too_complex`, `signal`, a crash, `slicing_failed` (systemd-run answers 1 and 255 for them; the crash was
-    tried on the server with a SIGSEGV to OrcaSlicer's unit and arrives as said, **the memory limit not yet**: it
-    did not end anything before the unit got `MemorySwapMax=0`, to-do `slicer-swap-limit`); for a command without
+    `too_complex`, `signal`, a crash, `slicing_failed` (systemd-run answers 1 and 255 for them; both were tried
+    on the server on 2026-12-20: a SIGSEGV to OrcaSlicer's unit arrives as `slicing_failed`, and with a limit of
+    48M the run ends after 0.3 s as `too_complex` – since the unit has `MemorySwapMax=0`; before, the limit only
+    pushed OrcaSlicer into swap); for a command without
     that summary a byte of 128 plus a
     signal's number says the same. **A waiting `systemctl` that a signal ended** before the unit left a code is
     no failure of the server: systemd stops the bridge's unit with a signal to every process in it, so at a restart
@@ -3415,7 +3416,6 @@ when they need it. Read the section of the area you change; keep it current in t
     named as the server's.
   - **Found on the server (2026-12-20):** real models of the app slice and queue as built; a restart of the bridge
     in the middle of a slicing ends it `interrupted` with the unit stopped; a crash of OrcaSlicer is
-    `slicing_failed`; the work folder's mode 2750 is enough for the wrapper; the app's edge keeps the
-    `Content-Length` of a model. **Open:** the memory limit ending a slicing as `too_complex` (to-do
-    `slicer-swap-limit`); the owner's presets from the desktop; whether every filament of the owner has a system
-    preset of the name the bridge derives.
+    `slicing_failed`, and the memory limit ends one as `too_complex`; the work folder's mode 2750 is enough for
+    the wrapper; the app's edge keeps the `Content-Length` of a model. **Open:** the owner's presets from the
+    desktop; whether every filament of the owner has a system preset of the name the bridge derives.
