@@ -1203,7 +1203,7 @@ when they need it. Read the section of the area you change; keep it current in t
     the rule is as before (409 when nothing prints). It still needs the connection and a fresh report like every
     command. **The light** reads no state. The extended control has its own rule of the same kind ("Extended
     control"). In practice the answer to `pushall` at every connect carries all of it: the first status report of
-    each of the 25 recordings carries every one of these parts (`test/printer/slot-parts.test.ts`).
+    each of the 26 recordings carries every one of these parts (`test/printer/slot-parts.test.ts`).
   - **Invariant #8:** every command subscribes before publishing, fails fast on a `result: "FAIL"` reply to its own
     command and `sequence_id` (`ERROR STATE` → 409, anything else → 503) or on a disconnect (503), and resolves
     only when a later status report shows the new state: `paused`; `printing`/`preparing` after a resume;
@@ -1720,7 +1720,7 @@ when they need it. Read the section of the area you change; keep it current in t
     `rereadSlot` and the extended control's `loadFilament` and `unloadFilament` with 503 (the log names the missing
     pieces). `GET /api/slots` and the snapshot go on showing the last values, as during an outage – marked as such,
     see "Visible" below. In practice the wait ends with the answer to
-    `pushall`, which the bridge asks for at every connect: **every one of the 5512 status reports in the 25
+    `pushall`, which the bridge asks for at every connect: **every one of the 5590 status reports in the 26
     recordings carries all pieces, the first one after each recorded connect included** (the test says so), so on
     firmware 01.03 nothing changes. The queue has the same rule for `gcode_state` (`namesGcodeState` in
     `src/services/queue/wiring.ts`). The start, the plate scan and the print controls have the same kind of rule
@@ -1742,7 +1742,7 @@ when they need it. Read the section of the area you change; keep it current in t
     on a monotonic clock. A printer that sends no status report at all is another matter (`printer_silent`
     below, and the 10 s rule of every command). **What asking cannot cure:** a piece the printer has stopped
     sending for good – then the warning stays, and a restart of the bridge, which forgets the merged report, is
-    the cure (after a firmware update of the printer, restart the bridge). On none of the 25 recordings does any
+    the cure (after a firmware update of the printer, restart the bridge). On none of the 26 recordings does any
     of this fire (the test replays them all).
   - **Visible** (`fresh`, `stale_since`, `stale_reason`; additive, old clients read `slots` as before):
     `GET /api/slots` and the live `slots` message say whether the reported values are the printer's right now.
@@ -2721,7 +2721,7 @@ when they need it. Read the section of the area you change; keep it current in t
   | --- | --- | --- |
   | `print_finished` | once per print: `FINISH` of a print the bridge saw running or paused – a queue job's (with or without a request) or one from the printer's screen (`job: null`, `data.name` the printer's name of it) | 6 h |
   | `print_failed` | once per print: `FAILED` of a print the bridge saw running or paused that no person stopped; `reason` (`filament_runout`, `error`, `unknown`), `print_error`, `message` (the catalogue's text of the code) and `name` as for `print_finished` – the bridge's addition to the contract | 6 h |
-  | `print_paused` | once per pause the printer made, again after a resume; `cause`, `print_error` and `message` (below); **never a pause a person made** (cause `user`) | 1 h |
+  | `print_paused` | once per pause the printer made, again after a resume – **unless it repeats the last one** (same `cause` and `print_error`) after a run of less than a minute (below); `cause`, `print_error` and `message` (below); **never a pause a person made** (cause `user`) | 1 h |
   | `hms_error` | once per code of severity `fatal` or `serious` **while the printer prepares, prints or is paused**, again when it comes back after it was gone for a minute or more (a shorter gap is the same error flickering); never for a code that explains the pause told, while that pause lasts; `message` the catalogue's text in English and German, `null` without one | 1 h |
 
   - **A look** is the printer's state, how it names the print (the queue's `printRef`, the `task_id`; a print from
@@ -2759,6 +2759,17 @@ when they need it. Read the section of the area you change; keep it current in t
     for an active HMS error, `filament_change` while the AMS is in one, else `unknown`. `message` is the catalogue's
     text of `print_error`, else of the first HMS error that explains the pause. The simulation has no state store:
     its pauses are never a person's.
+  - **A resume the printer refuses is no new pause** (`PAUSE_REPEAT_RUN_MS`, 60 s; to-do
+    `printer-error-0300-801e-evidence`): after a resume with the fault still there the printer runs about a second
+    and pauses again with the same error (2026-12-20, "the extrusion motor is overloaded" `0300-801E`: three tries in
+    31 s, each a push before). A pause with the same `cause` and `print_error` as the last pause of the print the
+    printer made is told by nothing when the print ran less than 60 s since the pause before it ended; it counts as
+    that pause's repeat, so a chain of refused resumes stays quiet, and its HMS errors are explained as for a told
+    pause. Another code (the tool head's cover `0300-8005` on the third try) is news, as is the same code after a run
+    of a minute or more, after a person's pause (which forgets the last one) or in another print (an ended print
+    forgets its pauses). The print's memory keeps the last pause's cause and code (`told_pause`) and when the print
+    went on (`resumed_at`), so the rule holds across a restart. Recording `hms-extruder-overload` (the pause with the
+    three HMS errors, the hot end's leaving) is replayed by the notice tests.
   - **What explains a pause:** its HMS runout entry, the HMS errors of the module its `print_error` names (the first
     four digits: `0700-2000-0002-0001` for `0700-8011`), or, without a code, the HMS errors that paused it. None of
     them is an `hms_error` while the pause lasts – one runout is one push – and an HMS error that appears while the

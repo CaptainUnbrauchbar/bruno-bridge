@@ -181,6 +181,115 @@ describe('the print detector', () => {
     expect(drafts[0]).toMatchObject({ at: iso(T0 + 1000), cause: 'filament_runout', printError: RUNOUT });
   });
 
+  describe('a resume the printer refuses (2026-12-20: the extrusion motor overloaded, a PCTG print)', () => {
+    const OVERLOAD = 0x0300_801e;
+    const NOZZLE = 0x0300_8008;
+    const COVER = 0x0300_8005;
+    const EXTRUDER = serious('0300-0900-0002-0001');
+    const COVER_HMS = serious('0300-1200-0002-0001');
+    const NOZZLE_HMS = serious('0300-0200-0001-0009');
+    const s = (seconds: number) => seconds * 1000;
+
+    it('the sequence at the printer: one pause, two refused resumes told by nothing, then a pause with another code', () => {
+      const { drafts } = run([
+        state('printing', { t: s(0) }),
+        // The HMS entry a second before the pause, while the print still runs: an error.
+        state('printing', { t: s(10), hms: [EXTRUDER] }),
+        state('paused', { t: s(11), hms: [EXTRUDER], printError: OVERLOAD }),
+        // The tool head opened: errors that came after the pause was told.
+        state('paused', { t: s(129), hms: [EXTRUDER, COVER_HMS], printError: OVERLOAD }),
+        state('paused', { t: s(163), hms: [EXTRUDER, COVER_HMS, NOZZLE_HMS], printError: OVERLOAD }),
+        state('paused', { t: s(170), printError: NOZZLE }),
+        // Resumed: a second of RUNNING, then PAUSE with the same code again – twice.
+        state('printing', { t: s(325), printError: NOZZLE }),
+        state('paused', { t: s(326), printError: OVERLOAD }),
+        state('printing', { t: s(341), printError: OVERLOAD }),
+        state('paused', { t: s(342), printError: OVERLOAD }),
+        // The third: another code, news.
+        state('printing', { t: s(354), printError: OVERLOAD }),
+        state('paused', { t: s(357), printError: COVER }),
+        // The resume holds.
+        state('printing', { t: s(367) }),
+        state('printing', { t: s(400) }),
+      ]);
+      expect(
+        drafts.map((draft) => [
+          draft.type,
+          draft.at,
+          'code' in draft ? draft.code : 'printError' in draft ? draft.printError : null,
+        ]),
+      ).toEqual([
+        ['hms_error', iso(T0 + s(10)), EXTRUDER.code],
+        ['print_paused', iso(T0 + s(11)), OVERLOAD],
+        ['hms_error', iso(T0 + s(129)), COVER_HMS.code],
+        ['hms_error', iso(T0 + s(163)), NOZZLE_HMS.code],
+        ['print_paused', iso(T0 + s(357)), COVER],
+      ]);
+    });
+
+    it('the same pause after a run of a minute or more is news; so is one after a person’s pause, or of another print', () => {
+      const paused = run([state('printing'), state('paused', { t: s(1), printError: OVERLOAD })]);
+      expect(paused.types).toEqual(['print_paused']);
+      expect(paused.memory.print).toMatchObject({ told_pause: { cause: 'error', print_error: OVERLOAD } });
+      const again = (steps: Step[]) => run(steps, paused.memory).types;
+      // A run just short of a minute, and one of a minute.
+      expect(
+        again([state('printing', { t: s(10) }), state('paused', { t: s(69) - 1, printError: OVERLOAD })]),
+      ).toEqual([]);
+      expect(
+        again([state('printing', { t: s(10) }), state('paused', { t: s(70), printError: OVERLOAD })]),
+      ).toEqual(['print_paused']);
+      // Same code, other cause: a code is a cause, so only the cause without a code can differ.
+      expect(
+        again([state('printing', { t: s(10) }), state('paused', { t: s(11), hms: [EXTRUDER] })]),
+      ).toEqual([]);
+      expect(
+        run(
+          [
+            state('printing', { t: s(10) }),
+            state('paused', { t: s(11) + PAUSE_CODE_WAIT_MS, hms: [EXTRUDER] }),
+          ],
+          paused.memory,
+        ).types,
+      ).toEqual([]);
+      // A person paused in between (a confirmed pause, nothing told): the next pause is news.
+      expect(
+        again([
+          state('printing', { t: s(10) }),
+          state('paused', { t: s(20), pauseAskedAt: iso(T0 + s(19)) }),
+          state('printing', { t: s(30) }),
+          state('paused', { t: s(31), printError: OVERLOAD }),
+        ]),
+      ).toEqual(['print_paused']);
+      // Another print.
+      expect(
+        again([
+          state('printing', { t: s(10), printRef: 'r2' }),
+          state('paused', { t: s(11), printRef: 'r2', printError: OVERLOAD }),
+        ]),
+      ).toEqual(['print_paused']);
+    });
+
+    it('a chain of refused resumes stays quiet; a restart in it keeps the last pause and the resume', () => {
+      const stored = (memory: NoticeMemory): NoticeMemory => JSON.parse(JSON.stringify(memory));
+      const first = run([
+        state('printing'),
+        state('paused', { t: s(1), printError: OVERLOAD }),
+        state('printing', { t: s(30) }),
+      ]);
+      expect(first.memory.print).toMatchObject({ phase: 'active', resumed_at: iso(T0 + s(30)) });
+      const chain = run(
+        [
+          state('paused', { t: s(31), printError: OVERLOAD }),
+          state('printing', { t: s(80) }),
+          state('paused', { t: s(81), printError: OVERLOAD }),
+        ],
+        stored(first.memory),
+      );
+      expect(chain.types).toEqual([]);
+    });
+  });
+
   it('a pause waits for its code: state, then the HMS entry, then print_error – one notice with the right cause', () => {
     const { drafts, memory } = run([
       state('printing'),
@@ -743,6 +852,20 @@ describe('the recordings of the P2S', () => {
     ]);
   });
 
+  it('hms-extruder-overload: a pause the bridge first sees is told once with the nozzle’s code and text; its HMS errors are of the module the code names – none is told', () => {
+    expect(replay('hms-extruder-overload').map(brief)).toEqual([
+      {
+        type: 'print_paused',
+        at: '2026-12-20T14:07:13Z',
+        data: {
+          cause: 'error',
+          print_error: 0x0300_8008,
+          message: { en: TEST_TEXTS.nozzleMalfunction.en, de: TEST_TEXTS.nozzleMalfunction.de },
+        },
+      },
+    ]);
+  });
+
   it('a reconnect in the middle of the recorded pause: neither its partial first report nor the full one tells it again', () => {
     // Without the hints: the pause is no person's, and goes after its wait.
     const run = openReplay('pause-resume-stop', { hints: false, until: '23:21:49' });
@@ -788,7 +911,14 @@ describe('the recordings of the P2S', () => {
   // loses the confirmation (the store's hints live in the process): that pause or stop then counts as no person's.
   // The test moves such a restart to the first report five seconds after the confirmation.
   it('a restart of the bridge before every 23rd report changes no notice of any recording', () => {
-    const labels = ['print-ams', 'pause-resume-stop', 'print-external', 'filament-change', 'plate-check'];
+    const labels = [
+      'print-ams',
+      'pause-resume-stop',
+      'print-external',
+      'filament-change',
+      'plate-check',
+      'hms-extruder-overload',
+    ];
     for (const hints of [true, false])
       for (const label of labels) {
         const without = replay(label, { hints }).map(brief);
@@ -1077,9 +1207,29 @@ describe('the notice watch', () => {
     expect(kinds()).toEqual(['print_paused']);
     report('PAUSE');
     expect(kinds()).toEqual(['print_paused', 'hms_error']);
-    report('RUNNING', 'ref', { hms: [], print_error: null });
+    // Resumed for a minute (a shorter run before the same pause is a refused resume, told by nothing).
+    for (let i = 0; i < 6; i += 1) report('RUNNING', 'ref', { hms: [], print_error: null });
     report('PAUSE', 'ref', { print_error: 0x0500_8051 });
     expect(kinds()).toEqual(['print_paused', 'hms_error', 'print_paused']);
+  });
+
+  it('a refused resume across a restart: the pause told and the resume after it are remembered', () => {
+    report('RUNNING');
+    report('PAUSE', 'ref', { print_error: 0x0300_801e });
+    report('RUNNING', 'ref', { print_error: 0x0300_801e });
+    expect(kinds()).toEqual(['print_paused']);
+    watch.stop();
+    open();
+    // Ten seconds of RUNNING, then the same pause: no push.
+    report('PAUSE', 'ref', { print_error: 0x0300_801e });
+    expect(kinds()).toEqual(['print_paused']);
+    // Another code is news; then a run of a minute before the same one is too.
+    report('RUNNING');
+    report('PAUSE', 'ref', { print_error: 0x0300_8005 });
+    expect(kinds()).toEqual(['print_paused', 'print_paused']);
+    for (let i = 0; i < 6; i += 1) report('RUNNING', 'ref', { print_error: null });
+    report('PAUSE', 'ref', { print_error: 0x0300_8005 });
+    expect(kinds()).toEqual(['print_paused', 'print_paused', 'print_paused']);
   });
 
   it('a restart in the middle of a pause and an error: the new watch on the same database tells nothing again', () => {

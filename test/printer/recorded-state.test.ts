@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { createHmsCatalogue } from '../../src/services/hms/catalogue.ts';
 import { unpackTemperature } from '../../src/services/printer/model.ts';
 import { isObject } from '../../src/services/printer/report.ts';
+import { createPrinterService } from '../../src/services/printer/snapshot.ts';
 import { formatPrintErrorCode, PrinterReadingSchema } from '../../src/shared/printer.ts';
+import { TEST_TEXTS, testHmsFile } from '../hms/fixtures.ts';
 import { readRecording, recordingFiles, replay, stateSequence, stepAt } from './recordings.ts';
 
 // The state model against the recordings of spike B (test/fixtures/printer, README there; the timeline of each one is
@@ -209,6 +212,44 @@ describe('the state model on the recordings', () => {
       expect(last?.state.status?.detected_plate_type).toBe('textured_plate');
       expect(last?.reading.detected_plate_id).toBe('P0101');
       expect(last?.reading.detected_plate_type).toBe('textured_plate');
+    });
+  });
+
+  // 2026-12-20, a PCTG print paused by "the extrusion motor is overloaded" (0300-801E); the recording begins three
+  // minutes later, the tool head opened and the hot end unplugged, in a pause with 0300-8008. The umbrella repo's
+  // docs/HARDWARE.md has the whole sequence.
+  describe('a pause with three HMS errors (hms-extruder-overload)', () => {
+    const steps = replay('hms-extruder-overload');
+    const printer = (at: string) => {
+      const reading = stepAt(steps, at).reading;
+      return createPrinterService({
+        source: { kind: 'printer', current: () => reading },
+        plate: () => ({ state: 'occupied', since: '2026-12-20T14:00:00Z', type: null }),
+        hms: createHmsCatalogue(testHmsFile()),
+      });
+    };
+
+    it('stays paused with the nozzle’s print_error, whose text the catalogue gives', () => {
+      expect(stateSequence(steps)).toEqual(['paused']);
+      const snapshot = printer('14:07:20').snapshot('de');
+      expect(snapshot.print_error).toBe(0x0300_8008);
+      expect(formatPrintErrorCode(snapshot.print_error ?? 0)).toBe('0300-8008');
+      expect(snapshot.print_error_message).toBe(TEST_TEXTS.nozzleMalfunction.de);
+      expect(printer('14:07:20').snapshot('en').print_error_message).toBe(TEST_TEXTS.nozzleMalfunction.en);
+    });
+
+    it('decodes the three HMS entries with their texts; the hot end’s leaves when it is back', () => {
+      expect(printer('14:07:20').snapshot('en').hms).toEqual([
+        { code: '0300-0900-0002-0001', severity: 'serious', message: TEST_TEXTS.extruderOverload.en },
+        { code: '0300-1200-0002-0001', severity: 'serious', message: TEST_TEXTS.coverOff.en },
+        { code: '0300-0200-0001-0009', severity: 'fatal', message: TEST_TEXTS.nozzleTemp.en },
+      ]);
+      expect(stepAt(steps, '14:08:21').reading.hms).toHaveLength(3);
+      expect(steps.at(-1)?.reading.hms?.map((entry) => entry.code)).toEqual([
+        '0300-0900-0002-0001',
+        '0300-1200-0002-0001',
+      ]);
+      expect(steps.at(-1)?.reading.state).toBe('paused');
     });
   });
 

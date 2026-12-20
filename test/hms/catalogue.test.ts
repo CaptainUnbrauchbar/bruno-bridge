@@ -73,7 +73,7 @@ describe('the HMS catalogue', () => {
 
   it('says where its texts came from and how many there are', () => {
     expect(catalogue.source).toMatchObject({ name: 'test', ref: 'test-ref', date: '2026-12-18' });
-    expect(catalogue.size).toEqual({ hms: 2, print_error: 2 });
+    expect(catalogue.size).toEqual({ hms: 5, print_error: 4 });
   });
 });
 
@@ -101,8 +101,8 @@ describe('loading the HMS catalogue', () => {
       expect.objectContaining({
         level: 'info',
         msg: 'HMS texts loaded',
-        hms: 2,
-        print_error: 2,
+        hms: 5,
+        print_error: 4,
         ref: 'test-ref',
       }),
     );
