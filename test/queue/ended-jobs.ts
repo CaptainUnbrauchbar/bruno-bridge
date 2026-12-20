@@ -3,6 +3,7 @@
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { FAIL_CODE_WAIT_MS } from '../../src/services/queue/failure-end.ts';
 import type { QueueService } from '../../src/services/queue/service.ts';
 import type { JobRecord } from '../../src/services/queue/store.ts';
 
@@ -56,6 +57,11 @@ export function jobFiles(queue: QueueService, dataDir: string) {
       start(id);
       if (ending === 'CANCELLED') queue.cancel(id);
       report(ending === 'COMPLETED' ? 'FINISH' : 'FAILED', `task-${id}`);
+      if (ending === 'FAILED') {
+        // A failure without a code ends once the wait for the code of a stop is over.
+        at += FAIL_CODE_WAIT_MS;
+        report('FAILED', `task-${id}`);
+      }
       const job = queue.job(id);
       if (job.status !== ending) throw new Error(`job ${id} ended ${job.status}, not ${ending}`);
       return job;

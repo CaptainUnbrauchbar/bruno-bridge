@@ -3,6 +3,7 @@ import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { AppError } from '../../src/lib/errors.ts';
 import { silentLogger } from '../../src/lib/log.ts';
+import { FAIL_CODE_WAIT_MS } from '../../src/services/queue/failure-end.ts';
 import { MAX_UNSEEN_MS } from '../../src/services/queue/machine.ts';
 import {
   createQueueService,
@@ -358,6 +359,8 @@ describe('what a person may do', () => {
     queue.confirmPlate();
     start();
     report('RUNNING', 'ref');
+    report('FAILED', 'ref');
+    clock += FAIL_CODE_WAIT_MS;
     report('FAILED', 'ref');
 
     const again = queue.requeue(first.id);

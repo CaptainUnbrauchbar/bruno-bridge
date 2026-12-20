@@ -117,7 +117,12 @@ export type JobEvent =
   | { type: 'printer_printing' }
   | { type: 'printer_paused' }
   | { type: 'printer_finished' }
-  | { type: 'printer_failed' }
+  /**
+   * The printer ended the print as failed. It reports a stop as `FAILED` too and names it by its code only later: the
+   * service raises this event once failure-end.ts has decided, with `stopped` for the stop's code. A cancel through
+   * the bridge (`cancelRequested`) needs no code.
+   */
+  | { type: 'printer_failed'; stopped?: boolean }
   /** The printer is idle or shows another print, while this job was thought to be printing. */
   | { type: 'printer_lost' }
   | { type: 'bridge_restarted' };
@@ -148,9 +153,12 @@ const fail =
   (job) => ({ ...job, status: 'FAILED', failureReason });
 const stay: Change = (job) => job;
 const noteCancel: Change = (job) => ({ ...job, cancelRequested: true });
-/** The printer reports the end of a print as failed also when it was cancelled: tell the two apart. */
-const failedOrCancelled: Change = (job) =>
-  job.cancelRequested
+/**
+ * The printer reports the end of a print as failed also when it was cancelled: tell the two apart – cancelled through
+ * the bridge, or stopped at the printer (its code: `stopped`).
+ */
+const failedOrCancelled: Change = (job, event) =>
+  job.cancelRequested || (event.type === 'printer_failed' && event.stopped === true)
     ? { ...job, status: 'CANCELLED' }
     : { ...job, status: 'FAILED', failureReason: 'print_failed' };
 /** No report showed the start. After a cancel nothing more is wanted of it. */
@@ -460,6 +468,8 @@ function jobEventOf(view: PrinterView, job: QueueJob): JobEvent | null {
         return { type: 'printer_lost' };
       }
       if (view.gcodeState === 'FINISH') return { type: 'printer_finished' };
+      // A failure or a stop at the printer's screen: the service holds the event back until the code tells which
+      // (failure-end.ts).
       if (view.gcodeState === 'FAILED') return { type: 'printer_failed' };
       // IDLE: the printer has forgotten the print, for example after it was switched off and on.
       return starting ? null : { type: 'printer_lost' };

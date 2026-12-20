@@ -79,6 +79,7 @@ import type { HmsCode, PrinterReading, PrinterStateName } from '../../shared/pri
 import type { HmsCatalogue } from '../hms/catalogue.ts';
 import type { Outbox } from '../outbox/service.ts';
 import type { PrinterStateStore } from '../printer/state.ts';
+import { FAIL_CODE_WAIT_MS, STOP_CODE } from '../queue/failure-end.ts';
 import { isFinal, type JobStatus } from '../queue/machine.ts';
 import type { QueueService } from '../queue/service.ts';
 import type { JobRecord } from '../queue/store.ts';
@@ -194,12 +195,13 @@ export const PAUSE_CODE_WAIT_MS = 20_000;
  * 2026-12-20): not told again.
  */
 export const PAUSE_REPEAT_RUN_MS = 60_000;
-/** A failure without a code goes this long after it began, unless a sign of a stop came (the stop's code: 16 s). */
-export const FAIL_CODE_WAIT_MS = 30_000;
+/**
+ * A failure without a code goes this long after it began, unless a sign of a stop came (the stop's code: 16 to 19 s);
+ * the queue and the print records wait the same time for the same code (../queue/failure-end.ts).
+ */
+export { FAIL_CODE_WAIT_MS, STOP_CODE };
 /** The finish or failure of a job's print goes this long after it was seen even when the queue has not ended it. */
 export const JOB_END_WAIT_MS = 60_000;
-/** The printer's code of a stop: "the task was cancelled" (recordings `pause-resume-stop`, `plate-check`). */
-export const STOP_CODE = 0x0300_400c;
 /** The severities that are an error worth a push; `common` and `info` (the open door) are not. */
 const HMS_ERROR_SEVERITIES: ReadonlySet<string> = new Set(['fatal', 'serious']);
 /** The states in which the printer works on a print: an HMS error then is about it. */

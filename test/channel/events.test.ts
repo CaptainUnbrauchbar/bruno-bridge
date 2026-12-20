@@ -14,6 +14,7 @@ import { createJobEvents, type JobEventsDeps } from '../../src/services/channel/
 import { createPrintHistory, type PrintHistory } from '../../src/services/history/service.ts';
 import { createOutbox, type Outbox } from '../../src/services/outbox/service.ts';
 import { emptyReading } from '../../src/services/printer/source.ts';
+import { FAIL_CODE_WAIT_MS } from '../../src/services/queue/failure-end.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { EVENTS_PATH, EventsBodySchema, type EventsBody, type JobEvent } from '../../src/shared/channel.ts';
 import type { PrinterJob, PrinterReading } from '../../src/shared/printer.ts';
@@ -172,6 +173,12 @@ describe('the events of a job of a request', () => {
     at('2026-12-18T14:03:00Z');
     report('RUNNING', 'ref', { progress_percent: 42, layer_current: 120, layer_total: 300 });
     at('2026-12-18T14:43:00Z');
+    report('FAILED');
+    await advance();
+    // No code came: the job fails once the wait for the code of a stop is over, at the moment the failure was seen.
+    expect(types()).toEqual(['job_started']);
+    at('2026-12-18T14:43:30Z');
+    clock += FAIL_CODE_WAIT_MS;
     report('FAILED');
     await advance();
 

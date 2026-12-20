@@ -12,7 +12,8 @@
 // started at the printer's screen, which no job knows (`job_id` NULL, no file data), and a job's print that the
 // printer shows after the queue gave up on its start (`start_timeout`): its record goes on, with the file's
 // filaments and the spools at the start, and ends with the printer's state like a print from the screen. The job
-// stays FAILED, as the queue's rules say; the history never writes a job.
+// stays FAILED, as the queue's rules say; the history never writes a job. Such a print at `FAILED` waits for the code
+// that tells a stop at the screen, by the queue's own rule (../queue/failure-end.ts).
 //
 // Writing a record never stands in the way of the queue: every write runs in a savepoint of its own, and one that
 // fails is undone and logged (once for a run of failures), while the queue's change goes through.
@@ -32,8 +33,9 @@ import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { HistoryPage, PrintRecord, RecordFilament } from '../../shared/history.ts';
 import type { PrintAmsMapping } from '../../shared/preflight.ts';
-import { PRINT_ERROR_CODES, type PrinterJob, type PrinterReading } from '../../shared/printer.ts';
+import type { PrinterJob, PrinterReading } from '../../shared/printer.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID } from '../printer/model.ts';
+import { failureEnd } from '../queue/failure-end.ts';
 import { isFinal, type PrinterView } from '../queue/machine.ts';
 import type { JobSavedHook, QueueService } from '../queue/service.ts';
 import type { JobRecord } from '../queue/store.ts';
@@ -420,23 +422,68 @@ export function createPrintHistory({
   }
 
   /**
+   * The open record that the printer's state ends (a print from the screen, a timed-out start's): the code its print
+   * showed while it ran or paused, and since when the printer shows it `FAILED` while that waits for the code that
+   * tells a failure from a stop at the screen (../queue/failure-end.ts). In memory only: after a restart the wait
+   * begins again at the first look.
+   */
+  let byPrinter: { recordId: number; code: number | null; failedSince: string | null } | null = null;
+
+  /** Keeps the code of a print the printer's state will end, at a look while it runs or pauses. */
+  function noteRunning(record: RecordRow, reading: PrinterReading): void {
+    const code = reading.print_error ?? null;
+    byPrinter = { recordId: record.id, code: code !== null && code > 0 ? code : null, failedSince: null };
+  }
+
+  /** Since when a record that the printer's state ends waits at `FAILED` for its code; `null` when it does not. */
+  const failedSince = (record: RecordRow): string | null =>
+    byPrinter?.recordId === record.id ? byPrinter.failedSince : null;
+
+  /** Ends a record by the printer's state as failed or cancelled, at the moment the failure was first seen. */
+  function endFailed(
+    record: RecordRow,
+    result: 'failed' | 'cancelled',
+    finishedAt: string,
+    at: string,
+  ): void {
+    const change: RecordChange =
+      result === 'failed'
+        ? { finished_at: finishedAt, result, failure_reason: 'print_failed' }
+        : { finished_at: finishedAt, result };
+    if (byPrinter?.recordId === record.id) byPrinter = null;
+    store.update(record.id, change, at);
+    log.info('Print record ended', { record: record.id, job: record.job_id, result });
+    ended(record.id);
+  }
+
+  /**
    * A print the printer's state ends, not the queue – one from the screen, or a job's whose start had timed out –
-   * has ended; the printer's state says how.
+   * has ended; the printer's state says how. A failure waits for the code that tells a stop (../queue/failure-end.ts).
    */
   function endByPrinter(record: RecordRow, view: PrinterView, reading: PrinterReading, at: string): void {
     if (otherPrint(record.print_ref, view.printRef) || view.gcodeState === 'IDLE') {
       endLost(record, at);
       return;
     }
-    const change: RecordChange = { finished_at: at };
-    if (view.gcodeState === 'FINISH') {
-      Object.assign(change, { result: 'completed', progress_percent: 100 });
-      if (record.layer_total !== null) change.layer_current = record.layer_total;
-    } else if (reading.print_error === PRINT_ERROR_CODES.STOPPED) {
-      change.result = 'cancelled';
-    } else {
-      Object.assign(change, { result: 'failed', failure_reason: 'print_failed' });
+    if (view.gcodeState === 'FAILED') {
+      const waiting = byPrinter?.recordId === record.id ? byPrinter : null;
+      const since = waiting?.failedSince ?? at;
+      const end = failureEnd(
+        waiting?.code ?? null,
+        reading.print_error ?? null,
+        Date.parse(at) - Date.parse(since),
+      );
+      if (end === 'wait') {
+        if (!waiting?.failedSince)
+          log.info('A print record waits for the code of its failure', { record: record.id });
+        byPrinter = { recordId: record.id, code: waiting?.code ?? null, failedSince: since };
+        return;
+      }
+      endFailed(record, end === 'stopped' ? 'cancelled' : 'failed', since, at);
+      return;
     }
+    const change: RecordChange = { finished_at: at, result: 'completed', progress_percent: 100 };
+    if (record.layer_total !== null) change.layer_current = record.layer_total;
     store.update(record.id, change, at);
     log.info('Print record ended', { record: record.id, job: record.job_id, result: change.result });
     ended(record.id);
@@ -483,6 +530,14 @@ export function createPrintHistory({
     const foreign = printing && (!active || active.status === 'UPLOADING');
     const reading = options.reading();
 
+    // The printer moved on while the record waited for the code of its failure: no code of that print comes any more.
+    const failedAt = followed ? failedSince(followed) : null;
+    if (followed && failedAt !== null && view.activity !== 'unrecognised' && view.gcodeState !== 'FAILED') {
+      endFailed(followed, 'failed', failedAt, at);
+      followed = null;
+      open = null;
+    }
+
     if (foreign) {
       if (followed && otherPrint(followed.print_ref, view.printRef)) {
         endLost(followed, at);
@@ -491,6 +546,7 @@ export function createPrintHistory({
       }
       if (followed) {
         track(followed, reading, at);
+        noteRunning(followed, reading);
         return;
       }
       // A job's record that is still open is the job's to end.
@@ -499,6 +555,7 @@ export function createPrintHistory({
       const timedOut = view.printRef === null ? null : store.timedOutStart(view.printRef);
       if (timedOut) {
         reopen(timedOut, reading, at);
+        noteRunning(timedOut, reading);
         return;
       }
       const record = store.insert(
@@ -520,6 +577,7 @@ export function createPrintHistory({
         at,
       );
       progress(record, reading.job, at);
+      noteRunning(record, reading);
       onRecordBegun?.(record.id, at);
       log.info('Print record begun for a print from the printer', { record: record.id });
       return;

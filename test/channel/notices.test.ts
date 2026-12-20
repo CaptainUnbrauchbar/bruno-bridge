@@ -1015,7 +1015,9 @@ describe('the notice watch', () => {
       job: gcodeState === 'IDLE' ? null : (reading.job ?? jobReading()),
       ...values,
     };
-    queue.printerObserved({ at: clock, connected: true, gcodeState, printRef });
+    // The queue sees the code as the wiring passes it (it tells a stop at the screen by it).
+    const printError = reading.print_error ?? null;
+    queue.printerObserved({ at: clock, connected: true, gcodeState, printRef, printError });
   }
 
   function lose() {
