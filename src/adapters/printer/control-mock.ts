@@ -735,6 +735,8 @@ export function createSimulatedPrinterControl({
     async clearExternalHolder() {
       const reading = requireReachable();
       requireIdle();
+      // As the real service: never during a filament change (the mock's own, or one it simulates).
+      if (extended.filamentChanging()) throw conflict((m) => m.control.filamentChanging);
       const holder = requireClearableExternalHolder({ state: reading.state, slots: detailsOf(reading) });
       if (!holder) throw unavailable((m) => m.slots.printerUnknown);
       if (externalHolderEmpty(holder)) return { status: 'already_empty', at: null };

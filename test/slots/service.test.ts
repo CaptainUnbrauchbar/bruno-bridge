@@ -13,6 +13,7 @@ import { AppError, conflict, gatewayTimeout } from '../../src/lib/errors.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import {
   createReadOnlyPrinterControl,
+  slotsAwaitedError,
   type PrinterControlService,
   type SlotWriteResult,
   type WriteSlotInput,
@@ -435,6 +436,19 @@ describe('releasing', () => {
     const error = await rejection(service.release(at(255, 254)));
     expect(error.status).toBe(409);
     expect(text(error)).toContain('after the print');
+    expect(service.list().slots.find((s) => s.external)?.assignment?.spool_id).toBe(PETG);
+    expect(events.length).toBe(before);
+  });
+
+  it('keeps the external holder assigned in the seconds after a reconnect (awaiting_slots), for a retry', async () => {
+    const clear = vi.fn(() => Promise.reject(slotsAwaitedError()));
+    const { service, events } = await setup({ clear });
+    await service.assign(at(255, 254), PETG);
+    const before = events.length;
+
+    const error = await rejection(service.release(at(255, 254)));
+    expect(error.status).toBe(503);
+    expect(error.details?.[0]?.path).toBe('slots.awaiting_slots');
     expect(service.list().slots.find((s) => s.external)?.assignment?.spool_id).toBe(PETG);
     expect(events.length).toBe(before);
   });

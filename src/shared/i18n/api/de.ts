@@ -227,7 +227,9 @@ export const de = {
       'Das ist eine Original-Bambu-Spule: Das AMS liest sie selbst, sie kommt also nur durch Einschieben in ein Fach. Von Hand geht sie nur auf den externen Spulenhalter.',
     slotInUse: 'Der Drucker zieht gerade Filament aus diesem Fach. Entlade es zuerst.',
     externalPrinting:
-      'Es läuft ein Druck, der aus dem externen Halter zieht oder ziehen kann. Deshalb setzt die Bridge seine Filament-Einstellung jetzt nicht zurück. Entferne die Zuordnung nach dem Druck.',
+      'Es läuft ein Druck. Deshalb setzt die Bridge die Filament-Einstellung des externen Halters jetzt nicht zurück. Entferne die Zuordnung nach dem Druck.',
+    externalStateUnknown:
+      'Der Drucker meldet einen Zustand, den die Bridge nicht kennt. Deshalb setzt sie den externen Halter jetzt nicht zurück. Entferne die Zuordnung, sobald der Drucker bereit ist.',
     externalLoaded:
       'Filament aus dem externen Halter ist im Drucker geladen. Entlade es zuerst, dann entferne die Zuordnung.',
     slotEmpty: 'In diesem Fach steckt keine Spule.',

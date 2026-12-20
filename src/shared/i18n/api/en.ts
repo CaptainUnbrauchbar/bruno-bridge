@@ -212,7 +212,9 @@ export const en = {
       'This is an original Bambu spool: the AMS reads it by itself, so it goes into a slot only by being pushed in. By hand it can go only onto the external spool holder.',
     slotInUse: 'The printer is feeding filament from this slot right now. Unload it first.',
     externalPrinting:
-      'A print is running that feeds or may feed from the external holder, so the bridge does not reset its filament setting now. Remove the assignment after the print.',
+      'A print is running, so the bridge does not reset the filament setting of the external holder now. Remove the assignment after the print.',
+    externalStateUnknown:
+      'The printer reports a state the bridge does not know, so it does not reset the external holder now. Remove the assignment once the printer is idle.',
     externalLoaded:
       'Filament from the external holder is loaded in the printer. Unload it first, then remove the assignment.',
     slotEmpty: 'There is no spool in this slot.',

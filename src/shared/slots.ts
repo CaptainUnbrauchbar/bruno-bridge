@@ -244,9 +244,10 @@ export const ExternalResetSchema = z
     status: z.enum(EXTERNAL_RESET_STATUSES).meta({
       description:
         '`cleared`: a later report showed the holder empty; `already_empty`: it reported no material and no ' +
-        'filament ID, nothing was sent; `not_confirmed`: sent once, but no report within 10 s showed it empty ' +
-        '(the printer ignored or refused it) – not sent again; `not_sent`: the printer could not be reached or ' +
-        'has not reported the holder since the connection was made. The assignment is forgotten in every case',
+        'filament ID, nothing was sent; `not_confirmed`: sent once (or tried: the publish failed), but no report ' +
+        'within 10 s showed it empty – the printer ignored or refused it, or the connection dropped – not sent ' +
+        'again; `not_sent`: the printer is unreachable or silent, or its report does not name the holder. The ' +
+        'assignment is forgotten in every case',
     }),
     at: timestamp()
       .nullable()

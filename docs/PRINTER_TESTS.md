@@ -180,18 +180,31 @@ To-do `external-holder-release-clears-printer`. The bridge's side: `buildExterna
 in `src/services/slots/service.ts` (`docs/ARCHITECTURE.md`, "AMS slots and spool assignment", Release). The question:
 does the P2S take `ams_filament_setting` with empty values for the external holder, and show the holder empty?
 
-**Before you start:** no print running, nothing loaded from the external holder, and the holder showing a filament
-(as after an assignment, or set from the printer's screen). The recorder runs (`--label external-reset`).
+**Before you start:** no print, nothing loaded from the external holder, and the holder showing a filament (as after
+an assignment, or set from the printer's screen). The recorder runs (`--label external-reset`). The calls go through
+the kiosk proxy, which adds the panel token (no token in the shell).
 
-1. `curl -s http://127.0.0.1:8788/api/printer` (the kiosk proxy adds the panel token): note `external_spool`
-   (`material`, `filament_id`, `color_hex`).
+1. Check the printer and save the slots:
+   `curl -s http://127.0.0.1:8788/api/printer > printer-before.json` – `state` is `idle` (or `finished`/`failed`);
+   no filament change (`stage` is not `changing_filament`, and the printer's screen shows none); the feed is none
+   (no tray in `ams[].trays[]` and not `external_spool` with `in_use` `true`). Note `external_spool` (`material`,
+   `filament_id`, `color_hex`). The bridge checks the same itself (its `filament_changing` and feed come from the
+   raw report) and refuses otherwise.
+   `curl -s http://127.0.0.1:8788/api/slots > slots-before.json` – note which spool the external holder has
+   (`assignment.spool_id`). Stop here if any of it differs: the bridge would refuse anyway.
 2. `curl -s -X DELETE http://127.0.0.1:8788/api/slots/255/254`: the answer comes within about 10 s.
    - `printer_reset.status` `cleared`, `reported.tray_type` and `reported.tray_info_idx` `null`: the P2S took it.
    - `not_confirmed`: it ignored or refused the empty values; the bridge's log line `The printer did not show the
      external holder empty after its reset` names what it kept, and the recorder has its answer
      (`ams_filament_setting`, `result`, `reason`).
-   - `not_sent` or 409: the precondition above did not hold (the answer's message says which).
+   - 409 or 503, or `not_sent`: a precondition did not hold (the answer's message says which); with 409 and 503 the
+     assignment stays.
 3. `curl -s http://127.0.0.1:8788/api/printer` again: `external_spool.material` and `.filament_id` `null`. Look at
    the printer's screen: the external holder shows no filament. Note what colour the report keeps (`tray_color` of
    `vir_slot` in the recording).
-4. A second `DELETE` answers `already_empty` and sends nothing (no new `ams_filament_setting` in the recording).
+4. `curl -s http://127.0.0.1:8788/api/slots > slots-after.json`: every AMS slot as in `slots-before.json` (`reported`
+   and `assignment`); only the external holder changed.
+5. A second `DELETE` answers `already_empty` and sends nothing (no new `ams_filament_setting` in the recording).
+6. If the spool is still on the holder, assign it again from the panel (or
+   `curl -s -X PUT http://127.0.0.1:8788/api/slots/255/254 -H 'Content-Type: application/json' -d
+   '{"spool_id":<id from step 1>}'`), so that the printer and the bridge know it again.

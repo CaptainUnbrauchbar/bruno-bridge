@@ -11,9 +11,10 @@
 //   - Forgetting an AMS slot's assignment sends nothing to the printer: the AMS reports its spool by itself.
 //   - Releasing the external holder, which has no sensor, also resets its filament setting at the printer
 //     (`clearExternalHolder`: once, read back from the next report), so that the printer, the panel and the app show it
-//     empty – with or without an assignment. Refused (409, nothing forgotten) while the printer feeds from it or during
-//     a print that does not feed from an AMS slot; a printer that cannot be reached or does not show it empty does not
-//     keep the assignment: the answer says so (`printer_reset`).
+//     empty – with or without an assignment. Refused (409, nothing forgotten) unless the printer is in a known idle
+//     state and does not feed from the holder; 503 and nothing forgotten in the seconds after a reconnect
+//     (`awaiting_slots`, try again). A printer that is unreachable or silent, or does not show the holder empty, does
+//     not keep the assignment: the answer says so (`printer_reset`).
 //   - The load window after an NFC scan (../spool-load/) assigns through `assign` too, with the source `scan`: the
 //     same rules, the same write.
 //   - The feed check and the re-read of an AMS slot go through the control service (`checkSlotFeed`, `rereadSlot`).
@@ -52,7 +53,12 @@ import type {
 import type { Spool } from '../../shared/spools.ts';
 import type { Database } from '../../db/database.ts';
 import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
-import { findSlot, slotsAwaitedError, type PrinterControlService } from '../printer/control.ts';
+import {
+  findSlot,
+  isSlotsAwaitedError,
+  slotsAwaitedError,
+  type PrinterControlService,
+} from '../printer/control.ts';
 import type { AssignedSlotProfile } from '../printer/kprofile.ts';
 import { normalizeMaterial, type SpoolRemainingInfo } from '../preflight/mapping.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
@@ -354,15 +360,16 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   }
 
   /**
-   * The reset of the external holder for its release (`clearExternalHolder`). A refusal (409) is thrown on; a printer
-   * the command could not go to (503 before sending) is `not_sent`.
+   * The reset of the external holder for its release (`clearExternalHolder`). A refusal (409) is thrown on, and so is
+   * the 503 of the seconds after a reconnect (`awaiting_slots`): the assignment stays and the person tries again. A
+   * printer that is unreachable or silent (any other 503 before sending) is `not_sent`, and the assignment is forgotten.
    */
   async function resetExternalHolder(): Promise<ExternalReset> {
     try {
       // `not_confirmed` is logged by the control service, with what the holder still shows.
       return await control.clearExternalHolder();
     } catch (error) {
-      if (error instanceof AppError && error.status === 503) {
+      if (error instanceof AppError && error.status === 503 && !isSlotsAwaitedError(error)) {
         log.warn('Released the external holder without resetting it at the printer', { reason: error.code });
         return { status: 'not_sent', at: null };
       }

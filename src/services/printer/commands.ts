@@ -20,10 +20,12 @@
 //     (numbers), `tray_type` – no `slot_id`, no `setting_id`; answered with success and shown by the next report
 //     (spike B, `send-ams-filament-setting`). The external holder (the bridge's address 255/254) is written as
 //     `ams_id` 255, `tray_id` 0, `slot_id` 0: Bambu Studio did so in the recording `print-external` (00:07:02, the
-//     printer's echo), answered with success, and `vir_slot` changed. Not sent by the bridge yet.
+//     printer's echo), answered with success, and `vir_slot` changed; the bridge's assignment of the holder writes it
+//     so (seen live: the holder then reported the assigned PLA).
 //   - The reset of the external holder (its release): the same command and address with empty values
 //     (`EXTERNAL_RESET_SETTING`: Bambu Studio's reset values, facts only; OpenBambuAPI's empty `vt_tray`). NOT TRIED
-//     AT THE P2S YET: whether it takes the empty values is the live test in docs/ARCHITECTURE.md.
+//     AT THE P2S YET: whether it takes the empty values is the live test in docs/PRINTER_TESTS.md (last section; the
+//     rules in docs/ARCHITECTURE.md, "AMS slots and spool assignment").
 //   - `extrusion_cali_get`: `filament_id: ""` (every profile) and `nozzle_diameter` as a string (`"0.4"`); the
 //     answer lists the K profiles in `filaments` (spike B, `send-cali-get`).
 //   - `extrusion_cali_sel`: as Bambu Studio sends it (`tray_id` global, `ams_id`, `slot_id`, `cali_idx`,
@@ -412,7 +414,7 @@ export function buildAmsFilamentSettingCommand(
  * sends for its "Reset" of a position (protocol facts only, no code: `tray_info_idx` "", `tray_type` "",
  * `nozzle_temp_min`/`max` 0, `tray_color` `FFFFFF00`), and how an empty holder reports itself (OpenBambuAPI
  * `mqtt.md`: `vt_tray` with `tray_type` "", `tray_info_idx` "", temperatures "0"). NOT TRIED AT THE P2S YET
- * (docs/ARCHITECTURE.md, "AMS slots and spool assignment": the live test).
+ * (the live test: docs/PRINTER_TESTS.md, last section).
  */
 export const EXTERNAL_RESET_SETTING = {
   tray_info_idx: '',

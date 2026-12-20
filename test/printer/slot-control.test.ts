@@ -741,26 +741,43 @@ describe('clearExternalHolder', () => {
     expect([...loaded.published, ...printing.published]).toEqual([]);
   });
 
-  it('refuses during a print that does not feed from an AMS slot, and resets during one that does', async () => {
-    const preparing = harness();
-    preparing.setExtra({ gcode_state: 'PREPARE' });
-    preparing.report();
-    expect((await rejection(preparing.control.clearExternalHolder())).status).toBe(409);
-    expect(preparing.published).toEqual([]);
+  it('refuses during any print, also one that feeds from an AMS slot', async () => {
+    for (const [gcode, snow] of [
+      ['PREPARE', 0xffff],
+      ['RUNNING', 0x0000],
+      ['PAUSE', 0x0000],
+    ] as const) {
+      const h = harness();
+      h.setExtra({ gcode_state: gcode, device: { extruder: { info: [{ snow }] } } });
+      h.report();
+      const error = await rejection(h.control.clearExternalHolder());
+      expect(error.status, gcode).toBe(409);
+      expect(text(error), gcode).toContain('Remove the assignment after the print');
+      expect(h.published, gcode).toEqual([]);
+    }
+  });
 
-    const fromAms = harness();
-    fromAms.setExtra({ gcode_state: 'RUNNING', device: { extruder: { info: [{ snow: 0x0000 }] } } });
-    fromAms.report();
-    const pending = fromAms.control.clearExternalHolder();
-    await flush();
-    expect(fromAms.commands()).toEqual(['ams_filament_setting']);
-    fromAms.setExtra({
-      gcode_state: 'RUNNING',
-      device: { extruder: { info: [{ snow: 0x0000 }] } },
-      vir_slot: [EMPTY_HOLDER],
-    });
-    fromAms.report();
-    expect(await pending).toMatchObject({ status: 'cleared' });
+  it('denies by default: refuses in a state the bridge does not know, resets after a finished or failed print', async () => {
+    const unnamed = harness();
+    unnamed.setExtra({ gcode_state: 'INIT' });
+    unnamed.report();
+    const error = await rejection(unnamed.control.clearExternalHolder());
+    expect(error.status).toBe(409);
+    expect(text(error)).toContain('state the bridge does not know');
+    expect(error.text(API_MESSAGES.de)).toContain('nicht kennt');
+    expect(unnamed.published).toEqual([]);
+
+    for (const gcode of ['FINISH', 'FAILED']) {
+      const h = harness();
+      h.setExtra({ gcode_state: gcode });
+      h.report();
+      const pending = h.control.clearExternalHolder();
+      await flush();
+      expect(h.commands(), gcode).toEqual(['ams_filament_setting']);
+      h.setExtra({ gcode_state: gcode, vir_slot: [EMPTY_HOLDER] });
+      h.report();
+      expect(await pending, gcode).toMatchObject({ status: 'cleared' });
+    }
   });
 
   it('refuses during a filament change and while another command waits; 503 without a recent report', async () => {
