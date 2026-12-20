@@ -30,6 +30,7 @@ import type { ErrorResponse } from '../../shared/schemas.ts';
 import { formatPreflightBlocker } from '../preflight/check.ts';
 import { compareSeen, type SeenComparison } from '../preflight/fingerprint.ts';
 import { isFilamentUsed, samePrintMapping, targetKey } from '../preflight/mapping.ts';
+import { FAIL_CODE_WAIT_MS, failureEnd } from './failure-end.ts';
 import {
   canDelete,
   canMove,
@@ -554,6 +555,60 @@ export function createQueueService({
     return after;
   };
 
+  /**
+   * The active job whose print the printer reports `FAILED` without a code that tells a failure from a stop at its
+   * screen (failure-end.ts): since when, on the monotonic clock of the looks (`since`) and the wall clock (`at`, the
+   * job's end once it is decided). Not stored: after a restart the wait begins again at the first look, with the code
+   * the printer shows then.
+   */
+  let failing: { jobId: number; since: number; at: string } | null = null;
+
+  /**
+   * What a look means for the active job, once a failure has waited for its code; `null`: nothing for now. While the
+   * printer is at `FAILED` and no cancel came through the bridge, the event waits until failure-end.ts knows the end:
+   * the job stays as it is (active, the plate occupied, nothing starts) for at most `FAIL_CODE_WAIT_MS` of looks, and
+   * ends at the moment the failure was first seen. A look that is about something else – out of sight or unrecognised
+   * – lets the wait go on; a look at anything but `FAILED` (the printer moved on: idle, another print) ends it as a
+   * failure at once (`movedOn`).
+   */
+  const afterFailureWait = (
+    job: JobRecord,
+    event: JobEvent | null,
+    observation: PrinterObservation & PrintErrorLook,
+  ): { event: JobEvent; movedOn: boolean; finishedAt: string | null } | null => {
+    if (failing !== null && failing.jobId !== job.id) failing = null;
+    if (event === null) return null;
+    const waited = failing;
+    if (event.type !== 'printer_failed') {
+      if (waited === null) return { event, movedOn: false, finishedAt: null };
+      failing = null;
+      log.info('The printer moved on before it named how the print ended: it failed', { job: job.id });
+      return { event: { type: 'printer_failed' }, movedOn: true, finishedAt: waited.at };
+    }
+    if (job.cancelRequested) {
+      failing = null;
+      return { event, movedOn: false, finishedAt: waited?.at ?? null };
+    }
+    const since = waited?.since ?? observation.at;
+    const end = failureEnd(job.printError, observation.printError ?? null, observation.at - since);
+    if (end === 'wait') {
+      if (waited === null) {
+        failing = { jobId: job.id, since, at: now() };
+        log.info('The printer reports the print failed; the job waits for its code to tell a stop', {
+          job: job.id,
+          wait_ms: FAIL_CODE_WAIT_MS,
+        });
+      }
+      return null;
+    }
+    failing = null;
+    return {
+      event: { type: 'printer_failed', stopped: end === 'stopped' },
+      movedOn: false,
+      finishedAt: waited?.at ?? null,
+    };
+  };
+
   /** What the runner told it holds starts back for (`noteStartHeld`). */
   let startHeld: StartHold | null = null;
   const shownDecision = (): Decision<number> => {
@@ -930,17 +985,20 @@ export function createQueueService({
         const plate = readPlate(db);
         const observed = observe(view, observation, plate.state, active ? core(active) : null);
         view = observed.view;
+        const step = active ? afterFailureWait(active, observed.jobEvent, observation) : null;
 
-        // A print that no job of the queue started: the plate is occupied, and no job is asked about later.
+        // A print that no job of the queue started: the plate is occupied, and no job is asked about later. A print
+        // that follows the failure of the active job's print before its code came is no job's either.
         const printing = view.connected && (view.activity === 'printing' || view.activity === 'paused');
-        const foreign = printing && (!active || active.status === 'UPLOADING');
+        const foreign = printing && (!active || active.status === 'UPLOADING' || step?.movedOn === true);
         setPlate(observed.plate, foreign ? null : undefined);
 
-        if (active && observed.jobEvent) {
+        if (active && step) {
           // The printer's code of the print is kept with the job (print-error.ts): it may be gone from the printer by
-          // the time anyone asks why the job failed.
-          const kept = printErrorAfterLook(active, observed.jobEvent, observation);
-          apply({ ...active, ...kept }, observed.jobEvent);
+          // the time anyone asks why the job failed. A look after the printer moved on is about something else. A
+          // failure that waited for its code ends when it was first seen.
+          const kept = step.movedOn ? {} : printErrorAfterLook(active, step.event, observation);
+          apply({ ...active, ...kept, finishedAt: active.finishedAt ?? step.finishedAt }, step.event);
         }
       }),
 

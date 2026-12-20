@@ -2,12 +2,13 @@
 // per-job switch instead). docs/ARCHITECTURE.md, "Smart plug".
 //
 // When a job with `power_off_after` ends COMPLETED – never FAILED (the error stays readable on the printer) or
-// CANCELLED (a person who cancelled is there) –, this waits until the printer reports its nozzle below 50 °C, at most
-// 15 minutes after the end, and then switches the plug off as a person's normal off would: never as the emergency stop
-// (should the bridge judge an off an emergency by then, a new print under way, it switches nothing). Nothing is switched
-// while another queue job is active or a released one waits to start ("the queue continues"), when the plug cannot be
-// switched, a firmware update is running (an off is refused then), or when the job's switch was turned off meanwhile. The wait lives in memory only: a stop of the bridge
-// drops it (logged). No Hono.
+// CANCELLED (a person who cancelled, or stopped it at the printer's screen, is there) –, this waits until the printer
+// reports its nozzle below 50 °C, at most 15 minutes after the end, and then switches the plug off as a person's normal
+// off would: never as the emergency stop (should the bridge judge an off an emergency by then, a new print under way,
+// it switches nothing). Nothing is switched while another queue job is active or a released one waits to start ("the
+// queue continues"), when the plug cannot be switched, a firmware update is running (an off is refused then), or when
+// the job's switch was turned off meanwhile. The wait lives in memory only: a stop of the bridge drops it (logged). No
+// Hono.
 //
 // It follows the queue through its notifications (after every change, and at every look at the printer): the job that
 // was active and no longer is has ended – or gone back to the queue after a failed start, which is not COMPLETED.

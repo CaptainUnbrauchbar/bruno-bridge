@@ -129,7 +129,8 @@ During any print, with the recording running: pause at the screen, wait 30 s, re
 - **Nothing tells it:** it stays a `print_paused` of unknown cause, and the owner switches that kind off in the app if
   it bothers him.
 - **The stop:** note how long after `FAILED` the code `0300-400C` comes. More than 30 s would make a stop at the screen
-  a `print_failed`; then the bridge's wait (`FAIL_CODE_WAIT_MS`) goes up.
+  a `print_failed` notice and a `FAILED` job; then the bridge's wait (`FAIL_CODE_WAIT_MS`,
+  `src/services/queue/failure-end.ts`, shared by the queue, the print records and the notices) goes up.
 
 ## Not tested, on purpose
 

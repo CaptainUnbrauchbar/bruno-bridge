@@ -8,6 +8,7 @@ import { silentLogger, type Logger } from '../../src/lib/log.ts';
 import { planUsage } from '../../src/services/channel/bookings.ts';
 import { createPrintHistory, type PrintHistory } from '../../src/services/history/service.ts';
 import { emptyReading } from '../../src/services/printer/source.ts';
+import { FAIL_CODE_WAIT_MS } from '../../src/services/queue/failure-end.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { createSlotAssignmentStore } from '../../src/services/slots/store.ts';
 import type { PrintAmsMapping } from '../../src/shared/preflight.ts';
@@ -97,7 +98,19 @@ function report(
 ): void {
   clock += 1000;
   if (job) reading = { ...reading, job: { ...jobReading(), ...job } };
-  queue.printerObserved({ at: clock, connected: true, gcodeState, printRef });
+  queue.printerObserved({
+    at: clock,
+    connected: true,
+    gcodeState,
+    printRef,
+    printError: reading.print_error ?? null,
+  });
+}
+
+/** The wait for the code of a stop passes on both clocks: the next report at `FAILED` without a code ends as failed. */
+function waitForCode(): void {
+  clock += FAIL_CODE_WAIT_MS;
+  seconds += FAIL_CODE_WAIT_MS / 1000;
 }
 
 const jobReading = (): PrinterJob => ({
@@ -173,6 +186,8 @@ describe('a record for every way a job can end', () => {
       () => {
         const id = sendStart();
         report('FAILED');
+        waitForCode();
+        report('FAILED');
         return id;
       },
       { result: 'failed', failure_reason: 'print_failed', sent: true, started: false },
@@ -223,9 +238,25 @@ describe('a record for every way a job can end', () => {
         report('RUNNING');
         report('PAUSE');
         report('FAILED');
+        waitForCode();
+        report('FAILED');
         return id;
       },
       { result: 'failed', failure_reason: 'print_failed', sent: true, started: true },
+    ],
+    [
+      'a print stopped at the printer’s screen: its code comes about 19 s after FAILED',
+      () => {
+        const id = sendStart();
+        report('RUNNING');
+        report('FAILED');
+        clock += 18_000;
+        seconds += 18;
+        reading = { ...reading, print_error: PRINT_ERROR_CODES.STOPPED };
+        report('FAILED');
+        return id;
+      },
+      { result: 'cancelled', failure_reason: null, sent: true, started: true },
     ],
     [
       'a print cancelled by a person',
@@ -1032,6 +1063,8 @@ describe('a start that timed out', () => {
     queue.startTimedOut(id);
     report('RUNNING', 'ref', { ...printer, progress_percent: 35 });
     report('FAILED', 'ref');
+    waitForCode();
+    report('FAILED', 'ref');
 
     expect(records()).toHaveLength(1);
     expect(history.byJob(id)).toMatchObject({
@@ -1162,8 +1195,40 @@ describe('a print started at the printer’s screen', () => {
     report('RUNNING', null, screenJob);
     reading = { ...reading, print_error: printError };
     report(state, null);
+    if (state === 'FAILED' && printError === null) {
+      // No code yet: the record waits for the code of a stop, then ends as failed.
+      expect(records()[0]?.result).toBeNull();
+      waitForCode();
+      report(state, null);
+    }
 
     expect(records()[0]).toMatchObject({ result, failure_reason: reason });
+  });
+
+  it('ends as cancelled when the code of a stop comes during the wait, at the moment the failure was seen', () => {
+    report('RUNNING', null, { ...screenJob, progress_percent: 40 });
+    report('FAILED', null);
+    const failedAt = now();
+    seconds += 17;
+    report('FAILED', null, { progress_percent: 0 });
+    expect(records()[0]?.result).toBeNull();
+    reading = { ...reading, print_error: PRINT_ERROR_CODES.STOPPED };
+    report('FAILED', null);
+
+    expect(records()[0]).toMatchObject({ result: 'cancelled', failure_reason: null, progress_percent: 40 });
+    // It ended at the first look at FAILED, not when the code came.
+    expect(Date.parse(records()[0]?.finished_at ?? '')).toBeLessThan(Date.parse(failedAt));
+  });
+
+  it('ends as failed when the printer moves on before a code came, and leaves the next print its own record', () => {
+    report('RUNNING', null, screenJob);
+    report('FAILED', null);
+    report('RUNNING', null, { ...screenJob, name: 'cube', started_at: '2026-12-18T10:01:00Z' });
+
+    expect(records()).toEqual([
+      expect.objectContaining({ file_name: 'cube', result: null }),
+      expect.objectContaining({ file_name: 'benchy', result: 'failed', failure_reason: 'print_failed' }),
+    ]);
   });
 
   it('is followed across a restart of the bridge', () => {

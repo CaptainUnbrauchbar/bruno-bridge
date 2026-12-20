@@ -6,6 +6,7 @@ import { silentLogger } from '../../src/lib/log.ts';
 import { REPORT_STALE_MS } from '../../src/services/printer/control.ts';
 import type { PrinterEvent } from '../../src/services/printer/state.ts';
 import { createPrinterStateStore } from '../../src/services/printer/state.ts';
+import { FAIL_CODE_WAIT_MS } from '../../src/services/queue/failure-end.ts';
 import { MAX_UNSEEN_MS } from '../../src/services/queue/machine.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import {
@@ -793,10 +794,13 @@ describe('the printer code of a failing print reaches the job', () => {
         hms: [{ attr: 50_370_048, code: 196_609 }],
       },
     });
-    // The failure report no longer carries either.
+    // The failure report no longer carries either; the job ends once the wait for the code of a stop is over.
     printer.report({
       print: { ...running, gcode_state: 'FAILED', print_error: 0, hms: [] },
     });
+    expect(queue.job(job.id).status).toBe('PAUSED');
+    printer.clock.ms += FAIL_CODE_WAIT_MS;
+    printer.report({ print: { ...running, gcode_state: 'FAILED' } });
     expect(queue.job(job.id)).toMatchObject({
       status: 'FAILED',
       printError: 50_364_446,

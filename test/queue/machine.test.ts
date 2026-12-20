@@ -223,6 +223,20 @@ describe('job transitions', () => {
       },
     );
 
+    it.each(['STARTING', 'PRINTING', 'PAUSED'] as const)(
+      'ends a %s job stopped at the printer (the stop’s code) as cancelled, another failure as failed',
+      (status) => {
+        expect(transition(job({ status }), { type: 'printer_failed', stopped: true })).toMatchObject({
+          status: 'CANCELLED',
+          failureReason: null,
+        });
+        expect(transition(job({ status }), { type: 'printer_failed', stopped: false })).toMatchObject({
+          status: 'FAILED',
+          failureReason: 'print_failed',
+        });
+      },
+    );
+
     it('still counts as completed when the print finished before the stop took effect', () => {
       const noted = job({ status: 'PRINTING', cancelRequested: true });
 

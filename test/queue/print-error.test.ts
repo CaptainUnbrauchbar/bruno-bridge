@@ -7,12 +7,14 @@ import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import type { HmsCatalogue } from '../../src/services/hms/catalogue.ts';
+import { FAIL_CODE_WAIT_MS } from '../../src/services/queue/failure-end.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { JobSchema } from '../../src/shared/queue.ts';
 import { as, testApp } from '../helpers.ts';
 
-/** `0x0300801E` and `0x0300400C`, as numbers. */
+/** `0x0300801E`, `0x03008003` and `0x0300400C` (the stop's), as numbers. */
 const CLOG = 50_364_446;
+const FAULT = 50_364_419;
 const STOPPED = 50_348_044;
 const HMS_A = '0300-9600-0003-0001';
 const HMS_B = '0700-2000-0002-0002';
@@ -49,6 +51,13 @@ function report(gcodeState: string, extra: Extra = {}): void {
   });
 }
 
+/** The printer reports the print failed and names no new code: the job ends once the wait for one is over. */
+function failedWithoutCode(): void {
+  report('FAILED');
+  clock += FAIL_CODE_WAIT_MS;
+  report('FAILED');
+}
+
 /** A job that prints: released, plate confirmed, started, the printer shows it running. */
 function printing(name = 'a'): number {
   const job = queue.add({ filename: `${name}.gcode.3mf`, filePath: `files/${name}.gcode.3mf`, plate: 1 });
@@ -73,7 +82,7 @@ describe('the print_error a failed job keeps', () => {
     expect(kept(id)).toEqual({ code: CLOG, hms: [HMS_A] });
 
     // The printer fails the print and has already cleared both.
-    report('FAILED');
+    failedWithoutCode();
     expect(queue.job(id).status).toBe('FAILED');
     expect(queue.job(id).failureReason).toBe('print_failed');
     expect(kept(id)).toEqual({ code: CLOG, hms: [HMS_A] });
@@ -89,8 +98,9 @@ describe('the print_error a failed job keeps', () => {
     const id = printing();
     report('PAUSE', { printError: CLOG });
     report('PAUSE', { printError: CLOG });
-    report('FAILED', { printError: STOPPED, hmsCodes: [HMS_B] });
-    expect(kept(id)).toEqual({ code: STOPPED, hms: [HMS_B] });
+    report('FAILED', { printError: FAULT, hmsCodes: [HMS_B] });
+    expect(queue.job(id).status).toBe('FAILED');
+    expect(kept(id)).toEqual({ code: FAULT, hms: [HMS_B] });
   });
 
   it('keeps the HMS codes of the same code when a later look shows none, and takes new ones with a new code', () => {
@@ -124,7 +134,7 @@ describe('the print_error a failed job keeps', () => {
     report('PAUSE', { printError: CLOG, hmsCodes: [HMS_A] });
     report('RUNNING');
     expect(kept(id)).toEqual({ code: null, hms: [] });
-    report('FAILED');
+    failedWithoutCode();
     expect(queue.job(id).status).toBe('FAILED');
     expect(queue.job(id).printError).toBeNull();
   });
@@ -170,7 +180,7 @@ describe('the print_error a failed job keeps', () => {
 
   it('keeps nothing for a job that failed without the printer reporting a code', () => {
     const id = printing();
-    report('FAILED');
+    failedWithoutCode();
     expect(queue.job(id).status).toBe('FAILED');
     expect(kept(id)).toEqual({ code: null, hms: [] });
   });
@@ -207,7 +217,7 @@ describe('the job answer', () => {
     // While the print is paused the card has the printer's own code: the job serves none yet.
     expect((await get(app, id)).print_error).toBeNull();
 
-    report('FAILED');
+    failedWithoutCode();
     const english = await get(app, id, 'en');
     expect(english.failure_reason).toBe('print_failed');
     expect(english.print_error).toEqual({
@@ -228,7 +238,7 @@ describe('the job answer', () => {
     const app = testApp({}, silentLogger, undefined, { queue });
     const failed = printing('failed');
     report('PAUSE', { printError: CLOG });
-    report('FAILED');
+    failedWithoutCode();
     expect((await get(app, failed)).print_error).toEqual({
       code: CLOG,
       hex: '0300801E',
