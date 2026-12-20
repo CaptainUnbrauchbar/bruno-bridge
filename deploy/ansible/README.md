@@ -276,7 +276,10 @@ interface with the bridge (paths, `job.json`, exit codes) is in `docs/ARCHITECTU
 - `/etc/systemd/system/bruno-slicer@.service`: a oneshot unit per slicing, `slice %i` as root, the limits of one
   slicing as its environment (`orcaslicer_memory_max` 3G, `orcaslicer_runtime_max_sec` 900, `orcaslicer_cpu_weight`
   20, `orcaslicer_nice` 10), its own `MemoryMax` (`orcaslicer_wrapper_memory_max`, 256M), unloaded when it ends,
-  also after a failure.
+  also after a failure. The wrapper gives OrcaSlicer's unit `MemorySwapMax=0` beside the memory limit: the server
+  has swap, and with `MemoryMax` alone a slicing over the limit was not ended but swapped (tried with 48M: 13.5 s
+  instead of 1.5 s). Now it ends, `out/run.log` says `Finished with result: oom-kill` and
+  `[slice] memory limit of … reached`, and the bridge fails the slicing as `too_complex`.
 - `/etc/polkit-1/rules.d/49-bruno-slicer.rules`: `bruno` may start and stop `bruno-slicer@<id>.service` for an id
   of `^[a-z0-9-]{8,64}$`, nothing else and never as a transient unit (polkit reloads its rules by itself). The rule
   fails closed: it allows only the exact messages systemd sends with a start and a stop of an existing unit
@@ -319,6 +322,11 @@ sudo -u bruno systemctl start --wait bruno-slicer@manual-test-1.service
 sudo cat $W/out/exit_code $W/out/run.log          # 0, and the time and memory peak
 sudo -u bruno rm -r $W
 ```
+
+**Try the memory limit:** `sudo systemctl edit bruno-slicer@.service` with `[Service]` and
+`Environment=SLICER_MEMORY_MAX=48M`, then the slicing above: `out/exit_code` is 1 and `run.log` ends with
+`[systemd-run] Finished with result: oom-kill` and `[slice] memory limit of 48M reached`; through the bridge the
+slicing fails as `too_complex`. Remove the drop-in afterwards (`sudo systemctl revert bruno-slicer@.service`).
 
 `journalctl -u 'bruno-slicer@*'` shows the wrapper's lines. The tests of the wrapper and the hook:
 `python3 -I -B -m unittest discover -s deploy/ansible/roles/orcaslicer/tests` (the file handling and the hook's git
