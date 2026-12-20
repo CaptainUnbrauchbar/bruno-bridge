@@ -239,18 +239,35 @@ Every transition there is. An event that is not in the row of a status is refuse
 | `STARTING` | the printer prints | `PRINTING` |
 | `STARTING` | the printer is paused | `PAUSED` |
 | `STARTING` | the printer finished this very print | `COMPLETED` |
-| `STARTING` | the printer ended this very print as failed | `FAILED` (`print_failed`), or `CANCELLED` after a cancel |
+| `STARTING` | the printer ended this very print as failed (once its code is known, below) | `FAILED` (`print_failed`), or `CANCELLED` after a cancel or for the stop's code |
 | `STARTING` | no report showed the print within the time limit | `FAILED` (`start_timeout`), or `CANCELLED` after a cancel; the plate stays `occupied` |
 | `PRINTING` | the printer is paused | `PAUSED` |
 | `PAUSED` | the printer prints | `PRINTING` |
 | `PRINTING`, `PAUSED` | the printer finished | `COMPLETED` |
-| `PRINTING`, `PAUSED` | the printer ended the print as failed | `FAILED` (`print_failed`), or `CANCELLED` after a cancel |
+| `PRINTING`, `PAUSED` | the printer ended the print as failed (once its code is known, below) | `FAILED` (`print_failed`), or `CANCELLED` after a cancel or for the stop's code |
 | `PRINTING`, `PAUSED` | the printer is idle or shows another print | `FAILED` (`printer_lost_print`), or `CANCELLED` after a cancel |
 | `STARTING`, `PRINTING`, `PAUSED` | a person cancels | Unchanged; the cancel is noted, and the job ends when the printer has stopped |
 | `STARTING`, `PRINTING`, `PAUSED` | the bridge was restarted | Unchanged; the first report afterwards tells what became of it |
 
 Nothing is tried again by itself: a start that failed before the send waits on hold for a person to release it
 again (the release runs the pre-flight again), and a start that timed out and a print that failed end the job.
+
+**A failure waits for its code** (since 2026-12-21, to-do `stop-at-printer-recorded-failed`,
+`src/services/queue/failure-end.ts`). The printer reports a stop as `FAILED` too, within about 2 s, and names it by
+`print_error` 50348044 (`0300-400C`) only about 19 s later (`docs/HARDWARE.md` of the main repository; 16 and 6 s
+in the recordings `pause-resume-stop` and `plate-check`). A stop through the bridge is known by the noted cancel and
+ends the job `CANCELLED` at once. For a stop at the printer's own screen the service holds the event "ended as
+failed" back while the printer shows the job's print `FAILED` and decides at each look: the stop's code →
+`CANCELLED`; another code that is new (not the one the job held before the failure – a pause's code stays a while at
+`FAILED`) → `FAILED` (`print_failed`) with that code; no new code `FAIL_CODE_WAIT_MS` (30 s) after the first look at
+`FAILED` → `FAILED` (`print_failed`). A look at anything else – the printer idle, another print, a print from the
+screen – ends the wait as `FAILED` (`print_failed`) at once, and such a print is no job's; a look out of sight or at
+an unrecognised state lets the wait go on. During the wait the job stays as it was (active: nothing starts, the plate
+is `occupied`, a confirmation is refused, a cancel through the bridge ends it `CANCELLED` at the next look); the job
+ends at the moment the failure was first seen, and its print record and job event follow from the same transition.
+The wait lives in memory: after a restart of the bridge it begins again at the first look, with the code the printer
+shows then. It counts on the looks, not on a timer: the printer reports about once a second, and one that goes quiet
+is out of sight after 10 s.
 
 ### What a person may do
 
@@ -633,7 +650,8 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   (`null`): `subtask_name` is a file name and no proof that nothing was printed during an outage. Prints the
   bridge starts carry a real `task_id`; how the P2S reports a print started at its screen has not been seen at the
   printer yet.
-  A cancelled/stopped print ends as `FAILED` in the report (`print_error` 50348044), matching `machine.ts`.
+  A cancelled/stopped print ends as `FAILED` in the report; `print_error` 50348044 follows about 19 s later. The
+  queue waits for it before it ends the job ("A failure waits for its code" above).
 - **Still open:** which states the printer reports besides `IDLE`, `PREPARE`, `RUNNING`, `PAUSE`, `FINISH`,
   `FAILED` – `SLICING` is treated as printing; anything else as unrecognised (a `clear` plate becomes `unknown`,
   the confirmation is refused, the active job waits). AP-01. How the P2S reports a print started at its screen

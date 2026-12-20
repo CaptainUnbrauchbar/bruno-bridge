@@ -2679,7 +2679,11 @@ when they need it. Read the section of the area you change; keep it current in t
     begins when the queue sees a print that no job started (the queue's own rule: printing or paused, no job or one
     still uploading), follows its progress, and ends with the printer's state – `FINISH` completed, `FAILED` with
     `print_error` 50348044 (stopped) cancelled, other `FAILED` failed (`print_failed`), `IDLE` or another named print
-    failed (`printer_lost_print`). It has no outcome: the plate confirmation asks only about a queue job
+    failed (`printer_lost_print`). `FAILED` waits for its code by the queue's rule (`docs/QUEUE.md`, "A failure
+    waits for its code"; the stop's code comes about 19 s after the state): a new code other than the stop's, no code
+    30 s after the first look at `FAILED`, or the printer moving on meanwhile end it failed; the record ends at the
+    moment the failure was first seen. The code it showed while it ran is kept in memory, so after a restart the
+    wait begins again. It has no outcome: the plate confirmation asks only about a queue job
     (`docs/QUEUE.md`). Not for the replay of a recording (`foreignPrints: false`), whose prints are no printer's now.
   - **A start that timed out and printed after all** (`docs/QUEUE.md`: "a start that timed out may still have
     begun"): the job ends `FAILED` (`start_timeout`) and its record with it, `failed`/`start_timeout`, with
@@ -3175,8 +3179,8 @@ when they need it. Read the section of the area you change; keep it current in t
     body of `POST /api/jobs/{id}/release`, kept only when the release goes through) or with
     `PUT /api/jobs/{id}/power-off-after` `{ "value": boolean }` (admin, panel) until the job ends, also while it
     prints (409 for an ended job); every job answer carries it and the queue's revision moves with it. When such a job
-    ends **COMPLETED** – never FAILED (the error stays readable on the printer) or CANCELLED (a person who cancelled is
-    there) –, the bridge waits until the printer reports its nozzle below 50 °C, **at most 15 minutes** after the end
+    ends **COMPLETED** – never FAILED (the error stays readable on the printer) or CANCELLED (a person who cancelled,
+    or stopped it at the printer's screen, is there) –, the bridge waits until the printer reports its nozzle below 50 °C, **at most 15 minutes** after the end
     (then it switches all the same; a hot nozzle does no harm by the owner's rule), and switches off as a person's
     normal off would (`by` `after_print`), never as the emergency stop: should the bridge judge an off an emergency
     by then (a print from the printer's screen), it switches nothing. Nothing either, each logged, when another
