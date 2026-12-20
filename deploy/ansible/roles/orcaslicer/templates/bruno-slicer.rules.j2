@@ -2,11 +2,23 @@
 // The bridge's account may start and stop one slicing unit, bruno-slicer@<id>.service, and nothing else of
 // systemd's. The bridge's own unit keeps NoNewPrivileges and an empty capability set, so it cannot use sudo; it
 // asks systemd over D-Bus, and systemd asks polkit.
+//
+// Never a transient unit: systemd asks the same action with the same unit and verb "start" for
+// `systemd-run --unit=bruno-slicer@<id>.service`, which would run any command as root. systemd refuses that name
+// anyway while the template bruno-slicer@.service exists ("has a fragment file"); this rule does not rely on it and
+// refuses a request whose message is the one of a transient unit (systemd 257: "... to start transient unit ...",
+// tried on the server 2026-12-20).
 polkit.addRule(function (action, subject) {
   if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "{{ bridge_user }}") {
     var unit = action.lookup("unit");
     var verb = action.lookup("verb");
-    if (unit && /^bruno-slicer@[a-z0-9-]{8,64}\.service$/.test(unit) && (verb == "start" || verb == "stop")) {
+    var message = action.lookup("polkit.message") || "";
+    if (
+      unit &&
+      /^bruno-slicer@[a-z0-9-]{8,64}\.service$/.test(unit) &&
+      (verb == "start" || verb == "stop") &&
+      message.indexOf("transient") < 0
+    ) {
       return polkit.Result.YES;
     }
   }

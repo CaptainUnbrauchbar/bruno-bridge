@@ -484,16 +484,21 @@ when they need it. Read the section of the area you change; keep it current in t
     against their Standard ones: accelerations 4000 (outer wall 2000), outer wall 60, inner wall 150, solid and
     sparse infill 200 mm/s, top surface 150, the overhang speeds 60/30/10/10 and gyroid infill.
   - **`/var/lib/bruno-slicer/profiles.git`**: the bare repository the desktop pushes its OrcaSlicer user folder to
-    over SSH, as the server's admin, who owns it (to-do `slicer-profiles-sync`). Its `pre-receive` hook accepts only
-    the branch `main` (no deletion) and only `{machine,process,filament}/[<folder>/…]<name>.json` (at most three
-    folders deep, no hidden names, no `;`, each a JSON object of at most 1 MiB; a top-level `.gitignore`,
-    `.gitattributes` or `README.md` is allowed and not exported) and refuses any other push with the paths named.
-    Its `post-receive` hook mirrors `main` into **`/var/lib/bruno-slicer/profiles/`** (the admin's,
-    group `bruno-slicer`, files 0640): changed files through a temporary file and a rename, deleted ones removed,
-    empty folders too. Nothing else writes there.
+    over SSH, as the server's admin, who owns it (to-do `slicer-profiles-sync`). Its `pre-receive` hook refuses only
+    what is unsafe, so that one odd preset never stops the sync: another branch than `main`, deleting `main`, and in
+    any new commit of the push a link, a submodule, a path with an empty, `.` or `..` part, a file larger than 1 MiB
+    (its size read before its content) or a preset file that is no JSON object (a byte order mark is fine), naming
+    the paths. Its `post-receive` hook mirrors the presets of `main` into **`/var/lib/bruno-slicer/profiles/`** (the
+    admin's, group `bruno-slicer`, files 0640): `{machine,process,filament}/[<folder>/…]<name>.json`, at most three
+    folders deep, no part with a leading `.`, a control character or `;` (it separates presets on OrcaSlicer's
+    command line), file names up to 200 characters. Anything else stays in the repository and is left out of the
+    export with a line `bruno-slicer: left out: <path> (<reason>)` in the push's output (a top-level `.gitignore`,
+    `.gitattributes` or `README.md` silently). Changed files through a temporary file and a rename, deleted ones
+    removed, empty folders too. Nothing else writes there.
   - **`/var/lib/bruno-slicer/work/<id>/`** (`<id>` matches `^[a-z0-9-]{8,64}$`): one folder per slicing; the work
-    folder is `bruno`'s, group `bruno-slicer`, setgid. The bridge writes `in/` (`model.stl` or `model.3mf`,
-    `job.json`, optionally `filament.json`) and deletes the folder when it is done; the slicing writes `out/` and
+    folder is `bruno`'s, group `bruno-slicer`, setgid. The bridge writes `in/` (`model.stl`, at most 256 MiB –
+    STL only, a 3MF is refused because it could carry project settings such as `post_process` –, `job.json`,
+    optionally `filament.json`) and deletes the folder when it is done; the slicing writes `out/` and
     hands it to the folder's owner at the end: `model.gcode.3mf`, `plate_1.gcode`, `plate_1.statistics.json`,
     `result.json` (OrcaSlicer's), `run.log` (OrcaSlicer's output, systemd-run's summary with the time and the memory
     peak, and the wrapper's own lines, marked `[slice]`) and `exit_code`.
@@ -510,20 +515,25 @@ when they need it. Read the section of the area you change; keep it current in t
     keeps `NoNewPrivileges`, an empty capability set and `SystemCallFilter=~@privileged`, so sudo cannot work there.
     systemctl asks systemd over D-Bus (a Unix socket; the bridge's unit allows `AF_UNIX`), and the polkit rule
     `/etc/polkit-1/rules.d/49-bruno-slicer.rules` lets `bruno` start and stop `bruno-slicer@<id>.service` with such
-    an id, nothing else. The bridge's unit has `ReadWritePaths=-/var/lib/bruno-slicer/work` for the work folder.
+    an id, nothing else – never a transient unit of that name (`systemd-run --unit=bruno-slicer@<id>.service` asks
+    polkit the same action, unit and verb, and would run any command as root: the rule refuses a request whose
+    message is a transient unit's, tried on the server; systemd refuses the name anyway while the template exists).
+    The bridge's unit has `ReadWritePaths=-/var/lib/bruno-slicer/work` for the work folder.
     **A cancel** is `systemctl stop bruno-slicer@<id>.service`; the waiting `start` returns at once ("canceled"),
     the `stop` once the slicing has ended, and `out/exit_code` is there after the `stop` returns. systemctl reports
     only success or failure, so the bridge reads **`out/exit_code`**: OrcaSlicer's own exit code (0: sliced; it
     writes `result.json` with its return code and error text), 124 the time limit, 125 a refused job (an invalid
     id, work folder, `job.json`, preset or model; the reason is in `run.log`), 126 another slicing runs (one at a
-    time), 143 stopped. Without `out/exit_code` (no work folder) the unit's journal has the reason.
+    time), 143 stopped, 1 the wrapper failed. Every way out writes `out/exit_code`, also a stop before OrcaSlicer
+    started; only without a work folder there is none, and the unit's journal has the reason.
   - **The wrapper** `/usr/local/lib/bruno-slicer/slice <id>` (Python, root's; `roles/orcaslicer/files/slice`, tests
     in `roles/orcaslicer/tests/`) is the unit's only command. It composes the data folder `work/<id>/datadir`: the
     system bundles (`BBL.opc`, `OrcaFilamentLibrary.opc`, `Custom.opc`) in `system/`, and in `user/default/<type>/`
     the profiles (subfolders kept), then the base presets, then the job's three presets (a later one wins over an
     earlier one of the same path; files that are no JSON object are left out). **`post_process` is emptied in every
     copy** (the desktop's presets may name local scripts; 2.5.4 runs none when it slices to a 3MF, but the path
-    would land in the 3MF; the originals stay as they are). It copies the model to `datadir/input/`, then runs
+    would land in the 3MF; the originals stay as they are). It copies the model to `datadir/input/` in the kernel (descriptor to descriptor, never into its memory; the
+    unit's own `MemoryMax` is 256M), refusing a file with a second name (a hard link) as anything else odd, then runs
     OrcaSlicer as `orca` through `systemd-run --wait --collect --pipe` with `PrivateNetwork`, `ProtectSystem=strict`,
     `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`, no capabilities, `ReadWritePaths` for
     `work/<id>` only, the bridge's folders made inaccessible, `MemoryMax` 3G, `CPUWeight` 20, `IOWeight` 20, `Nice`

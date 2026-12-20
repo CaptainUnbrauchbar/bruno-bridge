@@ -22,5 +22,7 @@ TimeoutStartSec={{ orcaslicer_runtime_max_sec | int + 300 }}
 # (the wrapper killed before it could). Quiet when there is nothing to stop.
 ExecStopPost=-/bin/sh -c 'if systemctl --quiet is-active bruno-slicer-orca-%i.service; then systemctl stop --no-block bruno-slicer-orca-%i.service; fi'
 SyslogIdentifier=bruno-slicer
+# The wrapper's own limit; OrcaSlicer's is SLICER_MEMORY_MAX, in its own unit.
+MemoryMax={{ orcaslicer_wrapper_memory_max }}
 PrivateTmp=yes
 ProtectHome=yes

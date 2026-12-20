@@ -41,6 +41,9 @@ def job_bytes(**changes):
 
 
 class ParseJob(unittest.TestCase):
+    def test_byte_order_mark(self):
+        self.assertEqual(slice_.parse_job(b"\xef\xbb\xbf" + job_bytes())["model"], "model.stl")
+
     def test_minimal_job_gets_the_defaults(self):
         job = slice_.parse_job(job_bytes())
         self.assertEqual(job["rotate"], {"x": 0, "y": 0, "z": 0})
@@ -51,7 +54,7 @@ class ParseJob(unittest.TestCase):
 
     def test_full_job(self):
         job = slice_.parse_job(job_bytes(rotate={"x": 90, "y": -45.5, "z": 0}, orient=True, thumbnails=False,
-                                         bed_type="Cool Plate", filament_colour="#1A2b3C", model="model.3mf"))
+                                         bed_type="Cool Plate", filament_colour="#1A2b3C"))
         self.assertEqual(job["rotate"], {"x": 90, "y": -45.5, "z": 0})
         self.assertEqual(job["filament_colour"], "#1A2b3C")
 
@@ -67,6 +70,7 @@ class ParseJob(unittest.TestCase):
             "duplicate key": b'{"model":"model.stl","model":"model.3mf","machine":"m.json","process":"p.json",'
                              b'"filament":"f.json"}',
             "other model": job_bytes(model="../model.stl"),
+            "3mf": job_bytes(model="model.3mf"),
             "parent folder": job_bytes(machine="../m.json"),
             "hidden folder": job_bytes(filament=".base/f.json"),
             "too deep": job_bytes(filament="a/b/c/d/f.json"),
@@ -95,6 +99,7 @@ class ParseJob(unittest.TestCase):
 class CheckPreset(unittest.TestCase):
     def test_needs_name_and_version(self):
         slice_.check_preset(b'{"name": "a", "version": "2.5.4.0", "type": "process"}', "process", "a.json")
+        slice_.check_preset(b'\xef\xbb\xbf{"name": "a", "version": "1"}', "process", "a.json")
         for raw in (b'{"version": "2.5.4.0"}', b'{"name": "a"}', b"[]", b"{",
                     b'{"name": "a", "version": "1", "type": "machine"}'):
             with self.subTest(raw), self.assertRaises(slice_.Refused):
@@ -111,6 +116,8 @@ class SanitizePreset(unittest.TestCase):
         raw = b'{"name": "p", "version": "1"}'
         self.assertIs(slice_.sanitize_preset(raw), raw)
         self.assertIsNone(slice_.sanitize_preset(b"["))
+        self.assertEqual(slice_.sanitize_preset(b'\xef\xbb\xbf{"name": "p"}'), b'{"name": "p"}')
+        self.assertEqual(json.loads(slice_.sanitize_preset(b'\xef\xbb\xbf{"post_process": ["x"]}'))["post_process"], [])
         self.assertIsNone(slice_.sanitize_preset(b"[]"))
 
 
@@ -251,6 +258,29 @@ class Files(unittest.TestCase):
         self.run_compose(slice_.parse_job(job_bytes(filament="base/made.json")))
         self.assertTrue((self.work / "datadir/user/default/filament/base/made.json").exists())
 
+    def test_hard_links_are_refused(self):
+        (self.root / "base/machine/m.json").write_bytes(self.preset("m", "machine"))
+        (self.root / "base/process/p.json").write_bytes(self.preset("p", "process"))
+        (self.root / "other.json").write_bytes(self.preset("f", "filament"))
+        os.link(self.root / "other.json", self.work / "in/filament.json")
+        (self.work / "in/model.stl").write_bytes(b"x")
+        with self.assertRaisesRegex(slice_.Refused, "more than one name"):
+            self.run_compose(slice_.parse_job(job_bytes()))
+
+    def test_model_is_copied_and_limited(self):
+        (self.root / "base/machine/m.json").write_bytes(self.preset("m", "machine"))
+        (self.root / "base/process/p.json").write_bytes(self.preset("p", "process"))
+        (self.work / "in/filament.json").write_bytes(self.preset("f", "filament"))
+        (self.work / "in/model.stl").write_bytes(b"s" * 5000)
+        self.run_compose(slice_.parse_job(job_bytes()))
+        self.assertEqual((self.work / "datadir/input/model.stl").read_bytes(), b"s" * 5000)
+        shutil.rmtree(self.work / "datadir")
+        saved = slice_.MODEL_MAX_BYTES
+        slice_.MODEL_MAX_BYTES = 4000
+        self.addCleanup(setattr, slice_, "MODEL_MAX_BYTES", saved)
+        with self.assertRaisesRegex(slice_.Refused, "too large"):
+            self.run_compose(slice_.parse_job(job_bytes()))
+
     def test_missing_preset_is_refused(self):
         (self.work / "in/model.stl").write_bytes(b"x")
         with self.assertRaisesRegex(slice_.Refused, "in none of"):
@@ -278,21 +308,18 @@ class Files(unittest.TestCase):
 
 
 class HookRules(unittest.TestCase):
-    def test_paths(self):
-        self.assertIsNone(hook.check_path("100644", "blob", "process/0.20mm Standard - x.json"))
-        self.assertIsNone(hook.check_path("100644", "blob", "README.md"))
-        self.assertIsNone(hook.check_path("100644", "blob", "filament/base/My PLA.json"))
-        for path, mode, kind in (("process/a.info", "100644", "blob"), ("other/a.json", "100644", "blob"),
-                                 ("a.json", "100644", "blob"), ("process/.sub/a.json", "100644", "blob"),
-                                 ("process/a/b/c/d/e.json", "100644", "blob"),
-                                 ("process/.a.json", "100644", "blob"), ("process/a;b.json", "100644", "blob"),
-                                 ("process/a.json", "120000", "blob"), ("process/a.json", "160000", "commit")):
-            with self.subTest(path=path, mode=mode):
-                self.assertIsNotNone(hook.check_path(mode, kind, path))
+    def test_usable_paths(self):
+        for path in ("process/0.20mm Standard - x.json", "filament/base/My PLA.json", "machine/a/b/c/m.json"):
+            self.assertIsNone(hook.unusable(path), path)
+        for path in ("process/a.info", "other/a.json", "a.json", "README.md", "process/.sub/a.json",
+                     "process/a/b/c/d/e.json", "process/.a.json", "process/a;b.json",
+                     "process/" + "x" * 200 + ".json"):
+            self.assertIsNotNone(hook.unusable(path), path)
 
     def test_content(self):
         self.assertIsNone(hook.check_content(b'{"name": "a"}'))
-        for raw in (b"[]", b"{", b"\xff", b"{" + b" " * hook.MAX_BYTES + b"}"):
+        self.assertIsNone(hook.check_content(b'\xef\xbb\xbf{"name": "a"}'))
+        for raw in (b"[]", b"{", b"\xff"):
             self.assertIsNotNone(hook.check_content(raw))
 
 
@@ -331,15 +358,39 @@ class HookRoundTrip(unittest.TestCase):
 
     def test_export_and_refusals(self):
         done = self.commit_and_push({"process/a.json": b'{"name": "a"}', "machine/m.json": b'{"name": "m"}',
-                                     "README.md": b"x"})
+                                     "README.md": b"x", "process/bom.json": b'\xef\xbb\xbf{"name": "b"}'})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual((self.export / "process/a.json").read_bytes(), b'{"name": "a"}')
+        self.assertTrue((self.export / "process/bom.json").exists())
         self.assertFalse((self.export / "README.md").exists())
 
-        refused = self.commit_and_push({"process/a.info": b"x"})
+        # Unusable names are pushed, left out of the export and named in the output.
+        done = self.commit_and_push({"process/x.info": b"x", "process/a;b.json": b'{"name": "c"}'})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("left out: process/x.info", done.stderr + done.stdout)
+        self.assertIn("left out: process/a;b.json", done.stderr + done.stdout)
+        self.assertFalse((self.export / "process/x.info").exists())
+        self.assertFalse((self.export / "process/a;b.json").exists())
+
+        # Unsafe: a preset that is no JSON object, also in an earlier commit of the same push.
+        (self.clone / "process/bad.json").write_bytes(b"[1]")
+        self.git("-C", str(self.clone), "add", "-A")
+        self.git("-C", str(self.clone), "commit", "-q", "-m", "bad")
+        refused = self.commit_and_push({"process/bad.json": None})
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("process/a.info", refused.stderr)
-        self.commit_and_push({"process/a.info": None})
+        self.assertIn("process/bad.json: not a JSON object", refused.stderr)
+        self.git("-C", str(self.clone), "reset", "-q", "--hard", "HEAD~2")
+
+        # Unsafe: a link, a file larger than 1 MiB.
+        os.symlink("a.json", self.clone / "process/link.json")
+        refused = self.commit_and_push({})
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("process/link.json: a link", refused.stderr)
+        self.git("-C", str(self.clone), "reset", "-q", "--hard", "HEAD~1")
+        refused = self.commit_and_push({"process/big.txt": b"x" * (hook.MAX_BYTES + 1)})
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("process/big.txt: larger than 1 MiB", refused.stderr)
+        self.git("-C", str(self.clone), "reset", "-q", "--hard", "HEAD~1")
 
         done = self.commit_and_push({"process/a.json": None, "filament/base/f.json": b'{"name": "f"}'})
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -354,7 +405,6 @@ class HookRoundTrip(unittest.TestCase):
         other = self.commit_and_push({}, branch="other")
         self.assertNotEqual(other.returncode, 0)
         self.assertIn("only refs/heads/main", other.stderr)
-
 
 if __name__ == "__main__":
     unittest.main()

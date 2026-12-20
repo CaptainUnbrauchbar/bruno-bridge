@@ -54,7 +54,8 @@ LOCK_FILE = "/run/bruno-slicer.lock"
 HIDDEN_PATHS = ("/etc/bruno-bridge", "/var/lib/bruno-bridge", SLICER_ROOT + "/profiles.git")
 
 PRESET_TYPES = ("machine", "process", "filament")
-MODEL_NAMES = ("model.stl", "model.3mf")
+# STL only (decided 2026-12-20): the bridge sends STL, and a 3MF could carry project settings such as post_process.
+MODEL_NAMES = ("model.stl",)
 OUTPUT_3MF = "model.gcode.3mf"
 # The plate types OrcaSlicer 2.5.4 takes for --curr-bed-type (an unknown one ends its run with 254).
 BED_TYPES = (
@@ -99,7 +100,7 @@ def is_preset_path(path):
 
 JOB_MAX_BYTES = 64 * 1024
 PRESET_MAX_BYTES = 1024 * 1024
-MODEL_MAX_BYTES = 1024 * 1024 * 1024
+MODEL_MAX_BYTES = 256 * 1024 * 1024
 
 EXIT_FAILED = 1
 EXIT_TIMEOUT = 124
@@ -167,7 +168,7 @@ def parse_job(raw):
     if len(raw) > JOB_MAX_BYTES:
         raise Refused("job.json is too large")
     try:
-        job = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
+        job = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise Refused(f"job.json is not valid JSON: {error}") from None
     if not isinstance(job, dict):
@@ -210,7 +211,7 @@ def parse_job(raw):
 def check_preset(raw, kind, name):
     """A preset file must be a JSON object with a name and a version (without one OrcaSlicer skips it silently)."""
     try:
-        preset = json.loads(raw.decode("utf-8"))
+        preset = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise Refused(f"{kind} preset {name!r} is not valid JSON") from None
     if not isinstance(preset, dict):
@@ -226,15 +227,16 @@ def check_preset(raw, kind, name):
 def sanitize_preset(raw):
     """The copy of a preset for the data folder, or None to leave it out. A process preset of the desktop may name
     post-processing scripts (`post_process`, local paths there); OrcaSlicer must never run one on the server, so the
-    key is emptied in every copy (the originals stay as they are). A file that is no JSON object is left out."""
+    key is emptied in every copy (the originals stay as they are). A file that is no JSON object is left out; a
+    byte order mark (an editor's on Windows) is dropped."""
     try:
-        preset = json.loads(raw.decode("utf-8"))
+        preset = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(preset, dict):
         return None
     if "post_process" not in preset:
-        return raw
+        return raw[3:] if raw.startswith(b"\xef\xbb\xbf") else raw
     preset["post_process"] = []
     return (json.dumps(preset, indent=4, ensure_ascii=False) + "\n").encode("utf-8")
 
@@ -349,20 +351,56 @@ def open_dir(name, dir_fd=None, follow=False):
     return os.open(name, flags, dir_fd=dir_fd)
 
 
-def read_regular(dir_fd, name, limit, what):
-    """Reads a regular file below dir_fd, never through a link; Refused if missing, odd or too large."""
+def check_regular(fd, limit, what):
+    """A regular file of one name only (no hard link to something else) and not larger than limit."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        raise Refused(f"{what} is not a regular file")
+    if info.st_nlink != 1:
+        raise Refused(f"{what} has more than one name (a hard link)")
+    if info.st_size > limit:
+        raise Refused(f"{what} is too large")
+
+
+def open_regular(dir_fd, name, what):
     try:
-        fd = os.open(name, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, dir_fd=dir_fd)
+        return os.open(name, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, dir_fd=dir_fd)
     except FileNotFoundError:
         raise Refused(f"{what} is missing") from None
     except OSError as error:
         raise Refused(f"{what} cannot be opened ({error.strerror})") from None
+
+
+def copy_regular(src_dir_fd, name, dst_dir_fd, dst_name, limit, uid, gid, what):
+    """Copies a regular file from descriptor to descriptor in the kernel (the model: up to 256 MiB, never in the
+    wrapper's memory); refused when it is odd, too large, or grows past the limit while it is copied."""
+    src = open_regular(src_dir_fd, name, what)
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise Refused(f"{what} is not a regular file")
-        if info.st_size > limit:
-            raise Refused(f"{what} is too large")
+        check_regular(src, limit, what)
+        dst = os.open(dst_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o640,
+                      dir_fd=dst_dir_fd)
+        try:
+            os.fchown(dst, uid, gid)
+            os.fchmod(dst, 0o640)
+            copied = 0
+            while True:
+                sent = os.sendfile(dst, src, None, 1024 * 1024)
+                if sent == 0:
+                    break
+                copied += sent
+                if copied > limit:
+                    raise Refused(f"{what} is too large")
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
+
+
+def read_regular(dir_fd, name, limit, what):
+    """Reads a regular file below dir_fd, never through a link; Refused if missing, odd or too large."""
+    fd = open_regular(dir_fd, name, what)
+    try:
+        check_regular(fd, limit, what)
         chunks, total = [], 0
         while True:
             chunk = os.read(fd, 1024 * 1024)
@@ -417,6 +455,9 @@ def chown_tree(dir_fd, uid, gid):
     os.fchown(dir_fd, uid, gid)
     for _root, dirs, files, root_fd in os.fwalk(dir_fd=dir_fd, follow_symlinks=False):
         for name in dirs + files:
+            info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode) and info.st_nlink != 1:
+                continue  # a second name of some other file: not handed over
             os.chown(name, uid, gid, dir_fd=root_fd, follow_symlinks=False)
 
 
@@ -533,16 +574,31 @@ class Job:
             return code
         try:
             remove_entry(self.work_fd, "datadir")
-            if self.out_fd is not None and self.owner is not None:
-                uid, gid = self.owner
-                if self.messages:
-                    append_log(self.out_fd, "".join(f"[slice] {m}\n" for m in self.messages))
-                remove_entry(self.out_fd, "exit_code")
-                write_new(self.out_fd, "exit_code", f"{code}\n".encode(), uid, gid)
-                chown_tree(self.out_fd, uid, gid)
         except OSError as error:
-            print(f"slice {self.job_id}: cleaning up failed: {error}", file=sys.stderr)
+            print(f"slice {self.job_id}: removing datadir/ failed: {error}", file=sys.stderr)
+        if self.owner is None:
+            return code
+        uid, gid = self.owner
+        try:
+            if self.out_fd is None:  # stopped or failed before out/ was made
+                remove_entry(self.work_fd, "out")
+                self.out_fd = make_dir(self.work_fd, "out", uid, gid)
+            if self.messages:
+                safe_append_log(self.out_fd, "".join(f"[slice] {m}\n" for m in self.messages))
+            remove_entry(self.out_fd, "exit_code")
+            write_new(self.out_fd, "exit_code", f"{code}\n".encode(), uid, gid)
+            chown_tree(self.out_fd, uid, gid)
+        except OSError as error:
+            print(f"slice {self.job_id}: writing out/ failed: {error}", file=sys.stderr)
         return code
+
+
+def safe_append_log(out_fd, text):
+    """append_log, but a run.log that OrcaSlicer turned into something odd costs the lines, not the exit code."""
+    try:
+        append_log(out_fd, text)
+    except OSError:
+        pass
 
 
 def append_log(out_fd, text):
@@ -594,7 +650,6 @@ def compose(job, run, in_fd, orca_uid, slicer_gid):
         selected = {kind: find_preset(kind, job[kind], in_fd, base_fd, profiles_fd) for kind in PRESET_TYPES}
         for kind in PRESET_TYPES:
             check_preset(selected[kind], kind, job[kind])
-        model = read_regular(in_fd, job["model"], MODEL_MAX_BYTES, f"the model in/{job['model']}")
 
         data_fd = make_dir(run.work_fd, "datadir", orca_uid, slicer_gid)
         fds.append(data_fd)
@@ -631,7 +686,8 @@ def compose(job, run, in_fd, orca_uid, slicer_gid):
                     write_path(kind_fd, path, data, orca_uid, slicer_gid)
         input_fd = make_dir(data_fd, "input", orca_uid, slicer_gid)
         fds.append(input_fd)
-        write_new(input_fd, job["model"], model, orca_uid, slicer_gid)
+        copy_regular(in_fd, job["model"], input_fd, job["model"], MODEL_MAX_BYTES, orca_uid, slicer_gid,
+                     f"the model in/{job['model']}")
     finally:
         for fd in fds + [base_fd, profiles_fd]:
             if fd is not None:
@@ -639,8 +695,11 @@ def compose(job, run, in_fd, orca_uid, slicer_gid):
 
 
 def stop_orca(job_id):
-    subprocess.run(["/usr/bin/systemctl", "stop", f"bruno-slicer-orca-{job_id}.service"],
-                   stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    try:
+        subprocess.run(["/usr/bin/systemctl", "stop", f"bruno-slicer-orca-{job_id}.service"],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def run_job(job_id, env):
@@ -660,6 +719,21 @@ def run_job(job_id, env):
     except Refused as error:
         run.say(str(error))
         return EXIT_REFUSED
+    # From here every way out writes out/exit_code.
+    try:
+        return slice_in_work(run, job_id, limits, orca_uid, slicer_gid)
+    except Stopped:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        stop_orca(job_id)
+        run.say("stopped")
+        return run.finish(EXIT_STOPPED)
+    except Exception as error:  # noqa: BLE001 - the bridge gets a code, run.log and the journal the reason
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        run.say(f"the wrapper failed: {error!r}")
+        return run.finish(EXIT_FAILED)
+
+
+def slice_in_work(run, job_id, limits, orca_uid, slicer_gid):
     run.fresh_out(orca_uid, slicer_gid)
 
     lock_fd = os.open(LOCK_FILE, os.O_WRONLY | os.O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -706,7 +780,7 @@ def run_job(job_id, env):
             return run.finish(EXIT_STOPPED)
         summary = (done.stdout + done.stderr).strip()
         if summary:
-            append_log(run.out_fd, "".join(f"[systemd-run] {line}\n" for line in summary.splitlines()))
+            safe_append_log(run.out_fd, "".join(f"[systemd-run] {line}\n" for line in summary.splitlines()))
         result = summary_result(summary)
         code = done.returncode
         if result == "timeout":

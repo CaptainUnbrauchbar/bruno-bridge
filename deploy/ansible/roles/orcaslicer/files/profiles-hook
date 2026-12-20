@@ -6,13 +6,18 @@
 The repository mirrors the desktop's user folder `user/default/{machine,process,filament}/**/*.json` (subfolders
 such as `filament/base/`, where OrcaSlicer keeps filaments made with "Create filament", included).
 
-pre-receive   refuses a push that the server would not use: a branch other than `main`, deleting `main`, or a
-              commit of `main` whose tree holds anything but `<machine|process|filament>/[<folder>/...]<name>.json`
-              files with a JSON object in them (at most three folders deep) (a top-level `.gitignore`, `.gitattributes` or `README.md` is allowed and not
-              exported). Links, submodules, hidden files, other folders: refused, with the paths named.
-post-receive  exports `main` into the profiles folder (default /var/lib/bruno-slicer/profiles): every file is
-              replaced through a temporary file and a rename, files no longer in `main` are removed, and nothing
-              else is written there. The folder is readable by the group bruno-slicer (the bridge and the slicer).
+pre-receive   refuses only what is unsafe, so that one odd preset never stops the sync: a branch other than
+              `main`, deleting `main`, and in any new commit of the push a link, a submodule, a path with an empty,
+              `.` or `..` part, a file larger than 1 MiB (its size is read before its content), or a preset file
+              (one that would be exported, below) that is not a JSON object. The reasons and paths are named.
+post-receive  exports the presets of `main` into the profiles folder (default /var/lib/bruno-slicer/profiles):
+              `<machine|process|filament>/[<folder>/...]<name>.json`, at most three folders deep, every part
+              without a leading `.`, a control character or `;` (it separates presets on OrcaSlicer's command
+              line), the file name at most 200 characters. Anything else is left out with a line
+              `bruno-slicer: left out: <path> (<reason>)` in the push's output (a top-level `.gitignore`,
+              `.gitattributes` or `README.md` silently). Every file is replaced through a temporary file and a
+              rename, files and folders no longer exported are removed, and nothing else is written there. The
+              folder is readable by the group bruno-slicer (the bridge and the slicer). A byte order mark is fine.
 """
 
 import json
@@ -25,8 +30,8 @@ PROFILES_DIR = os.environ.get("BRUNO_SLICER_PROFILES_DIR", "/var/lib/bruno-slice
 BRANCH = "refs/heads/main"
 ZERO = re.compile(r"0{40}|0{64}")
 TYPES = ("machine", "process", "filament")
-# The same rules as the slicing wrapper's: a preset's file name and its folders have no hidden name, no control
-# character and no ';'.
+# The same rules as the slicing wrapper's (files/slice): a preset's file name and its folders have no hidden name,
+# no control character and no ';'.
 NAME = re.compile(r"[^./;\x00-\x1f\x7f][^/;\x00-\x1f\x7f]{0,195}\.json")
 FOLDER = re.compile(r"[^./;\x00-\x1f\x7f][^/;\x00-\x1f\x7f]{0,99}")
 MAX_DEPTH = 3
@@ -48,13 +53,11 @@ def tree_entries(commit):
         yield mode, kind, obj, path
 
 
-def check_path(mode, kind, path):
-    """None if the entry is a preset file or an allowed extra, else the reason."""
-    if path in IGNORED and kind == "blob" and mode in ("100644", "100755"):
-        return None
+def unusable(path):
+    """None if the path is one the server exports as a preset, else the reason it is left out."""
     parts = path.split("/")
     if len(parts) < 2 or parts[0] not in TYPES:
-        return "only machine/, process/ and filament/ with *.json files in them"
+        return "not below machine/, process/ or filament/"
     if len(parts) > 2 + MAX_DEPTH:
         return f"more than {MAX_DEPTH} folders deep"
     try:
@@ -62,19 +65,16 @@ def check_path(mode, kind, path):
     except UnicodeEncodeError:
         return "the path is not UTF-8"
     if not all(FOLDER.fullmatch(folder) for folder in parts[1:-1]):
-        return "not a folder name (no hidden folder, no ';')"
+        return "a folder name the server does not use (hidden, ';' or too long)"
     if not NAME.fullmatch(parts[-1]):
-        return "not a preset file name (<name>.json, no hidden file, no ';')"
-    if kind != "blob" or mode not in ("100644", "100755"):
-        return "not a regular file (link or submodule)"
+        return "not a preset file name the server uses (<name>.json; hidden, ';' or too long)"
     return None
 
 
 def check_content(data):
-    if len(data) > MAX_BYTES:
-        return "larger than 1 MiB"
+    """None if the bytes are a JSON object (a byte order mark allowed), else the reason."""
     try:
-        value = json.loads(data.decode("utf-8"))
+        value = json.loads(data.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return "not valid JSON"
     if not isinstance(value, dict):
@@ -82,42 +82,78 @@ def check_content(data):
     return None
 
 
-def wanted_files(commit):
-    """{path: blob} of the commit's presets, and the problems with the reasons."""
-    files, problems = {}, []
-    for mode, kind, obj, path in tree_entries(commit):
-        reason = check_path(mode, kind, path)
-        if reason is None and path not in IGNORED:
-            reason = check_content(git("cat-file", "blob", obj, data=True))
-            if reason is None:
-                files[path] = obj
-        if reason:
-            problems.append(f"{path}: {reason}")
-    return files, problems
+def unsafe(mode, kind, obj, path, cache):
+    """None if the entry may be in the repository, else the reason the push is refused."""
+    if mode == "120000":
+        return "a link"
+    if kind != "blob":
+        return "a submodule"
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return "a path that leaves its folder"
+    info = cache.setdefault(obj, {})
+    if "size" not in info:
+        info["size"] = int(git("cat-file", "-s", obj))  # before the content is loaded
+    if info["size"] > MAX_BYTES:
+        return "larger than 1 MiB"
+    if unusable(path) is None:
+        if "content" not in info:
+            info["content"] = check_content(git("cat-file", "blob", obj, data=True))
+        return info["content"]
+    return None
+
+
+def new_commits(new):
+    """The commits of the push that no branch has yet (all of them for the first push)."""
+    return [line for line in git("rev-list", new, "--not", "--all").split() if line]
 
 
 def pre_receive(lines):
-    refused = []
-    for old, new, ref in lines:
+    refused, cache = [], {}
+    for _old, new, ref in lines:
         if ref != BRANCH:
             refused.append(f"{ref}: only {BRANCH} is accepted")
-        elif ZERO.fullmatch(new):
+            continue
+        if ZERO.fullmatch(new):
             refused.append(f"{ref}: deleting it is not allowed")
-        else:
-            _files, problems = wanted_files(new)
-            refused += problems
+            continue
+        for commit in new_commits(new):
+            for mode, kind, obj, path in tree_entries(commit):
+                reason = unsafe(mode, kind, obj, path, cache)
+                if reason:
+                    line = f"{path}: {reason}"
+                    refused.append(f"{line} (commit {commit[:10]})")
     if refused:
         print("bruno-slicer: push refused:", file=sys.stderr)
-        for line in refused:
+        for line in dict.fromkeys(refused):
             print(f"  {line}", file=sys.stderr)
         return 1
     return 0
 
 
+def exported_files(commit):
+    """{path: blob} of the presets to export, and the lines for what is left out."""
+    files, left_out = {}, []
+    for mode, kind, obj, path in tree_entries(commit):
+        if path in IGNORED:
+            continue
+        reason = unusable(path)
+        if reason is None and (mode not in ("100644", "100755") or kind != "blob"):
+            reason = "not a regular file"
+        if reason is None and int(git("cat-file", "-s", obj)) > MAX_BYTES:
+            reason = "larger than 1 MiB"
+        if reason is None:
+            reason = check_content(git("cat-file", "blob", obj, data=True))
+        if reason:
+            left_out.append(f"{path} ({reason})")
+        else:
+            files[path] = obj
+    return files, left_out
+
+
 def export(commit, target):
     """Mirrors the presets of `main` into target: changed files through a temporary file and a rename, files and
-    folders no longer in `main` removed (also anything else found there), nothing else touched."""
-    files, _problems = wanted_files(commit)  # pre-receive refused problems already; skip any defensively
+    folders no longer exported removed (also anything else found there), nothing else touched."""
+    files, left_out = exported_files(commit)
     os.umask(0o027)
     written = removed = 0
     for path in sorted(files):
@@ -151,7 +187,10 @@ def export(commit, target):
                     os.rmdir(name, dir_fd=in_fd)  # only if empty
                 except OSError:
                     pass
-    print(f"bruno-slicer: profiles exported ({len(files)} presets, {written} written, {removed} removed)")
+    for line in left_out:
+        print(f"bruno-slicer: left out: {line}")
+    print(f"bruno-slicer: profiles exported ({len(files)} presets, {written} written, {removed} removed, "
+          f"{len(left_out)} left out)")
 
 
 def post_receive(lines):

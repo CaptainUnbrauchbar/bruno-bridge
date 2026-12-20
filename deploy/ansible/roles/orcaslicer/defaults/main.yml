@@ -69,3 +69,7 @@ orcaslicer_memory_max: 3G
 orcaslicer_runtime_max_sec: 900
 orcaslicer_cpu_weight: 20
 orcaslicer_nice: 10
+
+# The wrapper's own memory (the unit bruno-slicer@<id>.service, root). OrcaSlicer runs in a unit of its own with
+# orcaslicer_memory_max; the wrapper copies the model from descriptor to descriptor and holds only presets.
+orcaslicer_wrapper_memory_max: 256M

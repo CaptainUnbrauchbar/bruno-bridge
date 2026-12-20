@@ -263,14 +263,17 @@ interface with the bridge (paths, `job.json`, exit codes) is in `docs/ARCHITECTU
   0750; the presets of `files/presets/`, 0640, and any other file there removed), `work` (`bruno`:`bruno-slicer`,
   2750), `profiles/{machine,process,filament}` (the admin's, group `bruno-slicer`, 2750) and `profiles.git` (the
   admin's, 0700): a bare repository with the branch `main`, whose `pre-receive` and `post-receive` hooks (root's,
-  copies of `files/profiles-hook`) check a push and export it into `profiles/`. The admin is
+  copies of `files/profiles-hook`) refuse an unsafe push and export the usable presets into `profiles/`, naming
+  what they leave out (the rules: `docs/ARCHITECTURE.md`, "Slicing on the server"). The admin is
   `orcaslicer_profiles_user`, by default the login that runs the playbook (`SUDO_USER` or `USER`); never root.
 - `/usr/local/lib/bruno-slicer/slice` (the wrapper) and `profiles-hook`, root's, 0755.
 - `/etc/systemd/system/bruno-slicer@.service`: a oneshot unit per slicing, `slice %i` as root, the limits of one
   slicing as its environment (`orcaslicer_memory_max` 3G, `orcaslicer_runtime_max_sec` 900, `orcaslicer_cpu_weight`
-  20, `orcaslicer_nice` 10), unloaded when it ends, also after a failure.
+  20, `orcaslicer_nice` 10), its own `MemoryMax` (`orcaslicer_wrapper_memory_max`, 256M), unloaded when it ends,
+  also after a failure.
 - `/etc/polkit-1/rules.d/49-bruno-slicer.rules`: `bruno` may start and stop `bruno-slicer@<id>.service` for an id
-  of `^[a-z0-9-]{8,64}$`, nothing else (polkit reloads its rules by itself).
+  of `^[a-z0-9-]{8,64}$`, nothing else and never as a transient unit (polkit reloads its rules by itself). Check:
+  `sudo -u bruno systemd-run --unit=bruno-slicer@aaaaaaaa.service /bin/true` must fail.
 
 No sudoers entry: the bridge's unit cannot use sudo and does not need to. The spike's OrcaSlicer in
 `/opt/orca-spike` and `/var/lib/orca-spike` is not touched; remove it by hand when it is not needed any more
@@ -284,7 +287,8 @@ the same names (`resources/profiles/BBL/process/` of OrcaSlicer's repository at 
 
 **The profile repository** for the desktop (to-do `slicer-profiles-sync`): push the OrcaSlicer user folder
 `user/default/{machine,process,filament}` (no `.info` files) to `<admin>@<server>:/var/lib/bruno-slicer/profiles.git`,
-branch `main`. A push with anything else is refused with the paths named.
+branch `main`. An unsafe push is refused and a preset the server cannot use is left out, both named in the push's
+output.
 
 **Try a slicing** on the server, as the bridge does it (no print starts; the folder is deleted at the end):
 
@@ -303,7 +307,7 @@ sudo -u bruno rm -r $W
 `python3 -I -B -m unittest discover -s deploy/ansible/roles/orcaslicer/tests` (the file handling and the hook's git
 round trip only on Linux).
 
-To undo: remove the unit, the polkit rule, `/usr/local/lib/bruno-slicer`, `/opt/orcaslicer`, `/var/lib/bruno-slicer`
+To undo: remove the polkit rule first, then the unit, `/usr/local/lib/bruno-slicer`, `/opt/orcaslicer`, `/var/lib/bruno-slicer`
 (the profile repository with it), the account `orca` and the group; `apt remove` the packages if wanted.
 
 ### tailscale_serve
