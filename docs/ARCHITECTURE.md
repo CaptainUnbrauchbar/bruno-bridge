@@ -1116,7 +1116,9 @@ when they need it. Read the section of the area you change; keep it current in t
   sources expect of the owner's 0.8 mm one. **A sliced file names its nozzle's kind too** (`threemf/metadata.ts`;
   OrcaSlicer 2.5.4, from files of its command line): per plate in `slice_info.config` as a number
   (`<metadata key="nozzle_volume_type" value="0"/>`, one per nozzle: 0 standard, 1 high flow, 2 hybrid, 3 TPU high
-  flow, 5 E3D high flow, 6 extra high flow) and in words on every filament and nozzle (`volume_type="High Flow"`),
+  flow, 5 E3D high flow, 6 extra high flow; words there – `Standard`, `High Flow`, by a comma per nozzle – are
+  read as well, as another version may write them) and in words on every filament and nozzle
+  (`volume_type="High Flow"`),
   and as `nozzle_volume_type` (`["High Flow"]`) in the project settings. The parser takes the plate's statements,
   all of them, and gives a kind only when every one names the same of the two the bridge prints with; the
   project's setting stands in only for a plate that says nothing at all (`nozzle_flow` of a plate: `standard`,

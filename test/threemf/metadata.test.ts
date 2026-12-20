@@ -297,6 +297,11 @@ describe('the kind of nozzle a file is sliced for', () => {
       'standard',
     ],
     ['a number per nozzle, all the same', [number('1 1')], 'high_flow'],
+    ['numbers by a comma', [number('0,0')], 'standard'],
+    // As another version may write the plate's kind: in words, as the filament and the nozzle have it.
+    ['a word for the plate', [number('High Flow'), filament('High Flow')], 'high_flow'],
+    ['a word for the plate in another case', [number(' standard ')], 'standard'],
+    ['a word per nozzle', [number('High Flow;high flow')], 'high_flow'],
   ] as const)('takes %s', (_name, lines, flow) => {
     expect(plate([...lines])).toEqual({ said: true, flow });
   });
@@ -317,6 +322,10 @@ describe('the kind of nozzle a file is sliced for', () => {
     ['two filaments of two kinds', [filament('Standard'), filament('High Flow', 2)]],
     ['a filament and a nozzle that differ', [filament('Standard'), nozzle('High Flow')]],
     ['two nozzles of two kinds', [number('0 1')]],
+    ['a word for the plate that differs from the filament', [number('Standard'), filament('High Flow')]],
+    ['a word for the plate the bridge does not print with', [number('TPU High Flow')]],
+    ['words for the plate of two kinds', [number('Standard, High Flow')]],
+    ['words by a space alone', [number('High Flow High Flow')]],
   ] as const)('is no clear kind with %s, and that is said', (_name, lines) => {
     expect(plate([...lines])).toEqual({ said: true, flow: null });
   });

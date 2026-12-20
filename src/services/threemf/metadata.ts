@@ -169,13 +169,21 @@ function flowInWords(raw: unknown): (NozzleFlow | null)[] {
   return [FLOW_WORDS.get(raw.trim().toLowerCase()) ?? null];
 }
 
-/** The kinds a text names as numbers, one per nozzle (`0`, `1 1`). */
-function flowsInNumbers(raw: unknown): (NozzleFlow | null)[] {
+/**
+ * The kinds a text names, one per nozzle: as numbers (`0`, `1 1`, `1,1`) as OrcaSlicer 2.5.4 writes them, or in
+ * words (`High Flow`, `Standard,Standard`) as another version or Bambu Studio may. Words go by a comma or a
+ * semicolon, never by a space, which is part of `High Flow`; a part that is no word is read as numbers.
+ */
+function flowsInNumbersOrWords(raw: unknown): (NozzleFlow | null)[] {
   if (typeof raw !== 'string') return [];
   return raw
-    .split(/[\s,;]+/)
+    .split(/[,;]/)
+    .map((part) => part.trim())
     .filter((part) => part !== '')
-    .map((part) => FLOW_NUMBERS.get(part) ?? null);
+    .flatMap((part) => {
+      const word = FLOW_WORDS.get(part.toLowerCase());
+      return word ? [word] : part.split(/\s+/).map((number) => FLOW_NUMBERS.get(number) ?? null);
+    });
 }
 
 function parseBooleanString(value: string | undefined): boolean | null {
@@ -292,11 +300,11 @@ export function parseSliceInfoXml(xml: string, entryName = 'Metadata/slice_info.
       });
     }
 
-    // The kind of nozzle, wherever the plate says it: as numbers for the plate (`nozzle_volume_type`, one per
-    // nozzle), in words per filament and per nozzle (`volume_type`). All of them have to agree.
+    // The kind of nozzle, wherever the plate says it: as numbers (or words) for the plate (`nozzle_volume_type`,
+    // one per nozzle), in words per filament and per nozzle (`volume_type`). All of them have to agree.
     const nozzleNodes = Array.isArray(plateNode.nozzle) ? plateNode.nozzle : [];
     const nozzleFlow = oneNozzleFlow([
-      ...flowsInNumbers(meta.get('nozzle_volume_type')),
+      ...flowsInNumbersOrWords(meta.get('nozzle_volume_type')),
       ...[...filamentNodes, ...nozzleNodes].flatMap((node) =>
         isRecord(node) ? flowInWords(attr(node, 'volume_type')) : [],
       ),
