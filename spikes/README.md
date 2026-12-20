@@ -633,10 +633,14 @@ version on the owner's desktop. Where the behaviour was not documented, `src/Orc
       the packages took 565 MB, OrcaSlicer 642 MB in `/opt/orca-spike`
 - [ ] The time on the N150 for the three test models and two real models of the owner – the test models done
       (below), the owner's real models open
-- [ ] The owner's own presets from the desktop, copied or kept by git (B17), slice as they are
-- [ ] A file sliced here, uploaded and started with spike B (`upload.ts put`, `send.ts project-file`): does the
-      printer accept it – with and without pictures, with an empty `printer_model_id` and with `N7`?
-- [ ] Decided: pictures (Xvfb and Mesa, 16 MB) or none
+- [ ] The owner's own presets from the desktop, copied or kept by git (B17), slice as they are – the owner had
+      none of his own on 2026-12-20 (only the machine preset of the plug-in); he decided that all P2S profiles,
+      system and custom, live on the server and are synced from the desktop on every save (to-do
+      `slicer-profiles-sync`), and that the server offers twelve system variants for now
+- [x] A file sliced here, uploaded and started: does the printer accept it – with and without pictures, with an
+      empty `printer_model_id` and with `N7`? **Yes** (2026-12-20, below). Uploaded through the bridge's queue
+      (`POST /api/jobs`) and released at the touch panel instead of spike B: the same upload and `project_file`.
+- [x] Decided: **pictures** (Xvfb and Mesa, 16 MB): the printer's screen, the panel and the app show them
 
 On the server (2026-12-16), Intel N150, all threads, without Xvfb:
 
@@ -647,6 +651,21 @@ On the server (2026-12-16), Intel N150, all threads, without Xvfb:
 | `bigball.stl` | as it is (print time 2 h 34 min, 431 support sections) | 13.06 s | 0.76 GB |
 
 No pictures in the 3MF ("no OpenGL context"), as expected without Xvfb.
+
+**At the printer (2026-12-20).** A 20 × 20 × 4 mm block, sliced on the server with `slice.sh`, the machine and
+process presets of the spike and a filament preset inheriting `Generic PCTG @BBL P2S` (`filament_id` `GFG97`, the
+PCTG in AMS slot A1), `--curr-bed-type "Textured PEI Plate"`: about 1 s, 0.43 GB, a prediction of 16 min and 1.18 g,
+`tray_info_idx` `GFG97`, `bed_type` `textured_plate`. Two variants went through the queue (pre-flight passed, PCTG
+mapped to A1) and were released at the panel:
+
+| Variant | `printer_model_id` | Pictures | Result |
+| --- | --- | --- | --- |
+| 1 | `""` (as 2.5.4 writes it without `setup.sh`'s file; set by hand in `slice_info.config`) | none (`THUMBNAILS=0`) | Accepted: the whole start sequence ran (homing, filament change, extrusion calibration, nozzle cleaning, vibration check, bed levelling, calibration lines), then cancelled by the owner (`0300-400C`) |
+| 3 | `N7` | five (`THUMBNAILS=1`) | Accepted; the model's picture showed on the printer's screen, on the touch panel and in the app |
+
+So the printer does not need the model id (the workaround stays for the pre-flight, which reads it), and the
+pictures are worth the 16 MB. Variant 2 (`N7` without pictures) was not needed. The recording
+(`slicer-accept`) stays on the server.
 
 ---
 
