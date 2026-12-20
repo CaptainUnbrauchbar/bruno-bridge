@@ -185,6 +185,8 @@ async function rejection(promise: Promise<unknown> | (() => unknown)): Promise<A
 
 const text = (error: AppError) => error.text(API_MESSAGES.en);
 const at = (amsId: number, trayId: number) => ({ ams_id: amsId, tray_id: trayId });
+/** AMS 0 slot 1 reported empty. */
+const emptySlot = () => slot(0, 1, { state: 10, present: false, tray_type: null, bambu: null });
 
 describe('the list', () => {
   it('names every reported slot and the external holder, with what the printer reports', async () => {
@@ -507,10 +509,13 @@ describe('assigning during a print (to-do print-multi-spool-runout, decision 3)'
   });
 
   it('keeps such an assignment while the slot still shows the Bambu spool before it, until the AMS reads the slot', async () => {
-    const { service, feed, events, calls } = await setup({ slots: [slot(0, 1)], printActive: true });
-    service.start();
     // The spool before: an original Bambu spool the copy does not know, set to the generic PLA ID for the test.
     const before = { bambu: true, tray_uuid: OTHER_UUID, tray_info_idx: 'GFL99' };
+    const { service, feed, events, calls } = await setup({
+      slots: [slot(0, 1, { ...before })],
+      printActive: true,
+    });
+    service.start();
     const report = (state: number, change: Partial<SlotDetail> = {}) =>
       feed.report([slot(0, 1, { state, ...change })]);
 
@@ -538,9 +543,9 @@ describe('assigning during a print (to-do print-multi-spool-runout, decision 3)'
   });
 
   it('an original Bambu spool swapped in keeps its own spool ID, and stays once the AMS has read it', async () => {
-    const { service, feed, events } = await setup({ slots: [slot(0, 1)], printActive: true });
-    service.start();
     const before = { bambu: true, tray_uuid: OTHER_UUID, tray_info_idx: 'GFA00' };
+    const { service, feed, events } = await setup({ slots: [slot(0, 1, { ...before })], printActive: true });
+    service.start();
     const report = (state: number, change: Partial<SlotDetail> = {}) =>
       feed.report([slot(0, 1, { state, ...change })]);
     report(10, { present: false, tray_type: null, bambu: null });
@@ -803,7 +808,8 @@ describe('the watcher', () => {
   });
 
   it('trusts no stale Bambu values in a slot filled again without a read (print-external 00:15:04–00:15:14)', async () => {
-    const { service, feed, events } = await setup({ slots: [slot(0, 1), slot(255, 254)] });
+    // Empty when the bridge starts: it never saw the spool before, so no tag the slot shows clears the mark.
+    const { service, feed, events } = await setup({ slots: [emptySlot(), slot(255, 254)] });
     service.start();
     const stale = { bambu: true, tray_uuid: WHITE_UUID, tag_uid: '1122334455667788' };
     const report = (state: number, change: Partial<SlotDetail> = {}) =>
@@ -910,7 +916,7 @@ describe('the feed check and the re-read', () => {
   });
 
   it('verifies an unverified slot and assigns the Bambu spool the copy knows', async () => {
-    const { service, feed, events, control } = await setup({ slots: [slot(0, 1), slot(255, 254)] });
+    const { service, feed, events, control } = await setup({ slots: [emptySlot(), slot(255, 254)] });
     service.start();
     const stale = { bambu: true, tray_uuid: WHITE_UUID, tag_uid: '1122334455667788' };
     const report = (state: number, change: Partial<SlotDetail> = {}) =>

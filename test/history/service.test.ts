@@ -5,12 +5,18 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger, type Logger } from '../../src/lib/log.ts';
+import { planUsage } from '../../src/services/channel/bookings.ts';
 import { createPrintHistory, type PrintHistory } from '../../src/services/history/service.ts';
 import { emptyReading } from '../../src/services/printer/source.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { createSlotAssignmentStore } from '../../src/services/slots/store.ts';
 import type { PrintAmsMapping } from '../../src/shared/preflight.ts';
-import { PRINT_ERROR_CODES, type PrinterJob, type PrinterReading } from '../../src/shared/printer.ts';
+import {
+  PRINT_ERROR_CODES,
+  type AmsUnit,
+  type PrinterJob,
+  type PrinterReading,
+} from '../../src/shared/printer.ts';
 import type { ParsedFilament } from '../../src/shared/threemf.ts';
 import { capturingLogger } from '../helpers.ts';
 
@@ -706,6 +712,90 @@ describe('the segments of a print (to-do print-multi-spool-runout)', () => {
       [2, 7, 0, null, null],
       [0, 8, 0, null, null],
     ]);
+  });
+
+  describe('a spool assigned to a slot without a known spool, after a run-out the bridge did not recognise', () => {
+    /** AMS 0 as the reading shows it: slot 2 empty or not, the other slots holding a spool. */
+    const ams = (slot2Present: boolean): AmsUnit[] => [
+      {
+        id: 0,
+        trays: [0, 1, 2, 3].map((slot) => ({ slot, present: slot === 2 ? slot2Present : true, in_use: false })),
+      } as unknown as AmsUnit,
+    ];
+    /** A pause with a code that is no run-out the bridge knows. */
+    const OTHER_PAUSE = 0x0500_8051;
+    /** `[spool, grams]` of filament 1's bookings (12.5 g from AMS 0 slot 2). */
+    const bookings = (id: number) =>
+      planUsage(history.byJob(id)!)
+        ?.bookings.filter((b) => b.filament_id === 1)
+        .map((b) => [b.spool_id, b.grams]);
+
+    /** An untracked spool feeds slot 2 from the start; at 60 % it runs out, and the printer pauses with its code. */
+    function unknownRunout(seenEmpty: boolean): number {
+      readyJob();
+      const id = sendStart();
+      reading = { ...reading, ams: ams(true) };
+      report('RUNNING', 'ref', { progress_percent: 30 });
+      reading = { ...reading, state: 'paused', print_error: OTHER_PAUSE, ams: ams(!seenEmpty) };
+      report('PAUSE', 'ref', { progress_percent: 60 });
+      // Spool 9 is pushed in.
+      reading = { ...reading, ams: ams(true) };
+      report('PAUSE', 'ref', { progress_percent: 60 });
+      return id;
+    }
+
+    it('assigned in the pause: what the untracked spool printed stays without a spool', () => {
+      const id = unknownRunout(true);
+      swap(0, 2, 9, 'PLA Matte Grey');
+      reading = { ...reading, state: 'printing', print_error: null };
+      report('RUNNING', 'ref', { progress_percent: 100 });
+      report('FINISH');
+      expect(segments(id)).toEqual([
+        [2, null, 0, 60, 'runout'],
+        [0, null, 0, null, null],
+        [2, 9, 60, null, null],
+      ]);
+      expect(bookings(id)).toEqual([
+        [null, 7.5],
+        [9, 5],
+      ]);
+    });
+
+    it('assigned only after the print went on: from where the slot was last seen empty', () => {
+      const id = unknownRunout(true);
+      reading = { ...reading, state: 'printing', print_error: null };
+      report('RUNNING', 'ref', { progress_percent: 70 });
+      swap(0, 2, 9, 'PLA Matte Grey');
+      report('FINISH');
+      expect(segments(id)).toEqual([
+        [2, null, 0, 60, 'runout'],
+        [0, null, 0, null, null],
+        [2, 9, 60, null, null],
+      ]);
+    });
+
+    it('assigned in a pause in which the slot was not seen empty: from the progress of the pause', () => {
+      const id = unknownRunout(false);
+      swap(0, 2, 9, 'PLA Matte Grey');
+      expect(segments(id)).toEqual([
+        [2, null, 0, 60, 'spool_change'],
+        [0, null, 0, null, null],
+        [2, 9, 60, null, null],
+      ]);
+    });
+
+    it('assigned while it prints, the slot never seen empty: the spool was there all along', () => {
+      readyJob();
+      const id = sendStart();
+      reading = { ...reading, ams: ams(true) };
+      report('RUNNING', 'ref', { progress_percent: 70 });
+      swap(0, 2, 9, 'PLA Matte Grey');
+      report('FINISH');
+      expect(segments(id)).toEqual([
+        [2, 9, 0, null, null],
+        [0, null, 0, null, null],
+      ]);
+    });
   });
 
   it('keeps the segments through a restart of the bridge in the middle of a print', () => {

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   followAssignment,
   markRunout,
+  noteEmptied,
   runoutSlot,
   layersUsable,
   segmentsAtStart,
@@ -384,6 +385,82 @@ describe('a run-out', () => {
       [7, 0, 40, true],
       [null, 40, 55, true],
       [9, 55, 100, false],
+    ]);
+  });
+});
+
+describe('a spool assigned to a segment without a spool that may have come later', () => {
+  /** A1 reported empty, every other slot not. */
+  const a1Empty = (slot: SegmentSlot) => slot.tray_id === 0;
+  const none = () => false;
+
+  it('keeps where the slot of an open segment without a spool was last reported empty, once something was printed', () => {
+    // Nothing printed yet, a slot with a spool, a slot not empty: nothing to keep.
+    expect(noteEmptied(start(null), a1Empty, 0)).toBeNull();
+    expect(noteEmptied(start(7), a1Empty, 40)).toBeNull();
+    expect(noteEmptied(start(null), none, 40)).toBeNull();
+
+    const emptied = noteEmptied(start(null), a1Empty, 60, 120) ?? [];
+    expect(emptied[0]).toMatchObject({ spool_id: null, to_percent: null, emptied_percent: 60, emptied_layer: 120 });
+    // The same look again changes nothing; the print going on while the slot stays empty moves it along.
+    expect(noteEmptied(emptied, a1Empty, 60, 120)).toBeNull();
+    expect(noteEmptied(emptied, a1Empty, 61, 122)?.[0]).toMatchObject({ emptied_percent: 61, emptied_layer: 122 });
+    // Never changes the list it was given.
+    expect(emptied[0]?.emptied_percent).toBe(60);
+  });
+
+  it('a run-out the bridge did not recognise: the spool assigned in the pause takes only what came after it', () => {
+    // An untracked spool feeds A1 from the start; it runs out at 60 % with a code the bridge does not know.
+    const emptied = noteEmptied(start(null), a1Empty, 60, 120) ?? [];
+    const scanned = followAssignment(emptied, a1Holds(spool(9)), 60, T2, undefined, 120, true) ?? [];
+    expect(rows(scanned)).toEqual([
+      [null, 0, 60, 'runout'],
+      [9, 60, null, null],
+    ]);
+    expect(scanned[1]?.from_layer).toBe(120);
+    expect(scanned[1]?.emptied_percent).toBeUndefined();
+    expect(usageSpans(scanned, A1, 100).map((s) => [s.spool_id, s.from_percent, s.to_percent])).toEqual([
+      [null, 0, 60],
+      [9, 60, 100],
+    ]);
+    // Scanned only after the print went on, at 70 %: it still counts from where the slot was last seen empty.
+    expect(rows(followAssignment(emptied, a1Holds(spool(9)), 70, T2, undefined, 140) ?? [])).toEqual([
+      [null, 0, 60, 'runout'],
+      [9, 60, null, null],
+    ]);
+    // When the run-out code is seen after all, in the same pause, it is the one marked already.
+    expect(markRunout(scanned, A1, 60, T2, spool(9), 120)).toBeNull();
+  });
+
+  it('assigned while the printer is paused, the slot not seen empty: the segment ends at the progress of the moment', () => {
+    const scanned = followAssignment(start(null), a1Holds(spool(9)), 60, T2, undefined, null, true) ?? [];
+    expect(rows(scanned)).toEqual([
+      [null, 0, 60, 'spool_change'],
+      [9, 60, null, null],
+    ]);
+    // The run-out code of this pause seen only afterwards: it marks the segment without a spool, nothing else.
+    expect(rows(markRunout(scanned, A1, 60, T2, spool(9)) ?? [])).toEqual([
+      [null, 0, 60, 'runout'],
+      [9, 60, null, null],
+    ]);
+  });
+
+  it('neither paused nor seen empty: the spool was in the slot all along, and takes the segment whole', () => {
+    expect(rows(followAssignment(start(null), a1Holds(spool(9)), 70, T2) ?? [])).toEqual([[9, 0, null, null]]);
+    // Nothing printed yet: in place, paused or not.
+    expect(rows(followAssignment(start(null), a1Holds(spool(9)), 0, T2, undefined, null, true) ?? [])).toEqual([
+      [9, 0, null, null],
+    ]);
+  });
+
+  it('a run-out the bridge recognised: the slot empty in that pause keeps nothing, and a spool scanned later takes the span since', () => {
+    const ran = markRunout(start(7), A1, 40, T1, null) ?? [];
+    // Still paused at 40 %, the slot empty: nothing printed in the new segment yet.
+    expect(noteEmptied(ran, a1Empty, 40)).toBeNull();
+    // Spool 9 pushed in, the print resumed, scanned at 50 %.
+    expect(rows(followAssignment(ran, a1Holds(spool(9)), 50, T2) ?? [])).toEqual([
+      [7, 0, 40, 'runout'],
+      [9, 40, null, null],
     ]);
   });
 });

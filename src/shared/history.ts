@@ -77,7 +77,8 @@ export const RecordSegmentSchema = z
       .meta({
         description:
           'The spool of the app in the slot over this span; `null`: not known – none was assigned at the start, or ' +
-          'after a run-out (a spool assigned later takes the open one of them whole)',
+          'after a run-out (a spool assigned later takes the open one of them whole, unless its slot was reported ' +
+          'empty since it began or the printer is paused: then it ends there)',
       }),
     spool_name: z.string().nullable().meta({ description: 'Its name in the copy when the segment began' }),
     from_percent: percent().meta({
@@ -102,6 +103,18 @@ export const RecordSegmentSchema = z
       description:
         'The layer the print had reached when the segment closed; `null` while it is open or when unknown',
     }),
+    emptied_percent: percent()
+      .nullable()
+      .optional()
+      .meta({
+        description:
+          "Only on a segment without a spool: the print's progress when its slot was last reported empty after " +
+          'something was printed in it – the unknown spool has left the slot, and a spool assigned later fed from ' +
+          'there on. Left out when never',
+      }),
+    emptied_layer: z.number().int().min(0).nullable().optional().meta({
+      description: 'The layer the print had reached at `emptied_percent`; `null` when unknown',
+    }),
     opened_at: timestamp(),
     closed_at: timestamp().nullable(),
     ended_by: z
@@ -111,7 +124,8 @@ export const RecordSegmentSchema = z
         description:
           '`spool_change`: another spool was assigned to the slot, or this one to another slot; `runout`: the ' +
           'printer paused because the filament of this slot ran out (also set on a segment the change of the ' +
-          'spool had closed at that very progress). `null`: not closed – it ended with the print',
+          'spool had closed at that very progress, and on one without a spool that a spool assigned later ended ' +
+          'where its slot was last reported empty). `null`: not closed – it ended with the print',
       }),
   })
   .meta({ id: 'RecordSegment' });

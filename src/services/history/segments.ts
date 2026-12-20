@@ -31,9 +31,14 @@
 //     a segment like any other (the unknown spool ran out, and the next one begins with what is assigned then), so
 //     that a spool assigned after it takes only the span since the run-out. Left as it is, what the print took over
 //     such a span is booked without a spool.
+//   - Not whole when the spool may have come later – a run-out the printer reports with a code the bridge does not
+//     know, or one it has not seen yet: when the slot was reported empty after something was printed in the
+//     segment (`noteEmptied` keeps the progress of the latest such report on the segment, `emptied_percent`), the
+//     segment ends there (`runout`) and the spool takes only what came after; when the printer is paused, it ends at
+//     the progress of the moment (`spool_change`). What the unknown spool printed stays without a spool.
 
 import type { PrinterReading } from '../../shared/printer.ts';
-import type { RecordFilament, RecordSegment } from '../../shared/history.ts';
+import type { RecordFilament, RecordSegment, SegmentEnd } from '../../shared/history.ts';
 import { isRunoutError, isRunoutHms } from '../channel/notices.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID } from '../printer/model.ts';
 
@@ -116,10 +121,30 @@ function hasNoSpan(open: RecordSegment, progress: number, layer: number | null):
 }
 
 /**
+ * Where an open segment without a spool ends when a spool is assigned to its slot (see the header): where the slot
+ * was last reported empty, else at the progress of the moment while the printer is paused; `null`: nowhere – the
+ * spool takes it whole.
+ */
+function cutOf(
+  open: RecordSegment,
+  progress: number,
+  layer: number | null,
+  paused: boolean,
+): { percent: number; layer: number | null; end: SegmentEnd } | null {
+  const emptied = open.emptied_percent;
+  if (emptied !== null && emptied !== undefined) {
+    const percent = Math.min(progress, Math.max(open.from_percent, emptied));
+    return { percent, layer: layerAt(open.emptied_layer), end: 'runout' };
+  }
+  return paused ? { percent: progress, layer, end: 'spool_change' } : null;
+}
+
+/**
  * The segments after a look at the slots' assignment (see the header): another spool in a slot opens a new segment
- * from `percent` (and `layer`, the layer the print reached; `null` when not reported); a slot without an assignment keeps its segment unless that has no span yet or its spool sits in
- * another slot now (`elsewhere`); an open segment without a spool takes the spool assigned now. `null` when nothing
- * changed.
+ * from `percent` (and `layer`, the layer the print reached; `null` when not reported); a slot without an
+ * assignment keeps its segment unless that has no span yet or its spool sits in another slot now (`elsewhere`); an
+ * open segment without a spool takes the spool assigned now – whole, unless its slot was reported empty since it
+ * began or the printer is `paused`. `null` when nothing changed.
  */
 export function followAssignment(
   segments: readonly RecordSegment[],
@@ -128,6 +153,7 @@ export function followAssignment(
   at: string,
   elsewhere: (spoolId: number) => boolean = () => false,
   reachedLayer: number | null = null,
+  paused = false,
 ): RecordSegment[] | null {
   const progress = clampPercent(percent);
   const layer = layerAt(reachedLayer);
@@ -148,23 +174,54 @@ export function followAssignment(
       next[index] = { ...open, ...changed, opened_at: at };
       continue;
     }
-    if (open.spool_id === null) {
+    const cut = open.spool_id === null ? cutOf(open, progress, layer, paused) : null;
+    if (open.spool_id === null && cut === null) {
       // What was in the slot all along is known now.
       next[index] = { ...open, ...changed };
       continue;
     }
-    next[index] = { ...open, to_percent: progress, to_layer: layer, closed_at: at, ended_by: 'spool_change' };
+    // Another spool; or one that may have come only where the slot was emptied, or during this pause.
+    const end = cut ?? { percent: progress, layer, end: 'spool_change' as const };
+    next[index] = { ...open, to_percent: end.percent, to_layer: end.layer, closed_at: at, ended_by: end.end };
     next.push({
       slot: { ...slot },
       ...changed,
-      from_percent: progress,
+      from_percent: end.percent,
       to_percent: null,
-      from_layer: layer,
+      from_layer: end.layer,
       to_layer: null,
       opened_at: at,
       closed_at: null,
       ended_by: null,
     });
+  }
+  return next;
+}
+
+/**
+ * The segments after a look at which slots the printer reports empty (`isEmpty`): an open segment without a spool
+ * whose slot is empty now, with something printed in it, keeps the progress (and layer) of this look as
+ * `emptied_percent` (`emptied_layer`): the unknown spool has left the slot, and a spool assigned later fed only from
+ * there on (see the header). `null` when nothing changed.
+ */
+export function noteEmptied(
+  segments: readonly RecordSegment[],
+  isEmpty: (slot: SegmentSlot) => boolean,
+  percent: number,
+  reachedLayer: number | null = null,
+): RecordSegment[] | null {
+  const progress = clampPercent(percent);
+  const layer = layerAt(reachedLayer);
+  let next: RecordSegment[] | null = null;
+  for (const slot of segmentSlots(segments)) {
+    const list: readonly RecordSegment[] = next ?? segments;
+    const index = openIndex(list, slot);
+    if (index < 0) continue;
+    const open = list[index] as RecordSegment;
+    if (open.spool_id !== null || !isEmpty(slot) || hasNoSpan(open, progress, layer)) continue;
+    if (open.emptied_percent === progress && (open.emptied_layer ?? null) === layer) continue;
+    next ??= segments.map((segment) => ({ ...segment, slot: { ...segment.slot } }));
+    next[index] = { ...open, emptied_percent: progress, emptied_layer: layer };
   }
   return next;
 }
@@ -197,11 +254,10 @@ export function markRunout(
     const previous = before < 0 ? null : (segments[before] as RecordSegment);
     if (previous && previous.to_percent === open.from_percent) {
       if (previous.ended_by === 'runout') return null;
-      if (previous.spool_id !== null) {
-        const next = copy();
-        next[before] = { ...previous, ended_by: 'runout' };
-        return next;
-      }
+      // Also one without a spool that a spool assigned during this pause has just ended.
+      const next = copy();
+      next[before] = { ...previous, ended_by: 'runout' };
+      return next;
     }
   }
   // A segment without a spool and without a span has nothing to end; one with a span ends here like any other: the

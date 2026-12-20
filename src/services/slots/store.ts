@@ -97,25 +97,50 @@ export function createSlotAssignmentStore(db: Database) {
   };
 }
 
-/** A slot seen empty that the AMS has not read since (migration 0021). */
-export type UnverifiedRow = { ams_id: number; tray_id: number; since: string };
+/** The tag fields a slot shows; both `null`: a spool without a tag. */
+export type SlotTag = { tray_uuid: string | null; tag_uid: string | null };
+
+/**
+ * A slot seen empty that the AMS has not read since (migration 0021), with the tag it showed before; `tag` `null`:
+ * the bridge had not seen it.
+ */
+export type UnverifiedRow = { ams_id: number; tray_id: number; since: string; tag: SlotTag | null };
+
+type UnverifiedDbRow = {
+  ams_id: number;
+  tray_id: number;
+  since: string;
+  tray_uuid: string | null;
+  tag_uid: string | null;
+  tag_known: number;
+};
 
 /** The `unverified` marks of the AMS slots in the database: the SQL for `slot_unverified` (migration 0021). */
 export function createSlotUnverifiedStore(db: Database) {
   return {
     all(): UnverifiedRow[] {
-      return db.all<UnverifiedRow>(
-        'SELECT ams_id, tray_id, since FROM slot_unverified ORDER BY ams_id, tray_id',
-      );
+      return db
+        .all<UnverifiedDbRow>(
+          'SELECT ams_id, tray_id, since, tray_uuid, tag_uid, tag_known FROM slot_unverified ORDER BY ams_id, tray_id',
+        )
+        .map((row) => ({
+          ams_id: row.ams_id,
+          tray_id: row.tray_id,
+          since: row.since,
+          tag: row.tag_known === 1 ? { tray_uuid: row.tray_uuid, tag_uid: row.tag_uid } : null,
+        }));
     },
 
-    /** Marks a slot; one marked already keeps the time it was first seen empty. */
-    add(amsId: number, trayId: number, since: string): void {
+    /** Marks a slot; one marked already keeps the time it was first seen empty and the tag it showed before. */
+    add(amsId: number, trayId: number, since: string, tag: SlotTag | null): void {
       db.run(
-        'INSERT OR IGNORE INTO slot_unverified (ams_id, tray_id, since) VALUES (?, ?, ?)',
+        'INSERT OR IGNORE INTO slot_unverified (ams_id, tray_id, since, tray_uuid, tag_uid, tag_known) VALUES (?, ?, ?, ?, ?, ?)',
         amsId,
         trayId,
         since,
+        tag?.tray_uuid ?? null,
+        tag?.tag_uid ?? null,
+        tag ? 1 : 0,
       );
     },
 

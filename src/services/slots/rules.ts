@@ -16,10 +16,15 @@
 //     or after a manual re-read (`ams_get_rfid`, the way out for an unverified slot). During a print
 //     or with another slot loaded the AMS reads no tag (spike B): a slot filled again then comes back with the
 //     values of the spool before, without a read state (`print-external` 00:15:04–00:15:14: 10 → 3 → 27 → 11).
+//     A slot that shows a tag other than the one it showed before it was seen empty (`retagged`) was read too,
+//     without a report saying so: the AMS reads every slot at the printer's boot, which may come before the bridge's
+//     first report (the smart plug switches the printer off after a print, AP-44). Only once the AMS has read it
+//     (state 11), and never when the bridge had not seen the tag before: a slot filled again during a print shows the
+//     tag of the spool before, which the bridge then cannot tell from a new one.
 
 import { EXTERNAL_AMS_ID, TRAY_READ_STATES, TRAY_READY, type SlotDetail } from '../printer/model.ts';
 import type { SlotReleaseReason } from '../../shared/slots.ts';
-import type { AssignmentRow } from './store.ts';
+import type { AssignmentRow, SlotTag } from './store.ts';
 
 /** Why the assignment of a slot ends after this report; `null`: it stays. */
 export function releaseReason(
@@ -56,4 +61,28 @@ export function verificationOf(slot: SlotDetail): 'emptied' | 'read' | null {
 export function bambuSpoolIdOf(slot: SlotDetail): string | null {
   if (slot.ams_id === EXTERNAL_AMS_ID || slot.present === false || slot.bambu !== true) return null;
   return slot.tray_uuid;
+}
+
+/**
+ * The tag a slot shows once the AMS has read it (state 11, not reading), to be compared after the slot was seen empty;
+ * `null` while it says nothing about one (empty, reading, not reported). Both fields `null`: a spool without a tag.
+ */
+export function shownTag(slot: SlotDetail): SlotTag | null {
+  if (slot.ams_id === EXTERNAL_AMS_ID || slot.present === false || slot.reading === true) return null;
+  if (slot.state !== TRAY_READY || slot.bambu === null) return null;
+  return { tray_uuid: slot.tray_uuid, tag_uid: slot.tag_uid };
+}
+
+/**
+ * Whether an unverified slot shows a tag other than `before`, the one it showed before it was seen empty: then the
+ * AMS has read it. Never when `before` is not known (`null`), and never on a tag field that is `null` now.
+ */
+export function retagged(slot: SlotDetail, before: SlotTag | null): boolean {
+  if (before === null) return false;
+  const shown = shownTag(slot);
+  if (!shown) return false;
+  return (
+    (shown.tray_uuid !== null && shown.tray_uuid !== before.tray_uuid) ||
+    (shown.tag_uid !== null && shown.tag_uid !== before.tag_uid)
+  );
 }

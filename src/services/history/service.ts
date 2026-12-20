@@ -42,6 +42,7 @@ import { createSpoolCopyStore } from '../spools/copy.ts';
 import {
   followAssignment,
   markRunout,
+  noteEmptied,
   runoutSlot,
   segmentSlots,
   segmentsAtStart,
@@ -206,6 +207,9 @@ export function createPrintHistory({
   const layerOf = (record: RecordRow): number | null =>
     record.started_at === null ? 0 : record.layer_current;
 
+  /** Whether the printer is paused now, by the watch's reading: a spool assigned then may have come during the pause. */
+  const pausedNow = (): boolean => watching?.reading().state === 'paused';
+
   /**
    * The segments of an open record follow the slots' assignment as it is now (./segments.ts); `percent`: the
    * progress a change is put at.
@@ -225,6 +229,7 @@ export function createPrintHistory({
       at,
       assignedNow,
       layer,
+      pausedNow(),
     );
     if (!next) return;
     store.setSegments(record.id, next, at);
@@ -262,10 +267,29 @@ export function createPrintHistory({
     });
   }
 
-  /** One look at a running print: how far it got, and whether it paused for a run-out. */
+  /**
+   * A slot of the print without a known spool that the printer reports empty: its segment keeps where
+   * (./segments.ts, `noteEmptied`), so that a spool assigned later takes only what came after.
+   */
+  function followEmptied(record: RecordRow, reading: PrinterReading, at: string): void {
+    const segments = segmentsOf(record.segments_json);
+    if (segments.length === 0) return;
+    const empty = (slot: SegmentSlot): boolean =>
+      reading.ams.some(
+        (unit) =>
+          unit.id === slot.ams_id &&
+          unit.trays.some((tray) => tray.slot === slot.tray_id && tray.present === false),
+      );
+    const next = noteEmptied(segments, empty, percentOf(record), layerOf(record));
+    if (next) store.setSegments(record.id, next, at);
+  }
+
+  /** One look at a running print: how far it got, which of its slots are empty, and whether it paused for a run-out. */
   function track(record: RecordRow, reading: PrinterReading, at: string): void {
     progress(record, reading.job, at);
     if (record.segments_json === null) return;
+    const looked = store.byId(record.id);
+    if (looked) followEmptied(looked, reading, at);
     const current = store.byId(record.id);
     if (current) followRunout(current, reading, at);
   }

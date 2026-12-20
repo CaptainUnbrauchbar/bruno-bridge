@@ -2,7 +2,9 @@
 // `print-multi-spool-runout`): the AMS reads no tag during a print, so a slot filled again shows the spool before it
 // until it is read. The `unverified` mark is kept in the database (migration 0021), so that a restart does not take
 // those stale tag fields for a read – it would end an assignment made without a write, give the slot back to the
-// spool before by its old spool ID, and book the rest of the print to the spool that ran out.
+// spool before by its old spool ID, and book the rest of the print to the spool that ran out. The mark keeps the tag
+// the slot showed before it was emptied: a slot that shows another one was read, even when no report said so (the
+// AMS reads every slot at the printer's boot, after the smart plug switched it off).
 
 import { describe, expect, it } from 'vitest';
 import { createFakeApp } from '../../src/adapters/app/fake.ts';
@@ -254,7 +256,9 @@ describe('a restart with a slot the AMS has not read since it was emptied', () =
     feed.report([emptied()]);
     feed.report([refilled({ in_use: false })]);
     first.slots.stop();
-    expect(db.all('SELECT ams_id, tray_id FROM slot_unverified')).toEqual([{ ams_id: 0, tray_id: 1 }]);
+    expect(db.all('SELECT ams_id, tray_id, tray_uuid, tag_uid, tag_known FROM slot_unverified')).toEqual([
+      { ams_id: 0, tray_id: 1, tray_uuid: WHITE_UUID, tag_uid: null, tag_known: 1 },
+    ]);
 
     // Restarted: still unverified, so White's old spool ID assigns nothing by itself.
     const second = start(db, spools, feed, now);
@@ -279,5 +283,67 @@ describe('a restart with a slot the AMS has not read since it was emptied', () =
       assignment: { spool_id: WHITE },
     });
     expect(db.all('SELECT ams_id, tray_id FROM slot_unverified')).toEqual([]);
+  });
+
+  describe('a slot that shows a tag other than the one before it was emptied', () => {
+    /** Another original Bambu spool, which the AMS read at the printer's boot. */
+    const OTHER_UUID = 'FEDCBA9876543210FEDCBA9876543210';
+    const other = () => slot(0, 1, { bambu: true, tray_uuid: OTHER_UUID, tag_uid: '0011223344556677' });
+
+    /** White runs out during a print, Grey is pushed in and assigned without a write, and the print ends. */
+    async function afterPrintWithGrey() {
+      const context = await setup();
+      const { db, spools, feed, records, now } = context;
+      const first = start(db, spools, feed, now);
+      const id = beginPrint(records, now, 50);
+      feed.report([emptied()]);
+      feed.report([refilled({ state: 27 })]);
+      await first.slots.assign(SLOT, GREY);
+      feed.report([refilled()]);
+      records.update(id, { finished_at: now(), result: 'completed', progress_percent: 100 }, now());
+      feed.printing(false);
+      return { ...context, first };
+    }
+
+    it('was read at the boot of the printer: the mark is cleared and Grey is released', async () => {
+      const { db, feed, first } = await afterPrintWithGrey();
+      expect(first.slots.list().slots[0]).toMatchObject({ unverified: true, assignment: { spool_id: GREY } });
+
+      // The smart plug switches the printer off; another Bambu spool is put in, and the AMS reads it at the boot,
+      // before the bridge's first report: no read state, only the new tag.
+      feed.report([other()]);
+      expect(first.slots.list().slots[0]).toMatchObject({ unverified: false, assignment: null });
+      expect(first.slots.feedsPrint(SLOT)).toBe(false);
+      expect(db.all('SELECT ams_id FROM slot_unverified')).toEqual([]);
+    });
+
+    it('the same across a restart of the bridge while the printer was off', async () => {
+      const { db, spools, feed, now, first } = await afterPrintWithGrey();
+      first.slots.stop();
+      // The bridge starts again, before the printer's first report: the mark and the tag before come from the database.
+      feed.report([refilled({ in_use: false })]);
+      const second = start(db, spools, feed, now);
+      expect(second.slots.list().slots[0]).toMatchObject({ unverified: true, assignment: { spool_id: GREY } });
+      feed.report([other()]);
+      expect(second.slots.list().slots[0]).toMatchObject({ unverified: false, assignment: null });
+    });
+
+    it("keeps the mark when the tag is the spool's before, before the slot is ready, and when the tag before is unknown", async () => {
+      const { db, spools, feed, now, first } = await afterPrintWithGrey();
+      // White's tag once more, and the new tag before the slot is ready (state 27): both say nothing.
+      feed.report([refilled()]);
+      feed.report([{ ...other(), state: 27 }]);
+      expect(first.slots.list().slots[0]).toMatchObject({ unverified: true, assignment: { spool_id: GREY } });
+      first.slots.stop();
+
+      // A bridge that saw the slot only empty does not know its tag before: a tag then may be the stale one.
+      db.run('DELETE FROM slot_unverified');
+      feed.report([emptied()]);
+      const second = start(db, spools, feed, now);
+      feed.report([emptied()]);
+      feed.report([other()]);
+      expect(second.slots.list().slots[0]).toMatchObject({ unverified: true });
+      expect(db.all('SELECT tag_known FROM slot_unverified')).toEqual([{ tag_known: 0 }]);
+    });
   });
 });

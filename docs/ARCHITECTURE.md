@@ -1942,7 +1942,8 @@ when they need it. Read the section of the area you change; keep it current in t
       `requireFitsPrint` answer the same for the load window. The `unverified` mark is **kept in the database**
       (migration `0021_slot_unverified.sql`): a restart in the middle of such a print, or after it before the AMS
       has read the slot, keeps the assignment – the old tag fields neither end it nor give the slot back to the spool
-      before by its old spool ID (which then took the rest of the print and the next one).
+      before by its old spool ID (which then took the rest of the print and the next one); a slot the AMS read at
+      the printer's boot, before the bridge's first report, shows another tag and is verified (**Unverified** below).
     - **Release** (`DELETE`): forgets the assignment. For an AMS slot nothing is sent to the printer (the AMS
       reports its spool by itself). **The external holder** (to-do `external-holder-release-clears-printer`, owner
       2026-12-19) has no sensor, so the printer kept the filament setting the assignment wrote, and the panel and the
@@ -1994,10 +1995,16 @@ when they need it. Read the section of the area you change; keep it current in t
       wait for state 11, so tag fields that are zeros for a moment during the read release nothing); a confirmed
       re-read also verifies the slot when the watcher missed a report (the simulation is polled), and the watcher
       looks at the latest report once more before the answer. A slot never seen empty by the bridge counts as read;
-      one seen empty before a restart stays unverified through it (also when the AMS read it while the bridge was
-      down: nothing is assigned by a tag the bridge did not see being read – a re-read or the next push verifies it),
-      and the external holder, which has no reader, never counts as unverified. A mark the database cannot take
-      stays in memory, logged once. An
+      one seen empty before a restart stays unverified through it. The mark keeps the tag the slot showed before it
+      was seen empty (`tray_uuid`, `tag_uid`, as the latest report at state 11 showed them; none when the bridge
+      had not seen it), and **a slot that shows another tag once it is ready (state 11) was read** and is verified
+      (`retagged`): the AMS reads every slot at the printer's boot, which may come before the bridge's first report
+      – the smart plug switches the printer off after a print (AP-44), and a spool swapped in meanwhile would
+      otherwise have kept the spool assigned without a write. The stale values of a slot filled again are always the
+      tag it showed before, so they clear nothing. Without a known tag before (the slot was empty when the bridge
+      first saw it) only a read verifies the slot: nothing is assigned by a tag that may be the spool's before. The
+      external holder, which has no reader, never counts as unverified. A mark the database cannot take stays in
+      memory, logged once. An
       unverified slot is neither assigned by itself nor offered as an unknown Bambu spool, and the API marks it.
       Every assignment and release is logged with the address, the spool's ID and the source or reason. Writing a
       slot while a print runs is allowed for any slot but the one feeding: the data does not change what
@@ -2412,8 +2419,8 @@ when they need it. Read the section of the area you change; keep it current in t
     which spool of the app was in it over which span of the print's progress – `slot`, `spool_id` and `spool_name`
     (`null`: the slot had no assignment), `from_percent`, `to_percent` (`null`: open, until the print ends),
     `from_layer`, `to_layer` (the layer the print had reached at each boundary, the highest reported; `null` when
-    the printer reported none, left out on a segment from before the layers were kept), `opened_at`, `closed_at`,
-    `ended_by` (`spool_change`, `runout`, `null`). A job's record **begins with one open
+    the printer reported none, left out on a segment from before the layers were kept), `emptied_percent`,
+    `emptied_layer` (below), `opened_at`, `closed_at`, `ended_by` (`spool_change`, `runout`, `null`). A job's record **begins with one open
     segment per slot of its mapping**, the spool at the start, from 0 %. While the record is open:
     - **Another spool assigned to a slot** closes that slot's open segment at the progress the record keeps and
       opens one for the new spool. The slot assignment tells of every change at once (`SlotService.subscribe` →
@@ -2435,6 +2442,17 @@ when they need it. Read the section of the area you change; keep it current in t
       segment began (pushed in at the run-out and scanned later, or there from the start). **A run-out ends such a
       segment like any other** (the unknown spool ran out, and the next segment begins with what is assigned then),
       so that a spool assigned afterwards takes only the span since the run-out, not what the unknown spool printed.
+      **Not whole when the spool may have come later** – a run-out with a code the bridge does not know, or one it
+      has not seen yet: the watch keeps on such an open segment where its slot was last reported empty after
+      something was printed in it (`noteEmptied`: `emptied_percent`, `emptied_layer`, from the reading's
+      `present: false`, moved along while the slot stays empty and the print goes on); a spool assigned then ends
+      the segment there (`runout`) and takes only what came after, also when it is assigned only after the print
+      went on. A spool assigned while the printer is paused, the slot not seen empty, ends it at the progress of
+      the moment (`spool_change`; a run-out code seen afterwards in the same pause marks it `runout`). So what the
+      unknown spool printed stays without a spool. A pause the person made and a spool assigned then that was in
+      the slot all along cost its span before the pause to "no spool": an estimate on the safe side. The slot
+      empty in the pause of a run-out the bridge did recognise keeps nothing (nothing was printed in the new segment
+      yet), so a spool pushed in then and scanned later still takes the span since the run-out.
     - **A pause for a run-out** (the watch, at every report: the printer is `paused` and names a run-out by
       `print_error` or an HMS run-out entry – the notices' rule) closes the open segment of the slot that ran out as
       `runout` and opens one for what is assigned to the slot then: the same spool (it goes on if that spool is
@@ -2445,7 +2463,7 @@ when they need it. Read the section of the area you change; keep it current in t
       feeds from, else the print's only slot; a run-out it cannot place marks nothing. **Not seen at the printer
       yet:** the codes are those of Bambu Lab's lists, and whether a paused slot still counts as feeding is open.
       A run-out the bridge does not recognise costs nothing but the mark: the new spool's assignment closes the
-      old one's segment all the same.
+      old one's segment all the same, and one without a spool where its slot was seen empty (above).
     - **Kept through a restart:** every change is written to the record at once, in the savepoint of that write.
       The first look after a start compares the segments with the slots once more: a change the bridge did not see
       (it was down) is put at the progress it knew.
@@ -2814,8 +2832,9 @@ when they need it. Read the section of the area you change; keep it current in t
     | A, its slot reported empty at 97 % (or released by hand), nothing else | everything to A: it fed on from the path |
     | a run-out of A at 40 %, nothing assigned afterwards | 40 % to A (`segment.runout`), the rest without a spool |
     | a run-out of A at 40 %, B scanned only at 50 % | 40 % to A, the rest to B: it fed since the run-out |
-    | no spool assigned at the start, B assigned at 70 % | everything to B: it was in the slot all along |
-    | no spool assigned at the start, a run-out at 40 %, then B | 40 % without a spool (`segment.runout`), the rest to B |
+    | no spool assigned at the start, B assigned at 70 % while it prints, the slot never reported empty | everything to B: it was in the slot all along |
+    | no spool assigned at the start, a run-out at 40 %, then B | 40 % without a spool (`segment.runout`), the rest to B – also for a run-out code the bridge does not know: the slot reported empty at 40 % |
+    | no spool assigned at the start, B assigned during a pause at 70 %, the slot not seen empty | 70 % without a spool, the rest to B |
     | a run-out of A at 40 %, nothing assigned, the spool pushed in runs out at 55 %, then B | 40 % to A, 15 % without a spool, the rest to B |
     | A moved to another slot at 20 % | 20 % to A, the rest without a spool |
     | a run-out of A at 62 %, A pushed in again | one booking for A, the whole amount |

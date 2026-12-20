@@ -33,8 +33,9 @@
 //     were seen empty (`unverified`) – in the database (migration 0021, `slot_unverified`), so that a restart does
 //     not take the stale tag fields of such a slot for a read: that would end an assignment made since without a
 //     write and give the slot back to the spool before by its old spool ID. A slot the AMS read while the bridge was
-//     down stays unverified until a re-read or the next push (nothing is assigned by a tag the bridge did not see
-//     being read).
+//     down, or before its first report after the printer's boot, stays unverified until a re-read or the next push
+//     – unless it shows a tag other than the one it showed before it was seen empty (kept with the mark): then it
+//     was read (`retagged` in rules.ts; nothing is assigned by a tag that may be the spool's before).
 //   - Read-only (the replay of a recording): no watcher, and no assignment changes through the API (503).
 //   - Before a print starts, the control service selects the K profiles of the used slots again
 //     (`assignedProfiles`): every slot with a spool the bridge wrote, never one with an original Bambu spool.
@@ -74,10 +75,15 @@ import { normalizeMaterial, type SpoolRemainingInfo } from '../preflight/mapping
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
 import type { SlicerPresetLookup } from '../printer/snapshot.ts';
 import type { SpoolService } from '../spools/service.ts';
-import { bambuSpoolIdOf, releaseReason, verificationOf } from './rules.ts';
+import { bambuSpoolIdOf, releaseReason, retagged, shownTag, verificationOf } from './rules.ts';
 import { slotSettingOfSpool } from './setting.ts';
 import type { SlotObservation, SlotSource } from './source.ts';
-import { createSlotAssignmentStore, createSlotUnverifiedStore, type AssignmentRow } from './store.ts';
+import {
+  createSlotAssignmentStore,
+  createSlotUnverifiedStore,
+  type AssignmentRow,
+  type SlotTag,
+} from './store.ts';
 
 /** `event` is `null` when only the spools of the copy changed, not an assignment. */
 export type SlotListener = (event: SlotEvent | null, list: SlotList) => void;
@@ -208,14 +214,15 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   /** The last watcher run failed: the next failure is not logged again. */
   let failing = false;
   /**
-   * Slots seen empty that have not shown a read state since: their values may be the spool's before. Held in
-   * memory and kept in the database (migration 0021), read back at the start; none in the replay, whose slots are no
-   * printer's now. A mark the database cannot take stays in memory (logged once).
+   * Slots seen empty that have not shown a read state since: their values may be the spool's before. Each with the
+   * tag it showed before (`null`: not seen), which a tag other than it clears. Held in memory and kept in the
+   * database (migration 0021), read back at the start; none in the replay, whose slots are no printer's now. A mark
+   * the database cannot take stays in memory (logged once).
    */
   const unverified = (() => {
     const marks = createSlotUnverifiedStore(db);
-    const held = new Set<string>(
-      options.readOnly ? [] : marks.all().map((row) => key(row.ams_id, row.tray_id)),
+    const held = new Map<string, SlotTag | null>(
+      options.readOnly ? [] : marks.all().map((row) => [key(row.ams_id, row.tray_id), row.tag]),
     );
     let keepFailing = false;
     const keep = (write: () => void) => {
@@ -230,10 +237,13 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     };
     return {
       has: (slotKey: string) => held.has(slotKey),
-      add(amsId: number, trayId: number): void {
+      /** Whether a marked slot shows a tag other than the one it showed before it was seen empty. */
+      retagged: (slot: SlotDetail) =>
+        held.has(key(slot.ams_id, slot.tray_id)) && retagged(slot, held.get(key(slot.ams_id, slot.tray_id)) ?? null),
+      add(amsId: number, trayId: number, tagBefore: SlotTag | null): void {
         if (held.has(key(amsId, trayId))) return;
-        held.add(key(amsId, trayId));
-        keep(() => marks.add(amsId, trayId, isoNow(now())));
+        held.set(key(amsId, trayId), tagBefore);
+        keep(() => marks.add(amsId, trayId, isoNow(now()), tagBefore));
       },
       delete(amsId: number, trayId: number): void {
         if (!held.delete(key(amsId, trayId))) return;
@@ -241,6 +251,13 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       },
     };
   })();
+
+  /**
+   * The tag each slot showed in the latest fresh report that said something about one (`shownTag`): what the mark of
+   * a slot seen empty keeps as the tag before. Not kept through a restart: a slot seen empty before the bridge saw its
+   * tag gets a mark without one, which only a read clears.
+   */
+  const seenTags = new Map<string, SlotTag>();
 
   function requireWritable(): void {
     if (options.readOnly) throw unavailable((m) => m.slots.readOnly);
@@ -509,9 +526,13 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     if (!observation.fresh) return;
     try {
       for (const slot of observation.slots) {
+        const slotKey = key(slot.ams_id, slot.tray_id);
         const verification = verificationOf(slot);
-        if (verification === 'emptied') unverified.add(slot.ams_id, slot.tray_id);
-        if (verification === 'read') unverified.delete(slot.ams_id, slot.tray_id);
+        if (verification === 'emptied') unverified.add(slot.ams_id, slot.tray_id, seenTags.get(slotKey) ?? null);
+        if (verification === 'read' || (verification === null && unverified.retagged(slot)))
+          unverified.delete(slot.ams_id, slot.tray_id);
+        const tag = shownTag(slot);
+        if (tag) seenTags.set(slotKey, tag);
       }
       for (const row of store.all()) {
         const reason = releaseReason(
