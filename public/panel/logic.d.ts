@@ -67,6 +67,16 @@ export function plateCheckOpens(ctx: {
   otherSheetOpen?: boolean;
   stopped?: boolean;
 }): boolean;
+export function plateCheckOpensAfterRefresh(ctx: {
+  jobId: number;
+  released: boolean;
+  shown: boolean;
+  inspectedJobId?: number | null;
+  queue: unknown;
+  snapshot: unknown;
+  otherSheetOpen?: boolean;
+  stopped?: boolean;
+}): boolean;
 export function plateCheckDone(ctx: {
   work: unknown;
   job: unknown;

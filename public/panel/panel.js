@@ -180,6 +180,7 @@ import {
   willStartAfterConfirm,
   waitsForPlate,
   plateCheckOpens,
+  plateCheckOpensAfterRefresh,
   plateCheckDone,
   plateCheckHoldBlock,
   plateCheckHolds,
@@ -3934,6 +3935,9 @@ async function runJobAction(jobId, action, shownJob = null, { acknowledgeRunout 
   renderAll();
   let refreshed = false;
   let showFresh = false;
+  // A release that went through (its details were the answer's target), and whether its answer opened the check.
+  let released = false;
+  let checkShown = false;
   try {
     const created = await request(controller.signal);
     const target = jobAnswerTarget(run, busy.job, inspectedJobId);
@@ -3947,14 +3951,13 @@ async function runJobAction(jobId, action, shownJob = null, { acknowledgeRunout 
         // The released job as the bridge answered it: when the plate is what its start waits for, the details turn
         // into the plate check at once (no closing and opening again), checked again once the queue is read.
         latestQueue = withJob(latestQueue, created);
+        released = true;
         if (
           plateCheckOpens({
             job: created,
             queue: latestQueue,
             snapshot: latestSnapshot,
-            otherSheetOpen: [...document.querySelectorAll('.modal-backdrop')].some(
-              (sheet) => !sheet.hidden && sheet.id !== 'modal-job',
-            ),
+            otherSheetOpen: otherSheetOpen(),
             stopped,
           })
         ) {
@@ -3962,6 +3965,7 @@ async function runJobAction(jobId, action, shownJob = null, { acknowledgeRunout 
           jobWork = { kind: 'plate-check' };
           jobNotice = null;
           plateCheckSettling = jobId;
+          checkShown = true;
         }
       }
       if (action === 'requeue' && Number.isInteger(created?.id)) {
@@ -4022,10 +4026,34 @@ async function runJobAction(jobId, action, shownJob = null, { acknowledgeRunout 
   }
   if (!refreshed) await refreshQueue();
   if (plateCheckSettling === jobId) plateCheckSettling = null;
+  // Judged once more on the fresh queue: the answer met the queue from before the release (a stale wait).
+  if (
+    plateCheckOpensAfterRefresh({
+      jobId,
+      released,
+      shown: checkShown,
+      inspectedJobId,
+      queue: latestQueue,
+      snapshot: latestSnapshot,
+      otherSheetOpen: otherSheetOpen(),
+      stopped,
+    })
+  ) {
+    inspectedJobId = jobId;
+    jobWork = { kind: 'plate-check' };
+    jobNotice = null;
+  }
   renderAll();
   if (showFresh && freshJob !== null && queueView === 'queue') {
     $('queue-list').querySelector(`[data-job-id="${freshJob.id}"]`)?.scrollIntoView({ block: 'nearest' });
   }
+}
+
+/** Whether a sheet other than the job details is open (the plate check never opens over one). */
+function otherSheetOpen() {
+  return [...document.querySelectorAll('.modal-backdrop')].some(
+    (sheet) => !sheet.hidden && sheet.id !== 'modal-job',
+  );
 }
 
 /**

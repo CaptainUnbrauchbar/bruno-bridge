@@ -136,6 +136,7 @@ import {
   plateCheckHoldBlock,
   plateCheckHolds,
   plateCheckOpens,
+  plateCheckOpensAfterRefresh,
   willStartAfterConfirm,
   type PanelJob,
   type PanelSlot,
@@ -943,6 +944,40 @@ describe('running the queue from the panel', () => {
       }),
     ).toBe(false);
     expect(plateCheckOpens({ ...base, snapshot: snapshot({ state: 'printing' }) })).toBe(false);
+  });
+
+  it('open the plate check once more on the fresh queue when the release’s answer met a stale wait', () => {
+    const released = held(1, 1, { on_hold: false });
+    const fresh = ready([released], {
+      plate: { state: 'occupied', last_job_id: null },
+      decision: { action: 'wait', reason: 'plate_occupied' },
+    });
+    const base = {
+      jobId: 1,
+      released: true,
+      shown: false,
+      inspectedJobId: null,
+      queue: fresh,
+      snapshot: snapshot(),
+    };
+    // The queue from before the release still said `printer_busy` (a print had just ended): no check then.
+    const stale = ready([released], {
+      plate: { state: 'occupied', last_job_id: null },
+      decision: { action: 'wait', reason: 'printer_busy' },
+    });
+    expect(plateCheckOpens({ job: released, queue: stale, snapshot: snapshot() })).toBe(false);
+    // The fresh queue waits for the plate: now it opens.
+    expect(plateCheckOpensAfterRefresh(base)).toBe(true);
+    // Once only: shown already, no release, or details opened meanwhile.
+    expect(plateCheckOpensAfterRefresh({ ...base, shown: true })).toBe(false);
+    expect(plateCheckOpensAfterRefresh({ ...base, released: false })).toBe(false);
+    expect(plateCheckOpensAfterRefresh({ ...base, inspectedJobId: 2 })).toBe(false);
+    // The rules of the first look hold: another sheet, no token, the fresh queue still not waiting for the plate.
+    expect(plateCheckOpensAfterRefresh({ ...base, otherSheetOpen: true })).toBe(false);
+    expect(plateCheckOpensAfterRefresh({ ...base, stopped: true })).toBe(false);
+    expect(plateCheckOpensAfterRefresh({ ...base, queue: stale })).toBe(false);
+    // The job no longer in the queue (started, deleted).
+    expect(plateCheckOpensAfterRefresh({ ...base, queue: ready([]) })).toBe(false);
   });
 
   it('close the plate check by itself once the plate is no longer the wait, never during its own work', () => {
