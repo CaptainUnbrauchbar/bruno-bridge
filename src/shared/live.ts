@@ -9,7 +9,7 @@ import { PLATE_STATES } from '../services/queue/machine.ts';
 import { NfcEventSchema, NfcStateSchema } from './nfc.ts';
 import { PlugStatusSchema } from './plug.ts';
 import { PrinterSnapshotSchema } from './printer.ts';
-import { SlotEventSchema, SlotFreshnessSchema, SlotSchema } from './slots.ts';
+import { SlotEventSchema, SlotFreshnessSchema, SlotListSchema, SlotSchema } from './slots.ts';
 import { SpoolLoadEventSchema, SpoolLoadStateSchema } from './spool-load.ts';
 
 /** The path of the WebSocket. A ticket is valid for this path only. */
@@ -80,19 +80,24 @@ export const PrinterLiveSlotsMessageSchema = z
     type: z.literal('slots'),
     event: SlotEventSchema.nullable().meta({
       description:
-        'What changed; `null` for the list right after the connection opens, and when only `fresh`, ' +
-        '`stale_since` or `stale_reason` changed',
+        'What changed; `null` for the list right after the connection opens, when only `fresh`, ' +
+        '`stale_since`, `stale_reason`, `spools_stale` or `spools_synced_at` changed, when the spools of the ' +
+        'copy changed, and when the external holder reports another material or filament ID',
     }),
     slots: z.array(SlotSchema).meta({ description: 'The slots afterwards, as `GET /api/slots` answers' }),
     ...SlotFreshnessSchema.shape,
+    spools_stale: SlotListSchema.shape.spools_stale,
+    spools_synced_at: SlotListSchema.shape.spools_synced_at,
   })
   .meta({
     id: 'PrinterLiveSlotsMessage',
     description:
       'The spools in the slots (admin and panel only): the list right after the snapshot when the connection ' +
       'opens, then at once whenever an assignment begins or ends, and within a moment whenever the list stops ' +
-      'or starts being the printer’s (`fresh`, as `GET /api/slots` answers). A change of what the printer ' +
-      'reports of a slot sends no message: the snapshot shows the AMS',
+      'or starts being the printer’s (`fresh`, as `GET /api/slots` answers) or the spools’ copy stops or starts ' +
+      'being the app’s (`spools_stale`, `spools_synced_at`). A change of what the printer reports of an AMS slot ' +
+      'sends no message (the snapshot shows the AMS); one of the external holder’s material or filament ID does, ' +
+      'since "Clear holder" is offered by it',
   });
 
 // --- The queue (to-do `live-queue-message`) -------------------------------------------------------------------------

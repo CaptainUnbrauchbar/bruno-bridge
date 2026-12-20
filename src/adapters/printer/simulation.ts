@@ -226,7 +226,8 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
       },
     ],
     external_spool: {
-      present: false,
+      // The holder has no sensor: the P2S's model says `null` unless it feeds (`present` true).
+      present: null,
       material: null,
       name: null,
       color_hex: null,

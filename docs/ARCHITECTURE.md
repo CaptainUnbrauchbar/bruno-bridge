@@ -1733,8 +1733,10 @@ when they need it. Read the section of the area you change; keep it current in t
     about). The simulation's source does not say why: its slots are stale only while it plays an unreachable
     printer. **Live:** freshness changes without any event of the slot assignment – a printer that goes quiet –
     so every check of the live feed (250 ms) compares it with what each client was last told and sends the list
-    again with `event` `null` when it differs; a message of an assignment says it too. A change of what the
-    printer reports of a slot still sends no `slots` message: the snapshot shows the AMS.
+    again with `event` `null` when it differs; a message of an assignment says it too. The same compare covers
+    `spools_stale` and `spools_synced_at` (declared in the live message), so a copy that stops or starts being the
+    app's sends the list alone. A change of what the printer reports of an AMS slot still sends no `slots` message
+    (the snapshot shows the AMS); one of the external holder's material or filament ID does (Release, below).
   - **The spool shown follows the app** (to-do `spool-copy-stale-weight`; since 2026-12-19 read fresh by tag, see
     "Fresh by tag" under the app access): a slot's `spool` is the copy's, and the
     copy used to change only by the periodic refresh, so a spool weighed in the app and then put into a slot showed
@@ -1925,8 +1927,15 @@ when they need it. Read the section of the area you change; keep it current in t
       the printer's setting"; the bridge's refusals show as it words them). **After a move:** when the holder's
       spool is assigned to an AMS slot (the holder's assignment ends with `moved` – through the API, a scan or the
       watcher), the slot service resets the holder in the background by the same rules; the assignment is done first
-      and never fails because of it, and a refusal (a print, an unknown state, a command waiting), a printer out of
-      sight or `not_confirmed` is only logged. **Sources of the values:** the
+      and never fails because of it (the reset starts only after it is stored), and a refusal (a print, an unknown
+      state, a command waiting), a printer out of sight or `not_confirmed` is only logged. Not when the watcher takes
+      an original Bambu spool back to the AMS slot that shows it within 10 s (`HOLDER_WRITE_SETTLE_MS`) of the bridge
+      writing the holder for it: the next assignment writes the holder anyway, so one write and one reset are saved.
+      **The list follows the holder:** a change of what the printer reports of a slot sends no `slots` message by
+      itself, but "Clear holder" is offered by the holder's reported values – so the watcher sends the list (event
+      `null`) whenever the holder's material or filament ID changes: a reset, a write, a setting at the printer's
+      screen. The panel and the app take the same rule for "empty" as the bridge: neither a material nor a filament
+      ID. **Sources of the values:** the
       reset Bambu Studio sends for a position (its AMS material settings' "Reset", and its own reset of a holder
       with an unknown preset: empty `tray_info_idx`, `setting_id` and `tray_type`, colour `FFFFFF00` or `FFFFFFFF`,
       temperatures 0 – read as protocol facts only, AGPL, no code taken), and the empty external tray OpenBambuAPI

@@ -119,6 +119,7 @@ async function setup(
     clear?: PrinterControlService['clearExternalHolder'];
     appOff?: boolean;
     log?: typeof silentLogger;
+    now?: () => Date;
   } = {},
 ) {
   const db = options.db ?? openDatabase(':memory:');
@@ -143,7 +144,7 @@ async function setup(
     control,
     spools,
     log: options.log ?? silentLogger,
-    now: () => new Date('2026-12-18T12:00:02Z'),
+    now: options.now ?? (() => new Date('2026-12-18T12:00:02Z')),
     readOnly: options.readOnly,
   });
   const events: SlotEvent[] = [];
@@ -365,6 +366,34 @@ describe('refusals of an assignment', () => {
   });
 });
 
+describe('the external holder’s reported values', () => {
+  it('send the list again when the holder reports another material or filament ID, and only then', async () => {
+    const { service, feed, copyLists, events } = await setup();
+    service.start();
+    copyLists.length = 0;
+    events.length = 0;
+
+    feed.report(SLOTS);
+    expect(copyLists).toEqual([]);
+    const emptied = SLOTS.map((s) => (s.ams_id === 255 ? { ...s, tray_type: null, tray_info_idx: null } : s));
+    feed.report(emptied);
+    expect(copyLists).toHaveLength(1);
+    expect(copyLists[0]?.slots.find((s) => s.external)?.reported).toMatchObject({ tray_type: null });
+    feed.report(emptied);
+    expect(copyLists).toHaveLength(1);
+    // A filament ID alone counts too (the bridge's own rule for an empty holder).
+    feed.report(SLOTS.map((s) => (s.ams_id === 255 ? { ...s, tray_type: null } : s)));
+    expect(copyLists).toHaveLength(2);
+    feed.report(SLOTS);
+    expect(copyLists).toHaveLength(3);
+    // An AMS slot's values send nothing; a report that is not fresh, nothing.
+    feed.report(SLOTS.map((s) => (s.ams_id === 0 && s.tray_id === 0 ? { ...s, tray_type: 'PETG' } : s)));
+    feed.report(emptied, false);
+    expect(copyLists).toHaveLength(3);
+    expect(events).toEqual([]);
+  });
+});
+
 describe('the holder’s spool moving to an AMS slot', () => {
   it('resets the external holder in the background, never for a move onto the holder', async () => {
     const clear = vi.fn(() => Promise.resolve({ status: 'cleared' as const, at: '2026-12-18T12:00:03Z' }));
@@ -376,15 +405,57 @@ describe('the holder’s spool moving to an AMS slot', () => {
     const moved = await service.assign(at(0, 0), PETG);
     expect(moved.slot.assignment?.spool_id).toBe(PETG);
     expect(events.at(-2)).toMatchObject({ kind: 'released', ams_id: 255, tray_id: 254, reason: 'moved' });
+    await new Promise((resolve) => setImmediate(resolve));
     expect(clear).toHaveBeenCalledTimes(1);
-    await Promise.resolve();
-    await Promise.resolve();
     expect(lines.some((line) => line.msg.includes('Reset the external holder after its spool moved'))).toBe(
       true,
     );
 
     // Back onto the holder: it is written with the spool, nothing to reset.
     await service.assign(at(255, 254), PETG);
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('never fails a stored assignment, also when the reset throws at once', async () => {
+    const clear = vi.fn((): ReturnType<PrinterControlService['clearExternalHolder']> => {
+      throw new Error('synchronous');
+    });
+    const { log, lines } = capturingLogger();
+    const { service } = await setup({ clear, log });
+    await service.assign(at(255, 254), PETG);
+    expect((await service.assign(at(0, 0), PETG)).slot.assignment?.spool_id).toBe(PETG);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(lines.find((line) => line.msg.includes('Kept the external holder as it is'))).toMatchObject({
+      reason: 'unknown',
+    });
+  });
+
+  it('skips the reset when the watcher takes a Bambu spool back right after it was written to the holder', async () => {
+    const clear = vi.fn(() => Promise.resolve({ status: 'cleared' as const, at: '2026-12-18T12:00:03Z' }));
+    let clock = Date.parse('2026-12-18T12:00:02Z');
+    // Slot 1 shows no Bambu spool yet: the White spool goes onto the holder by hand.
+    const plain = SLOTS.map((s) =>
+      s.ams_id === 0 && s.tray_id === 1 ? { ...s, bambu: false, tray_uuid: null, tag_uid: null } : s,
+    );
+    const { service, feed } = await setup({ clear, slots: plain, now: () => new Date(clock) });
+    service.start();
+    await service.assign(at(255, 254), WHITE);
+
+    // Five seconds later the AMS shows it in slot 1: the watcher takes it there, the holder is left as written.
+    clock += 5_000;
+    feed.report(SLOTS);
+    expect(service.list().slots[1]?.assignment).toMatchObject({ spool_id: WHITE, source: 'bambu' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(clear).not.toHaveBeenCalled();
+
+    // Later than that, the same move resets the holder.
+    await service.assign(at(255, 254), WHITE);
+    feed.report(plain);
+    clock += 11_000;
+    feed.report(SLOTS);
+    expect(service.list().slots[1]?.assignment).toMatchObject({ spool_id: WHITE, source: 'bambu' });
+    await new Promise((resolve) => setImmediate(resolve));
     expect(clear).toHaveBeenCalledTimes(1);
   });
 

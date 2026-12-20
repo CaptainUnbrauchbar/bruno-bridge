@@ -1621,6 +1621,13 @@ describe('the spools in the slots (AP-33)', () => {
         reported: { tray_type: null, bambu: null, tray_uuid: null, cali_idx: null },
       };
       expect(holderShowsFilament(empty)).toBe(false);
+      // A filament ID alone counts, as the bridge's own rule for an empty holder.
+      const idOnly = {
+        ...external,
+        reported: { tray_type: null, tray_info_idx: 'GFL99', bambu: null, tray_uuid: null, cali_idx: null },
+      };
+      expect(holderShowsFilament(idOnly)).toBe(true);
+      expect(slotActions(idOnly, ready)).toMatchObject({ release: true, clear: true });
       expect(slotActions(empty, ready)).toMatchObject({ release: false, clear: false });
       expect(slotActions({ ...empty, assignment: assigned.assignment }, ready)).toMatchObject({
         release: true,

@@ -365,7 +365,7 @@ describe('the slots in the live feed', () => {
     const listeners = new Set<(event: SlotEvent, list: SlotList) => void>();
     const list = (): SlotList => {
       lists += 1;
-      return { slots: [], ...freshness, spools_stale: false, spools_synced_at: null };
+      return { slots: [], spools_stale: false, spools_synced_at: null, ...freshness };
     };
     const source: LiveSlotSource = {
       list,
@@ -409,7 +409,9 @@ describe('the slots in the live feed', () => {
     live.open(panel.client, { slots: true });
     live.open(slicer.client);
 
-    expect(slotsOf(panel)).toEqual([{ type: 'slots', event: null, slots: [], ...AWAITING }]);
+    expect(slotsOf(panel)).toEqual([
+      { type: 'slots', event: null, slots: [], ...AWAITING, spools_stale: false, spools_synced_at: null },
+    ]);
     expect(slotsOf(slicer)).toEqual([]);
   });
 
@@ -427,7 +429,14 @@ describe('the slots in the live feed', () => {
     // The printer reconnects and has not said what is in the slots: no event of the slot assignment tells that.
     slots.set(AWAITING);
     vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
-    expect(slotsOf(panel).at(-1)).toEqual({ type: 'slots', event: null, slots: [], ...AWAITING });
+    expect(slotsOf(panel).at(-1)).toEqual({
+      type: 'slots',
+      event: null,
+      slots: [],
+      ...AWAITING,
+      spools_stale: false,
+      spools_synced_at: null,
+    });
     // Eighty more checks, short of the time a client that answers no ping is cut off.
     vi.advanceTimersByTime(20_000);
     expect(slotsOf(panel)).toHaveLength(2);
@@ -439,6 +448,31 @@ describe('the slots in the live feed', () => {
     expect(slotsOf(panel)).toHaveLength(3);
     expect(slotsOf(panel).at(-1)).toMatchObject({ event: null, fresh: true, stale_reason: null });
     expect(slotsOf(slicer)).toEqual([]);
+  });
+
+  it('send the list again when only the spools’ copy stops or starts being the app’s', () => {
+    const slots = fakeSlots();
+    const { live } = setup({ slots: slots.source });
+    const panel = fakeClient();
+    live.open(panel.client, { slots: true });
+
+    slots.set({ ...FRESH, spools_stale: true, spools_synced_at: '2026-12-17T11:50:00Z' } as SlotFreshness);
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+    expect(slotsOf(panel).at(-1)).toMatchObject({
+      event: null,
+      fresh: true,
+      spools_stale: true,
+      spools_synced_at: '2026-12-17T11:50:00Z',
+    });
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs * 4);
+    expect(slotsOf(panel)).toHaveLength(2);
+
+    slots.set({ ...FRESH, spools_stale: false, spools_synced_at: '2026-12-17T12:00:00Z' } as SlotFreshness);
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+    expect(slotsOf(panel).at(-1)).toMatchObject({
+      spools_stale: false,
+      spools_synced_at: '2026-12-17T12:00:00Z',
+    });
   });
 
   it('tell a change of the reason as well', () => {
@@ -498,7 +532,9 @@ describe('the slots in the live feed', () => {
     vi.advanceTimersByTime(10_000);
 
     expect(slotsOf(first)).toHaveLength(2);
-    expect(slotsOf(late)).toEqual([{ type: 'slots', event: null, slots: [], ...AWAITING }]);
+    expect(slotsOf(late)).toEqual([
+      { type: 'slots', event: null, slots: [], ...AWAITING, spools_stale: false, spools_synced_at: null },
+    ]);
   });
 
   it('close a connection whose list cannot be read, and take it out at once', () => {

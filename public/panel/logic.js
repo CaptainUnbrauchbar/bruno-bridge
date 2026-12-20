@@ -2674,7 +2674,7 @@ export function spoolMissing(spool) {
  * spool the bridge assigned by itself); `enabled` with a `reason` key of `t.slotReasons` when it is not; `release`
  * when the slot has an assignment, or is the external holder reporting a filament (`DELETE` resets the holder at the
  * printer too, with or without an assignment: the bridge refuses it during a print and words why). `clear`: the
- * release is "Clear holder" – the external holder reporting a material.
+ * release is "Clear holder" – the external holder reporting a material or a filament ID.
  * `ctx`: `{ slotsAvailable, reachable, appConfigured }` (`appConfigured` `null` while unknown).
  */
 export function slotActions(slot, ctx) {
@@ -2693,11 +2693,15 @@ export function slotActions(slot, ctx) {
   return { primary, enabled: reason === null, reason, release, clear };
 }
 
-/** The external holder reports a material: the printer keeps it until it is reset (the holder has no sensor). */
+/**
+ * The external holder reports a material or a filament ID: the printer keeps them until it is reset (the holder has
+ * no sensor).
+ */
 export function holderShowsFilament(slot) {
   if (!slot || (slot.external !== true && slot.ams_id !== EXTERNAL_AMS_ID)) return false;
-  const material = slot.reported?.tray_type;
-  return typeof material === 'string' && material.trim() !== '';
+  // The bridge's own rule for an empty holder: neither a material nor a filament ID.
+  const filled = (value) => typeof value === 'string' && value.trim() !== '';
+  return filled(slot.reported?.tray_type) || filled(slot.reported?.tray_info_idx);
 }
 
 function actionBlock(slot, action, ctx) {
