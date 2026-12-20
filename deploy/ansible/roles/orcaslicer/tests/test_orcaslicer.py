@@ -219,7 +219,7 @@ class Files(unittest.TestCase):
         (self.root / "profiles/machine/m.json").write_bytes(self.preset("desktop machine", "machine"))
         (self.root / "profiles/machine/other.json").write_bytes(self.preset("other", "machine"))
         (self.root / "profiles/process/p.json").write_bytes(
-            json.dumps({"name": "desktop process", "version": "1", "post_process": ["/x.sh"]}).encode())
+            json.dumps({"name": "desktop process", "version": "1", "from": "User", "post_process": ["/x.sh"]}).encode())
         (self.root / "base/process/.hidden.json").write_bytes(b"x")
         (self.work / "in/filament.json").write_bytes(self.preset("spool", "filament"))
         (self.root / "profiles/filament/base").mkdir()
