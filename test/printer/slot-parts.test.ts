@@ -325,9 +325,9 @@ describe('the recordings of the P2S', () => {
       }
     }
 
-    expect(firsts).toHaveLength(25);
+    expect(firsts).toHaveLength(26);
     expect(firsts.every((held) => held.join() === P2S_PARTS.join())).toBe(true);
-    expect(reports).toBe(5512);
+    expect(reports).toBe(5590);
     expect(short).toEqual([]);
   });
 
@@ -350,7 +350,7 @@ describe('the recordings of the P2S', () => {
       state = reducePrinterState(state, { type: 'disconnected', at: lines.at(-1)?.t ?? '' });
     }
 
-    expect(afterFirst).toHaveLength(25);
+    expect(afterFirst).toHaveLength(26);
     expect(afterFirst.every((missing) => missing === 0)).toBe(true);
   });
 
@@ -376,9 +376,9 @@ describe('the recordings of the P2S', () => {
       state = reducePrinterState(state, { type: 'disconnected', at: lines.at(-1)?.t ?? '' });
     }
 
-    expect(afterFirst).toHaveLength(25);
+    expect(afterFirst).toHaveLength(26);
     expect(afterFirst.every((missing) => missing.length === 0)).toBe(true);
     // Not merely held back: the stick and the plate marker are in every first report of the P2S (`vt_tray` is not).
-    expect(carriedEverything).toBe(25);
+    expect(carriedEverything).toBe(26);
   });
 });

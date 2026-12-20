@@ -15,6 +15,12 @@
 //     state and does not feed from the holder; 503 and nothing forgotten in the seconds after a reconnect
 //     (`awaiting_slots`, try again). A printer that is unreachable or silent, or does not show the holder empty, does
 //     not keep the assignment: the answer says so (`printer_reset`).
+//   - During a print (owner, 2026-12-19, decision 3 of to-do `print-multi-spool-runout`): a slot the running print
+//     feeds from – the one loaded while the printer works on a print, or one the print's record maps a filament to
+//     (`printsFrom`) – is never written. A spool whose material and filament ID are the ones the slot is set to is
+//     assigned all the same, without a word to the printer (`k_profile` `null`): the spool swapped in after a
+//     run-out. Any other spool is refused (409) with what the slot is set to. Until the AMS reads such a slot again
+//     (it reads no tag during a print, `unverified`) its tag fields are the spool's before and end no assignment.
 //   - When the holder's spool is assigned to an AMS slot (it moves, `moved`, through the API, a scan or the watcher),
 //     the holder is reset in the background by the same rules; the assignment never fails because of it, and a
 //     refusal or `not_confirmed` is only logged.
@@ -26,8 +32,13 @@
 //     its assignment (released only by the rules below). A confirmed re-read verifies the slot even if a report of
 //     it was missed (the simulation is polled), and the watcher looks at the latest report once more before the
 //     answer, so that the answer shows the assignment.
-//   - The watcher acts on fresh reports only (`rules.ts`), and keeps in memory which slots the AMS has not read
-//     since they were seen empty (`unverified`).
+//   - The watcher acts on fresh reports only (`rules.ts`), and keeps which slots the AMS has not read since they
+//     were seen empty (`unverified`) – in the database (migration 0021, `slot_unverified`), so that a restart does
+//     not take the stale tag fields of such a slot for a read: that would end an assignment made since without a
+//     write and give the slot back to the spool before by its old spool ID. A slot the AMS read while the bridge was
+//     down, or before its first report after the printer's boot, stays unverified until a re-read or the next push
+//     – unless it shows a tag other than the one it showed before it was seen empty (kept with the mark): then it
+//     was read (`retagged` in rules.ts; nothing is assigned by a tag that may be the spool's before).
 //   - Read-only (the replay of a recording): no watcher, and no assignment changes through the API (503).
 //   - Before a print starts, the control service selects the K profiles of the used slots again
 //     (`assignedProfiles`): every slot with a spool the bridge wrote, never one with an original Bambu spool.
@@ -68,10 +79,15 @@ import { normalizeMaterial, type SpoolRemainingInfo } from '../preflight/mapping
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
 import type { SlicerPresetLookup } from '../printer/snapshot.ts';
 import type { SpoolService } from '../spools/service.ts';
-import { bambuSpoolIdOf, releaseReason, verificationOf } from './rules.ts';
+import { bambuSpoolIdOf, releaseReason, retagged, shownTag, verificationOf } from './rules.ts';
 import { slotSettingOfSpool } from './setting.ts';
 import type { SlotObservation, SlotSource } from './source.ts';
-import { createSlotAssignmentStore, type AssignmentRow } from './store.ts';
+import {
+  createSlotAssignmentStore,
+  createSlotUnverifiedStore,
+  type AssignmentRow,
+  type SlotTag,
+} from './store.ts';
 
 /** `event` is `null` when only the spools of the copy changed, not an assignment. */
 export type SlotListener = (event: SlotEvent | null, list: SlotList) => void;
@@ -142,6 +158,18 @@ export interface SlotService {
   spoolRemaining(): SpoolRemainingInfo[];
   /** Whether the slot values are the printer's right now, and if not why and since when; `list()` carries the same. */
   freshness(): SlotListFreshness;
+  /**
+   * Whether a running print feeds from this slot so that `assign` writes nothing to it and takes only a spool with
+   * the slot's material and filament ID (see the rules above, "During a print"). `false` without a fresh report of
+   * the slot, and for a slot whose original Bambu spool the AMS has read: that one goes by its spool ID, as ever.
+   */
+  feedsPrint(slot: SlotParam): boolean;
+  /**
+   * Throws the refusal `assign` would give this spool of the copy for a slot a running print feeds from
+   * (`feedsPrint`): its material or filament ID is not the slot's. Nothing for any other slot, and for a spool that
+   * fits. For whoever sets a slot before the assignment (the load window's choice by hand).
+   */
+  requireFitsPrint(slot: SlotParam, spoolId: number): void;
 }
 
 export type SlotServiceOptions = {
@@ -153,6 +181,11 @@ export type SlotServiceOptions = {
   now?: () => Date;
   /** The replay of a recording: its slots are no printer's now. No watcher; `assign` and `release` answer 503. */
   readOnly?: boolean;
+  /**
+   * Whether the print that runs feeds a filament from this slot, by its record (`PrintHistory.printsFrom`): such a
+   * slot is not written (see the rules above). Without it only the slot the printer feeds from right now counts.
+   */
+  printsFrom?: (amsId: number, trayId: number) => boolean;
 };
 
 /** The filament ID the bridge wrote for a spool (`slotSettingOfSpool`); `null` for one it cannot write or not know. */
@@ -170,6 +203,12 @@ export const HOLDER_WRITE_SETTLE_MS = 10_000;
 
 const isExternal = (amsId: number, trayId: number) =>
   amsId === EXTERNAL_AMS_ID && trayId === EXTERNAL_TRAY_ID;
+
+/** A value of a spool or a slot as it is compared: trimmed, in upper case; `null` when there is none. */
+const settingText = (value: string | null | undefined): string | null => {
+  const text = value?.trim().toUpperCase() ?? '';
+  return text === '' ? null : text;
+};
 const key = (amsId: number, trayId: number) => `${amsId}/${trayId}`;
 
 export function createSlotService(options: SlotServiceOptions): SlotService {
@@ -181,8 +220,52 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   let unsubscribeSpools: (() => void) | null = null;
   /** The last watcher run failed: the next failure is not logged again. */
   let failing = false;
-  /** Slots seen empty that have not shown a read state since: their values may be the spool's before. */
-  const unverified = new Set<string>();
+  /**
+   * Slots seen empty that have not shown a read state since: their values may be the spool's before. Each with the
+   * tag it showed before (`null`: not seen), which a tag other than it clears. Held in memory and kept in the
+   * database (migration 0021), read back at the start; none in the replay, whose slots are no printer's now. A mark
+   * the database cannot take stays in memory (logged once).
+   */
+  const unverified = (() => {
+    const marks = createSlotUnverifiedStore(db);
+    const held = new Map<string, SlotTag | null>(
+      options.readOnly ? [] : marks.all().map((row) => [key(row.ams_id, row.tray_id), row.tag]),
+    );
+    let keepFailing = false;
+    const keep = (write: () => void) => {
+      if (options.readOnly) return;
+      try {
+        write();
+        keepFailing = false;
+      } catch (err) {
+        if (!keepFailing) log.error('The unverified mark of a slot could not be kept', { err });
+        keepFailing = true;
+      }
+    };
+    return {
+      has: (slotKey: string) => held.has(slotKey),
+      /** Whether a marked slot shows a tag other than the one it showed before it was seen empty. */
+      retagged: (slot: SlotDetail) =>
+        held.has(key(slot.ams_id, slot.tray_id)) &&
+        retagged(slot, held.get(key(slot.ams_id, slot.tray_id)) ?? null),
+      add(amsId: number, trayId: number, tagBefore: SlotTag | null): void {
+        if (held.has(key(amsId, trayId))) return;
+        held.set(key(amsId, trayId), tagBefore);
+        keep(() => marks.add(amsId, trayId, isoNow(now()), tagBefore));
+      },
+      delete(amsId: number, trayId: number): void {
+        if (!held.delete(key(amsId, trayId))) return;
+        keep(() => marks.remove(amsId, trayId));
+      },
+    };
+  })();
+
+  /**
+   * The tag each slot showed in the latest fresh report that said something about one (`shownTag`): what the mark of
+   * a slot seen empty keeps as the tag before. Not kept through a restart: a slot seen empty before the bridge saw its
+   * tag gets a mark without one, which only a read clears.
+   */
+  const seenTags = new Map<string, SlotTag>();
   /** What the watcher last saw the external holder report (material and filament ID); `null` before a report. */
   let holderSeen: string | null = null;
   /** When the bridge last wrote the external holder for an assignment (ms); a watcher's move right after skips the reset. */
@@ -410,6 +493,68 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     void spools.fresh();
   }
 
+  /**
+   * Whether a running print feeds from a slot, as an observation shows it, so that the slot is not written and takes
+   * a spool by its material and filament ID (see the rules above). A slot whose original Bambu spool the AMS has
+   * read goes by its spool ID, as ever – that writes nothing either.
+   */
+  function printFeeds(observation: SlotObservation | null, slot: SlotDetail): boolean {
+    if (slot.bambu === true && !unverified.has(key(slot.ams_id, slot.tray_id))) return false;
+    if (observation?.printActive === true && slot.in_use) return true;
+    return options.printsFrom?.(slot.ams_id, slot.tray_id) === true;
+  }
+
+  /**
+   * Throws unless a spool has the material and the filament ID a slot a running print feeds from is set to. An AMS
+   * slot reported empty takes none: the spool is pushed in first.
+   */
+  function requirePrintFit(slot: SlotDetail, spool: Spool): void {
+    if (!isExternal(slot.ams_id, slot.tray_id) && slot.present === false) {
+      throw conflict((m) => m.slots.slotEmpty);
+    }
+    const material = settingText(spool.material);
+    if (material === null) throw conflict((m) => m.slots.spoolWithoutMaterial(spool.name));
+    const filamentId = settingText(spool.filament_id);
+    if (filamentId === null) throw conflict((m) => m.slots.spoolWithoutFilamentId(spool.name));
+    const slotMaterial = settingText(slot.tray_type);
+    const slotFilamentId = settingText(slot.tray_info_idx);
+    if (slotMaterial === null || slotFilamentId === null) throw conflict((m) => m.slots.printFeedsUnknown);
+    if (slotMaterial !== material || slotFilamentId !== filamentId) {
+      throw conflict((m) =>
+        m.slots.printFeedsMismatch(`${slotMaterial}, ${slotFilamentId}`, `${material}, ${filamentId}`),
+      );
+    }
+  }
+
+  /**
+   * Assigns a spool to a slot a running print feeds from, without writing to the printer: only a spool with the
+   * material and the filament ID the slot is set to (see the rules above).
+   */
+  function assignDuringPrint(slot: SlotDetail, spool: Spool, writtenAs: 'manual' | 'scan'): SlotAssignResult {
+    const { ams_id: amsId, tray_id: trayId } = slot;
+    requirePrintFit(slot, spool);
+    // An original Bambu spool in a slot that shows one (the spool before, not read again yet) is kept as such, with
+    // its own spool ID: the AMS shows it once it reads the slot. In any other slot the row is a written one's, which
+    // the watcher ends and assigns anew by the spool ID once the AMS reads the tag.
+    const bambu = spool.bambu_tray_uuid !== null && slot.bambu === true && !isExternal(amsId, trayId);
+    put({
+      ams_id: amsId,
+      tray_id: trayId,
+      spool_id: spool.id,
+      source: bambu ? 'bambu' : writtenAs,
+      tray_uuid: bambu ? spool.bambu_tray_uuid : null,
+      assigned_at: isoNow(now()),
+      cali_idx: null,
+      cali_nozzle: null,
+    });
+    log.info('Assigned a spool to a slot a print feeds from; nothing was written to the printer', {
+      ams_id: amsId,
+      tray_id: trayId,
+      spool_id: spool.id,
+    });
+    return { slot: currentView(amsId, trayId), k_profile: null };
+  }
+
   function currentView(amsId: number, trayId: number): Slot {
     const observed = source.current()?.slots ?? [];
     return viewOf(amsId, trayId, findSlot(observed, { amsId, trayId }), store.get(amsId, trayId));
@@ -452,15 +597,23 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     if (!observation.fresh) return;
     try {
       for (const slot of observation.slots) {
+        const slotKey = key(slot.ams_id, slot.tray_id);
         const verification = verificationOf(slot);
-        if (verification === 'emptied') unverified.add(key(slot.ams_id, slot.tray_id));
-        if (verification === 'read') unverified.delete(key(slot.ams_id, slot.tray_id));
+        if (verification === 'emptied')
+          unverified.add(slot.ams_id, slot.tray_id, seenTags.get(slotKey) ?? null);
+        if (verification === 'read' || (verification === null && unverified.retagged(slot)))
+          unverified.delete(slot.ams_id, slot.tray_id);
+        const tag = shownTag(slot);
+        if (tag) seenTags.set(slotKey, tag);
       }
       for (const row of store.all()) {
         const reason = releaseReason(
           row,
           findSlot(observation.slots, { amsId: row.ams_id, trayId: row.tray_id }),
         );
+        // The tag fields of a slot the AMS has not read since it was empty are the spool's before: they end no
+        // assignment made since (one without a write, during a print). Only the empty slot does.
+        if (reason && reason !== 'removed' && unverified.has(key(row.ams_id, row.tray_id))) continue;
         if (reason && store.remove(row.ams_id, row.tray_id)) noteReleased(row, reason);
       }
       for (const slot of observation.slots) {
@@ -517,6 +670,9 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       if (!spools.state().configured) throw unavailable((m) => m.spools.off);
       const spool = spools.find(spoolId);
       if (!spool) throw notFound((m) => m.spools.notFound(spoolId));
+
+      // A slot the running print feeds from is never written: the spool is taken as it is, if it fits the slot.
+      if (printFeeds(observation, slot)) return assignDuringPrint(slot, spool, writtenAs);
 
       if (slot.bambu === true) {
         // A slot filled again without a read may still show the spool before it (`unverified`): its spool ID proves
@@ -588,7 +744,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       validateAmsSlotAddress({ amsId, trayId });
       const read = await control.rereadSlot({ amsId, trayId });
       if (!options.readOnly) {
-        unverified.delete(key(amsId, trayId));
+        unverified.delete(amsId, trayId);
         const latest = source.current();
         if (latest) observe(latest);
       }
@@ -637,6 +793,8 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
             ? ({ kind: 'external' } as const)
             : ({ kind: 'ams', unit: row.ams_id, slot: row.tray_id } as const),
           remaining_grams: spool.quantity_g,
+          // The pre-flight warns when the slot reports another colour (a spool assigned without a write).
+          color_hex: spool.color_hex,
         }));
     },
 
@@ -672,6 +830,22 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         spools_stale: copy.stale,
         spools_synced_at: copy.syncedAt,
       };
+    },
+
+    feedsPrint({ ams_id: amsId, tray_id: trayId }) {
+      if (options.readOnly) return false;
+      const observation = source.current();
+      const slot = findSlot(observation?.slots ?? [], { amsId, trayId });
+      return slot !== undefined && observation?.fresh === true && printFeeds(observation, slot);
+    },
+
+    requireFitsPrint({ ams_id: amsId, tray_id: trayId }, spoolId) {
+      if (options.readOnly) return;
+      const observation = source.current();
+      const slot = findSlot(observation?.slots ?? [], { amsId, trayId });
+      if (!slot || observation?.fresh !== true || !printFeeds(observation, slot)) return;
+      const spool = spools.find(spoolId);
+      if (spool) requirePrintFit(slot, spool);
     },
   };
 }

@@ -191,11 +191,16 @@ export const TEXTS = {
     deleteBody: (name) => `The bridge deletes “${name}” and its stored file.`,
     deleteConfirm: 'Delete job',
     runoutTitle: 'A spool will likely run out',
+    runoutTightTitle: 'A spool will likely get tight',
     runoutBody: 'The job can still start: the spool can be swapped during the print.',
     runoutLine: (slot, material, left, needed, queue) =>
       queue
         ? `${slot} · ${material}: about ${left} left, the queue needs about ${needed}`
         : `${slot} · ${material}: about ${left} left, the job needs about ${needed}`,
+    runoutTightLine: (slot, material, left, needed, queue) =>
+      queue
+        ? `${slot} · ${material}: about ${left} left, the queue needs about ${needed} – tight, 20 g or less to spare`
+        : `${slot} · ${material}: about ${left} left, the job needs about ${needed} – tight, 20 g or less to spare`,
     runoutEstimated: 'AMS estimate',
     runoutConfirm: { release: 'Release anyway', start: 'Start anyway' },
     jobBusy: {
@@ -683,11 +688,16 @@ export const TEXTS = {
     deleteBody: (name) => `Die Bridge löscht „${name}“ samt gespeicherter Datei.`,
     deleteConfirm: 'Auftrag löschen',
     runoutTitle: 'Eine Spule geht wahrscheinlich aus',
+    runoutTightTitle: 'Eine Spule wird wahrscheinlich knapp',
     runoutBody: 'Der Auftrag kann trotzdem starten: Die Spule lässt sich während des Drucks wechseln.',
     runoutLine: (slot, material, left, needed, queue) =>
       queue
         ? `${slot} · ${material}: noch etwa ${left}, die Warteschlange braucht etwa ${needed}`
         : `${slot} · ${material}: noch etwa ${left}, der Auftrag braucht etwa ${needed}`,
+    runoutTightLine: (slot, material, left, needed, queue) =>
+      queue
+        ? `${slot} · ${material}: noch etwa ${left}, die Warteschlange braucht etwa ${needed} – knapp, höchstens 20 g Reserve`
+        : `${slot} · ${material}: noch etwa ${left}, der Auftrag braucht etwa ${needed} – knapp, höchstens 20 g Reserve`,
     runoutEstimated: 'Schätzung des AMS',
     runoutConfirm: { release: 'Trotzdem freigeben', start: 'Trotzdem starten' },
     jobBusy: {
@@ -1348,6 +1358,28 @@ export function plateCheckOpens({ job, queue, snapshot, otherSheetOpen = false, 
 }
 
 /**
+ * Whether the plate check opens once more after the queue was read again following a release (`released`) whose
+ * answer did not open it (`shown` false) – the answer is judged against the queue from before the release, which can
+ * still carry a stale wait such as `printer_busy` right after a print ended. As `plateCheckOpens` on the job as the
+ * fresh queue has it, and only while no details are open (`inspectedJobId`): a person who opened a job meanwhile
+ * stays where they are.
+ */
+export function plateCheckOpensAfterRefresh({
+  jobId,
+  released,
+  shown,
+  inspectedJobId = null,
+  queue,
+  snapshot,
+  otherSheetOpen = false,
+  stopped = false,
+}) {
+  if (!released || shown || (inspectedJobId !== null && inspectedJobId !== undefined)) return false;
+  const job = selectQueuedJobs(queue).find((other) => other.id === jobId) ?? null;
+  return plateCheckOpens({ job, queue, snapshot, otherSheetOpen, stopped });
+}
+
+/**
  * Whether the open plate check closes by itself: the plate is no longer what its job waits for (confirmed elsewhere,
  * the job held or started, the printer gone). Not while its own confirmation runs (`confirming`) nor while the queue
  * after the release is still being read (`settling`: an answer from before the release must not close it).
@@ -1594,10 +1626,21 @@ export function runoutRefusal(error) {
 }
 
 /**
+ * The title of the run-out prompt: that a spool will likely run out – or, when every spool named is only tight
+ * (`tight`: enough by the numbers, the reserve of 20 g or less to spare), that one will likely get tight.
+ */
+export function runoutTitle(runout, t) {
+  const entries = (Array.isArray(runout) ? runout : []).filter(isRunoutForecast);
+  return entries.length > 0 && entries.every((forecast) => forecast.tight === true)
+    ? t.runoutTightTitle
+    : t.runoutTitle;
+}
+
+/**
  * The lines of the run-out prompt, one per spool: the slot (`A1`, `Ext`), the filament there (the name the slot
  * reports in `snapshot`, else the material the pre-flight read there, else the file's), what is left on it and what
  * the queue up to this job needs from it (`queue` wording when jobs before it take from it too, else the job's own);
- * a Bambu estimate is marked.
+ * a spool that is only tight says so, and a Bambu estimate is marked.
  */
 export function runoutLines(runout, job, t, lang, snapshot = null) {
   const entries = Array.isArray(job?.preflight_result?.filaments) ? job.preflight_result.filaments : [];
@@ -1620,7 +1663,8 @@ export function runoutLines(runout, job, t, lang, snapshot = null) {
       t.unknownValue;
     const left = formatGrams(forecast.remaining_grams, lang);
     const needed = formatGrams(forecast.needed_grams + forecast.ahead_grams, lang);
-    const line = t.runoutLine(slot, material, left, needed, forecast.ahead_grams > 0);
+    const words = forecast.tight === true ? t.runoutTightLine : t.runoutLine;
+    const line = words(slot, material, left, needed, forecast.ahead_grams > 0);
     return forecast.estimated === true ? `${line} (${t.runoutEstimated})` : line;
   });
 }

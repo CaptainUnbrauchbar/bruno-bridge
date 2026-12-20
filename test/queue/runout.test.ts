@@ -2,7 +2,7 @@
 // before it on the same slot, against what is known to be left on the spool.
 
 import { describe, expect, it } from 'vitest';
-import type { SpoolRemainingInfo } from '../../src/services/preflight/mapping.ts';
+import { LOW_FILAMENT_BUFFER_GRAMS, type SpoolRemainingInfo } from '../../src/services/preflight/mapping.ts';
 import type { JobStatus } from '../../src/services/queue/machine.ts';
 import { forecastRunout, type RunoutJob } from '../../src/services/queue/runout.ts';
 import type { FilamentTarget } from '../../src/shared/preflight.ts';
@@ -91,10 +91,48 @@ describe('forecastRunout', () => {
     expect(
       forecastRunout({ job: mine, open, ams: [], spools: [copy(A1, 90)], progressPercent: null }),
     ).toEqual([{ target: A1, remaining_grams: 90, needed_grams: 40, ahead_grams: 55, estimated: false }]);
-    // 95 ≤ 100 left: nothing.
+    // 95 ≤ 100 left, but the reserve of 20 g or less to spare: tight, not short.
     expect(
       forecastRunout({ job: mine, open, ams: [], spools: [copy(A1, 100)], progressPercent: null }),
+    ).toEqual([
+      { target: A1, remaining_grams: 100, needed_grams: 40, ahead_grams: 55, estimated: false, tight: true },
+    ]);
+    // 95 + 20 < 116 left: nothing.
+    expect(
+      forecastRunout({ job: mine, open, ams: [], spools: [copy(A1, 116)], progressPercent: null }),
     ).toEqual([]);
+  });
+
+  it('keeps a reserve of 20 g: exactly enough is tight, the reserve on top is enough (owner, 2026-12-19)', () => {
+    const mine = job(1, 'QUEUED', 1, [[A1, 180]]);
+    const at = (grams: number) =>
+      forecastRunout({ job: mine, open: [mine], ams: [], spools: [copy(A1, grams)], progressPercent: null });
+    // Short of the job itself: a run-out, never marked tight.
+    expect(at(179.99)).toEqual([
+      { target: A1, remaining_grams: 179.99, needed_grams: 180, ahead_grams: 0, estimated: false },
+    ]);
+    // Enough by the numbers, the reserve is short: tight.
+    for (const grams of [180, 190, 199.99, 200]) {
+      expect(at(grams)).toEqual([
+        {
+          target: A1,
+          remaining_grams: grams,
+          needed_grams: 180,
+          ahead_grams: 0,
+          estimated: false,
+          tight: true,
+        },
+      ]);
+    }
+    expect(LOW_FILAMENT_BUFFER_GRAMS).toBe(20);
+    // Exactly the reserve to spare is still tight (the owner's example: 200 g left, a print of 180 g).
+    expect(at(200.01)).toEqual([]);
+    // A Bambu spool's own estimate keeps the same reserve: 19 % of 1000 g = 190 g.
+    expect(
+      forecastRunout({ job: mine, open: [mine], ams: ams(19), spools: [], progressPercent: null }),
+    ).toEqual([
+      { target: A1, remaining_grams: 190, needed_grams: 180, ahead_grams: 0, estimated: true, tight: true },
+    ]);
   });
 
   it('never counts what other spools take', () => {
@@ -105,7 +143,7 @@ describe('forecastRunout', () => {
         job: mine,
         open,
         ams: [],
-        spools: [copy(A1, 50), copy(A2, 10)],
+        spools: [copy(A1, 61), copy(A2, 10)],
         progressPercent: null,
       }),
     ).toEqual([]);
@@ -206,7 +244,7 @@ describe('forecastRunout', () => {
         job: mine,
         open: [unchecked, ambiguous, mine],
         ams: [],
-        spools: [copy(A1, 50)],
+        spools: [copy(A1, 61)],
         progressPercent: null,
       }),
     ).toEqual([]);

@@ -234,7 +234,9 @@ export const SlotAssignResultSchema = z
   .object({
     slot: SlotSchema,
     k_profile: KProfileResultSchema.nullable().meta({
-      description: 'The K profile step; `null` for an original Bambu spool, whose slot is never written',
+      description:
+        'The K profile step; `null` for an original Bambu spool, whose slot is never written, and for a slot a ' +
+        'running print feeds from, which is not written during the print',
     }),
   })
   .meta({ id: 'SlotAssignResult' });

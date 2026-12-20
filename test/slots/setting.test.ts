@@ -2,7 +2,13 @@
 
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../../src/lib/errors.ts';
-import { bambuSpoolIdOf, releaseReason, verificationOf } from '../../src/services/slots/rules.ts';
+import {
+  bambuSpoolIdOf,
+  releaseReason,
+  retagged,
+  shownTag,
+  verificationOf,
+} from '../../src/services/slots/rules.ts';
 import { defaultNozzleTemperatures, slotSettingOfSpool } from '../../src/services/slots/setting.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import { slot, spool } from './fixtures.ts';
@@ -116,5 +122,46 @@ describe('the rules of the watcher', () => {
     for (const state of [3, 11, 27]) expect(verificationOf(slot(0, 1, { state }))).toBeNull();
     expect(verificationOf(slot(0, 1, { state: null, present: null }))).toBeNull();
     expect(verificationOf(slot(255, 254, { present: false }))).toBeNull();
+  });
+
+  it('takes the tag a slot shows only once the AMS has read it, and a tag other than the one before for a read', () => {
+    const before = { tray_uuid: UUID, tag_uid: '1122334455667788' };
+    expect(shownTag(slot(0, 1, { bambu: true, ...before }))).toEqual(before);
+    expect(shownTag(slot(0, 1))).toEqual({ tray_uuid: null, tag_uid: null });
+    for (const change of [
+      { state: 27 },
+      { state: 5 },
+      { reading: true },
+      { present: false },
+      { bambu: null },
+    ])
+      expect(shownTag(slot(0, 1, { bambu: true, ...before, ...change }))).toBeNull();
+    expect(shownTag(slot(255, 254, { bambu: true, ...before }))).toBeNull();
+
+    const other = 'F'.repeat(32);
+    expect(retagged(slot(0, 1, { bambu: true, ...before }), before)).toBe(false);
+    expect(retagged(slot(0, 1, { bambu: true, ...before, tray_uuid: other }), before)).toBe(true);
+    expect(retagged(slot(0, 1, { bambu: true, ...before, tag_uid: 'AABBCCDDEEFF0011' }), before)).toBe(true);
+    // A spool without a tag read where one with a tag was before (both fields zeros, `bambu: false`): read too.
+    expect(retagged(slot(0, 1), before)).toBe(true);
+    expect(retagged(slot(0, 1), { tray_uuid: UUID, tag_uid: null })).toBe(true);
+    // But not on tag fields that are not reported, nor on zeros before the slot is ready or while the AMS reads.
+    expect(retagged(slot(0, 1, { bambu: null }), before)).toBe(false);
+    for (const change of [
+      { state: 10 },
+      { state: 10, present: false },
+      { state: 27 },
+      { state: 3 },
+      { reading: true },
+    ])
+      expect(retagged(slot(0, 1, change), before)).toBe(false);
+    // A spool without a tag after one without a tag: nothing new; one with a tag after a spool without one: read.
+    expect(retagged(slot(0, 1), { tray_uuid: null, tag_uid: null })).toBe(false);
+    expect(retagged(slot(0, 1, { bambu: true, tray_uuid: other }), { tray_uuid: null, tag_uid: null })).toBe(
+      true,
+    );
+    // Not before the slot is ready, and never when the tag before is not known.
+    expect(retagged(slot(0, 1, { bambu: true, tray_uuid: other, state: 27 }), before)).toBe(false);
+    expect(retagged(slot(0, 1, { bambu: true, tray_uuid: other }), null)).toBe(false);
   });
 });

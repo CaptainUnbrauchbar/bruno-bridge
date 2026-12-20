@@ -141,12 +141,19 @@ seen, and per slot the job maps a filament to adds up:
   count;
 
 against what is known to be left on the spool (the copy's `quantity_g`, else the Bambu estimate,
-`docs/ARCHITECTURE.md`, pre-flight "Remaining weight"). More needed than left → a forecast
+`docs/ARCHITECTURE.md`, pre-flight "Remaining weight"). What is needed plus the reserve (below) at least what is left → a forecast
 `{ target, remaining_grams, needed_grams, ahead_grams, estimated }` (`RunoutForecast`); an unknown weight gives none.
+**A reserve of 20 g** (`LOW_FILAMENT_BUFFER_GRAMS`; owner, 2026-12-19, decision 5 of to-do
+`print-multi-spool-runout`) counts on top: a spool that the grams still fit but that keeps 20 g or less to spare (exactly 20 g too: the owner's
+example, 200 g left and a print of 180 g)
+brings a forecast too, marked `tight: true` – tight, not short. The 409 then says so in its own words (a spool "will
+probably get tight", when every spool named is only tight), and so does the panel's prompt ("Eine Spule wird
+wahrscheinlich knapp" / "A spool will likely get tight", the line ending "– knapp, höchstens 20 g Reserve" / "– tight,
+20 g or less to spare"); with a spool that is expected to run out among them the words are those of the run-out.
 The forecast is **never a blocker**: it changes no state of the machine, puts no job on hold, is not kept with the
 job and is no part of `preflight_fingerprint` (so no re-check refuses a release because of it). `low_filament` stays
-in the pre-flight result as it is: it is the per-job case of the same sum (nothing ahead), so a job with it always
-brings a forecast for that slot too.
+in the pre-flight result: it is the per-job case of the same sum and the same reserve (nothing ahead; `tight` there
+too), so a job with it always brings a forecast for that slot too.
 
 The release body carries `acknowledge_runout`: `false` from a client that shows the prompt – a job with a forecast is
 refused with 409 `conflict` (one detail `queue.runout_unacknowledged`, the forecast as `runout`), nothing is

@@ -52,6 +52,8 @@ export const de = {
       'Dieser Auftrag wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
     runoutUnacknowledged:
       'Während dieses Auftrags geht wahrscheinlich eine Spule aus. Bestätige die Freigabe, um ihn trotzdem zu starten: Die Spule lässt sich während des Drucks wechseln.',
+    runoutTightUnacknowledged:
+      'Bei diesem Auftrag wird eine Spule wahrscheinlich knapp: Sie hat höchstens 20 g Reserve. Bestätige die Freigabe, um ihn trotzdem zu starten: Die Spule lässt sich während des Drucks wechseln.',
     optionsChanged:
       'Die Druckoptionen dieses Auftrags wurden geändert, seit er angezeigt wurde. Prüfe den Auftrag und gib ihn erneut frei.',
     editNeedsHold:
@@ -226,6 +228,10 @@ export const de = {
     bambuSpoolElsewhere:
       'Das ist eine Original-Bambu-Spule: Das AMS liest sie selbst, sie kommt also nur durch Einschieben in ein Fach. Von Hand geht sie nur auf den externen Spulenhalter.',
     slotInUse: 'Der Drucker zieht gerade Filament aus diesem Fach. Entlade es zuerst.',
+    printFeedsMismatch: (slotSetting: string, spoolSetting: string) =>
+      `Aus diesem Fach läuft gerade ein Druck, deshalb schreibt die Bridge jetzt nichts hinein. Während des Drucks nimmt es nur eine Spule mit dem Material und der Filament-ID, auf die das Fach eingestellt ist (${slotSetting}); diese Spule hat ${spoolSetting}. Nimm eine passende Spule oder weise diese nach dem Druck zu.`,
+    printFeedsUnknown:
+      'Aus diesem Fach läuft gerade ein Druck, deshalb schreibt die Bridge jetzt nichts hinein, und der Drucker meldet für das Fach kein Material und keine Filament-ID, mit denen sich die Spule vergleichen ließe. Weise die Spule nach dem Druck zu.',
     externalPrinting:
       'Es läuft ein Druck. Deshalb setzt die Bridge die Filament-Einstellung des externen Halters jetzt nicht zurück. Entferne die Zuordnung oder leere den Halter nach dem Druck.',
     externalStateUnknown:
@@ -355,12 +361,18 @@ export const de = {
         `Filament ${filamentId} verlangt ${expected}, die Farbe im gewählten Slot ist aber unbekannt.`,
       low_filament: (required: string, remaining: string) =>
         `Dieser Druck braucht etwa ${comma(required)} g, auf der Spule sind aber nur noch ${comma(remaining)} g.`,
+      low_filament_tight: (required: string, remaining: string) =>
+        `Dieser Druck braucht etwa ${comma(required)} g, auf der Spule sind noch ${comma(remaining)} g: Das wird knapp (höchstens 20 g Reserve).`,
       external_spool_unverified:
         'Der externe Spulenhalter hat keinen Sensor. Prüfe vor dem Start, ob die Spule geladen ist.',
       external_spool_loaded:
         'Vom externen Spulenhalter ist eine Spule geladen, dieser Druck nutzt aber das AMS. Entlade sie vor dem Start.',
       override_filament_not_used: (filamentId: string) =>
         `Filament ${filamentId} wird auf dieser Platte nicht verwendet. Der dafür gewählte Slot wird ignoriert.`,
+      spool_color_mismatch: (slot: string, spoolColor: string, slotColor: string) =>
+        `Die zugewiesene Spule (${slot}) ist ${spoolColor}, das Fach meldet aber ${slotColor}, und der Drucker richtet sich nach dem Fach. Wahrscheinlich kam sie während eines Drucks hinein, und das stellt das Fach nicht ein: Prüf die Spule und weise sie erneut zu, wenn kein Druck läuft.`,
+      amsSlot: (label: string) => `Slot ${label}`,
+      externalHolder: 'externer Halter',
     },
     startWarnings: {
       k_profile_not_selected: (slot: string) =>

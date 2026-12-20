@@ -1,12 +1,13 @@
 // The usage bookings (AP-34, contract 1 of the bridge → app channel, `docs/BRIDGE_APP_CHANNEL.md` of the main
-// repository, section 5): what a print took of each filament, for the spool assigned to its slot at the start. No
-// Hono. docs/ARCHITECTURE.md, "Usage bookings".
+// repository, section 5): what a print took of each filament, for the spool that was in its slot while it was
+// printed. No Hono. docs/ARCHITECTURE.md, "Usage bookings".
 //
 // Computed once, when the print record ends (the history's `onRecordEnded`, inside the savepoint of the end), from
-// what the record kept at the start: the file's grams per filament with the slot and the spool. Kept on the record
-// (`usage_json`, migration 0013) and, while sending is on, written into the outbox in the same savepoint – one entry
-// per booking, its id made here once and both the item's `id` and the entry's `Idempotency-Key`. So a booking exists
-// if and only if the end was saved, and a restart cannot lose or double it.
+// what the record kept: the file's grams per filament with its slot, and the segments of that slot (which spool was
+// in it over which span of the progress, ../history/segments.ts). Kept on the record (`usage_json`, migration 0013)
+// and, while sending is on, written into the outbox in the same savepoint – one entry per booking, its id made here
+// once and both the item's `id` and the entry's `Idempotency-Key`. So a booking exists if and only if the end was
+// saved, and a restart cannot lose or double it.
 //
 // | The print                                          | Booked                                                  |
 // | -------------------------------------------------- | ------------------------------------------------------- |
@@ -18,6 +19,22 @@
 // | from the printer's screen (no job, no file data)   | nothing: `usage` stays `null`, a person deducts by hand |
 // | a filament with no grams, or 0 after the share     | no booking for it                                       |
 // | a slot without a spool                             | a booking with `spool_id: null`, material and colour    |
+// | another spool in the slot during the print         | one booking per spool, each its span's part (below)     |
+//
+// A print without a change of the spool books as it always did: one booking per filament, the whole amount, for the
+// spool at the start. With a change in the filament's slot (owner, 2026-12-19, decision 1) the amount – the same
+// total, by the same share – is split by the spans of the print: **by layers** when the printer reported a layer
+// count and every boundary kept the layer reached then (`layersUsable`: a filament of a 38-layer print whose spool
+// was changed at layer 19 books half its grams to each spool), **else by the progress** (changed at 62 %: 62 % to the
+// first spool, the rest to the second). Layers follow the filament more closely than the progress, which counts time:
+// the preparation before the first layer and the end after the last take a share of it (a short print of the
+// recordings reads 30 % at its first layer and 64 % at its last). Segments in a row with the same spool are one
+// booking (the same spool pushed in again after a run-out), a span without a spool (nothing was assigned after a
+// run-out) books without one, and the parts always add up to the total to the hundredth of a gram (the last one
+// takes the rest of the rounding). A slot that merely loses its assignment splits nothing: its spool feeds on from
+// the path (../history/segments.ts). Either way the split is an estimate, like the amount of a cancelled print. A
+// booking whose span ended in a run-out is marked (`segment.runout`) on the record; the question whether that spool
+// was empty is not asked yet.
 //
 // The printed share is the printer's progress (`mc_percent`, the highest seen), the same share the job events send
 // as `printed_share`. It follows the slicer's time estimate, not the filament: the start (heating, levelling, the
@@ -46,11 +63,12 @@ import {
   type BookingsBody,
 } from '../../shared/channel.ts';
 import type { PrintRecord, PrintResult, RecordBooking, RecordUsage } from '../../shared/history.ts';
+import { usageSpans } from '../history/segments.ts';
 import { createRecordStore, recordOf } from '../history/store.ts';
 import { BOOKING_OUTBOX_KIND, type Outbox } from '../outbox/service.ts';
 import type { SpoolService } from '../spools/service.ts';
 
-/** What a print took, before ids and answers: one entry per filament used. */
+/** What a print took, before ids and answers: one entry per filament used and spool it came from. */
 export type UsagePlan = {
   cause: PrintResult;
   share: number;
@@ -70,29 +88,65 @@ function colorOf(hex: string | null): string | null {
 }
 
 /**
- * What a print that ended took, per filament of the file; `null` when nothing can be booked: the print runs, never
- * printed, or has no job (no file data). Pure.
+ * What a print that ended took, per filament of the file and spool it came from; `null` when nothing can be booked:
+ * the print runs, never printed, or has no job (no file data). Pure.
  */
 export function planUsage(record: PrintRecord): UsagePlan | null {
   if (record.job_id === null || record.result === null || record.finished_at === null) return null;
   if (record.started_at === null) return null;
   const cause = record.result;
-  const share = cause === 'completed' ? 1 : Math.min(1, Math.max(0, (record.progress_percent ?? 0) / 100));
+  // How far the print got, in percent: the spans of a print with a spool change are cut there.
+  const end = cause === 'completed' ? 100 : Math.min(100, Math.max(0, record.progress_percent ?? 0));
+  const share = end / 100;
+  // The layer the print reached, for a split by layers (`usageSpans`): all of them for a completed print.
+  const layerTotal = record.layer_total;
+  const endLayer = cause === 'completed' ? layerTotal : record.layer_current;
   const bookings: UsagePlan['bookings'] = [];
   for (const filament of [...record.filaments].sort((a, b) => a.filament_id - b.filament_id)) {
     if (filament.grams === null || filament.grams <= 0) continue;
     const grams = Math.min(MAX_BOOKING_GRAMS, round2(filament.grams * share));
     if (grams <= 0) continue;
     const material = Array.from(filament.type.trim()).slice(0, MAX_MATERIAL).join('');
-    bookings.push({
+    const entry = {
       filament_id: filament.filament_id,
       material: material === '' ? null : material,
       color_hex: colorOf(filament.color_hex),
       slot: filament.slot ? { ...filament.slot } : null,
-      spool_id: filament.spool_id,
-      spool_name: filament.spool_name,
-      grams,
-    });
+    };
+    // Which spool gave which span of the printed share; none for a record without segments (an unmapped filament,
+    // a record from before they were kept): the spool at the start then, as ever.
+    const spans = filament.slot ? usageSpans(record.segments, filament.slot, end, endLayer, layerTotal) : [];
+    if (spans.length === 0) {
+      bookings.push({ ...entry, spool_id: filament.spool_id, spool_name: filament.spool_name, grams });
+      continue;
+    }
+    // The spans share the amount by their length – in layers when they were split by layers, else in progress –; the
+    // last one takes what the rounding left, so that they add up.
+    const byLayers = spans[0]?.from_layer !== null && spans[0]?.from_layer !== undefined;
+    const length = (span: (typeof spans)[number]): number =>
+      byLayers
+        ? (span.to_layer as number) - (span.from_layer as number)
+        : span.to_percent - span.from_percent;
+    const total = spans.reduce((sum, span) => sum + length(span), 0);
+    let left = grams;
+    for (const [index, span] of spans.entries()) {
+      const part = index === spans.length - 1 ? left : Math.min(left, round2((grams * length(span)) / total));
+      left = round2(left - part);
+      if (part <= 0) continue;
+      bookings.push({
+        ...entry,
+        slot: entry.slot ? { ...entry.slot } : null,
+        spool_id: span.spool_id,
+        spool_name: span.spool_name,
+        grams: part,
+        segment: {
+          from_percent: span.from_percent,
+          to_percent: span.to_percent,
+          ...(byLayers ? { from_layer: span.from_layer as number, to_layer: span.to_layer as number } : {}),
+          runout: span.runout,
+        },
+      });
+    }
   }
   return { cause, share, bookings };
 }

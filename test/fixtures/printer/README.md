@@ -2,7 +2,8 @@
 
 MQTT recordings of the owner's P2S with an AMS 2 Pro, made with `spikes/printer/record.ts` and `send.ts` during spike
 B (2026-12-16/17, firmware: printer 01.03.00.00, AMS 2 Pro 05.00.22.22, filament buffer 01.01.16.19). They are the
-test data of the state model (step 1.7) and of the mock printer that replays them (step 1.9).
+test data of the state model (step 1.7) and of the mock printer that replays them (step 1.9). Later ones, from the same
+firmware, are named in the table below with their date.
 
 ## Format
 
@@ -34,4 +35,5 @@ whole topic. Details of what happened, with times: the findings of spike B in `s
 | `…-slot-insert` | Spools pulled and pushed in: a third-party spool with and without a loaded slot, one with our NFC tag on its flange (both orientations), a Bambu spool (RFID read, fill estimation) |
 | `…-plate-check` | A start with a `bed_type` that does not match the plate (no warning), stopped; the detected plate in `device.plate` |
 | `…-print-external` | Loading the external spool from the screen, a refused start during the load purge (`ERROR STATE`), a whole print from the external spool with the air purification at the end; a spool pushed into slot 2 during the print |
+| `…-hms-extruder-overload` | 2026-12-20, 90 s of a PCTG print paused by "the extrusion motor is overloaded" (`0300-801E`), three minutes in: the tool head open and the hot end unplugged, `PAUSE` with `print_error` `0300-8008`, three HMS errors (`0300-0900-0002-0001`, `0300-1200-0002-0001`, `0300-0200-0001-0009`), the last of which leaves when the hot end is back; the screen's troubleshooting commands (`set_extrusion_length`, `gcode_line`, `set_nozzle_temp`). The HMS `ts_unix` values are the printer's clock, which is wrong without a time source (the umbrella repo's `docs/HARDWARE.md`) |
 | `…-send-<command>` | The answers to `get_version`, `pushall`, `ledctrl`, `extrusion_cali_get`, `project_file`, `ams_filament_setting`, `pause`, `resume`, `stop` |

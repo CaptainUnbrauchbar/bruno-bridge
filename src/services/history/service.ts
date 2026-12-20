@@ -19,6 +19,13 @@
 //
 // When a record ends – with its job, by the printer's state, or unseen – `onRecordEnded` hears of it inside the same
 // savepoint, so that what the print took (AP-34) is booked in the transaction of the end, or not at all.
+//
+// The segments of a print (./segments.ts, to-do `print-multi-spool-runout`): a job's record begins with one open
+// segment per slot its filaments are mapped to, and while it is open another spool assigned to such a slot
+// (`slotsChanged`, told by the slot assignment at once) and every pause for a run-out (the watch) closes one and
+// opens the next, at the progress the record keeps. They are written to the record each time, so a restart in the
+// middle of a print keeps them; the first look after a restart compares them with the slots once more, for a change
+// the bridge did not see. An ended record's segments never change.
 
 import type { Database } from '../../db/database.ts';
 import type { Logger } from '../../lib/log.ts';
@@ -32,7 +39,16 @@ import type { JobSavedHook, QueueService } from '../queue/service.ts';
 import type { JobRecord } from '../queue/store.ts';
 import { createSlotAssignmentStore } from '../slots/store.ts';
 import { createSpoolCopyStore } from '../spools/copy.ts';
-import { createRecordStore, recordOf, type RecordChange, type RecordRow } from './store.ts';
+import {
+  followAssignment,
+  markRunout,
+  noteEmptied,
+  runoutSlot,
+  segmentSlots,
+  segmentsAtStart,
+  type SegmentSlot,
+} from './segments.ts';
+import { createRecordStore, recordOf, segmentsOf, type RecordChange, type RecordRow } from './store.ts';
 
 /** The spool of the app in a slot right now, as far as the bridge knows. */
 export type SpoolInSlot = (amsId: number, trayId: number) => { id: number; name: string | null } | null;
@@ -43,6 +59,8 @@ export type PrintHistoryDeps = {
   now?: () => string;
   /** Default: the slot assignment and the spool copy in the same database. */
   spoolInSlot?: SpoolInSlot;
+  /** Whether a spool is assigned to any slot right now. Default: the slot assignment in the same database. */
+  spoolAssigned?: (spoolId: number) => boolean;
   /**
    * Told inside the savepoint of a record's end, with the record as it ended (the usage bookings). A record that
    * ends before anything was sent is not told. It must not throw for a failure of its own: one that does undoes the
@@ -73,6 +91,13 @@ export type PrintHistory = {
   jobSaved: JobSavedHook;
   /** Follows running prints and prints from the printer's screen through the queue's subscription; the unsubscribe. */
   watch(options: HistoryWatchOptions): () => void;
+  /**
+   * The assignment of a slot changed (the slot assignment's events): the segments of the print that runs follow it,
+   * at the progress it has reached. Nothing without an open record of a job. Never throws.
+   */
+  slotsChanged(): void;
+  /** Whether the print that runs – the open record of a job – feeds a filament from this slot. */
+  printsFrom(amsId: number, trayId: number): boolean;
   /** The records, newest first; `before`: only those older than this record. */
   page(limit: number, before?: number): HistoryPage;
   /** The record of a queue job, if it has one. */
@@ -98,6 +123,7 @@ export function createPrintHistory({
   log,
   now = isoNow,
   spoolInSlot,
+  spoolAssigned,
   onRecordEnded,
   onRecordBegun,
 }: PrintHistoryDeps): PrintHistory {
@@ -110,6 +136,10 @@ export function createPrintHistory({
       const row = slots.get(amsId, trayId);
       return row ? { id: row.spool_id, name: copy.byId(row.spool_id)?.name ?? null } : null;
     });
+
+  /** A spool that left its slot of the running print sits in another slot now: it was moved, not used up. */
+  const assignedNow =
+    spoolAssigned ?? ((spoolId: number) => slots.all().some((row) => row.spool_id === spoolId));
 
   /** The kinds of write (`job`, `watch`) whose last attempt failed: the next failure of a run is not logged again. */
   const failing = new Set<string>();
@@ -167,6 +197,103 @@ export function createPrintHistory({
     }
   }
 
+  /** What the watch reads, while it runs: the progress of a change of the slots is taken from the same reading. */
+  let watching: HistoryWatchOptions | null = null;
+
+  /** How far the print of a record got, for a segment's boundary: nothing before the printer showed it. */
+  const percentOf = (record: RecordRow): number =>
+    record.started_at === null ? 0 : (record.progress_percent ?? 0);
+  /** The layer the print of a record reached, for the same boundary (the bookings split by it); `null`: none reported. */
+  const layerOf = (record: RecordRow): number | null =>
+    record.started_at === null ? 0 : record.layer_current;
+
+  /** Whether the printer is paused now, by the watch's reading: a spool assigned then may have come during the pause. */
+  const pausedNow = (): boolean => watching?.reading().state === 'paused';
+
+  /**
+   * The segments of an open record follow the slots' assignment as it is now (./segments.ts); `percent`: the
+   * progress a change is put at.
+   */
+  function followSlots(
+    record: RecordRow,
+    at: string,
+    percent = percentOf(record),
+    layer: number | null = layerOf(record),
+  ): void {
+    const segments = segmentsOf(record.segments_json);
+    if (segments.length === 0) return;
+    const next = followAssignment(
+      segments,
+      (slot) => spoolAt(slot.ams_id, slot.tray_id),
+      percent,
+      at,
+      assignedNow,
+      layer,
+      pausedNow(),
+    );
+    if (!next) return;
+    store.setSegments(record.id, next, at);
+    log.info('The spool in a slot of the running print changed: its segments follow', {
+      record: record.id,
+      job: record.job_id,
+      percent,
+      layer,
+      segments: next.length,
+    });
+  }
+
+  /** A pause for a run-out closes the segment of the slot that ran out, once per run-out (./segments.ts). */
+  function followRunout(record: RecordRow, reading: PrinterReading, at: string): void {
+    const segments = segmentsOf(record.segments_json);
+    if (segments.length === 0) return;
+    const slot: SegmentSlot | null = runoutSlot(reading, segmentSlots(segments));
+    if (!slot) return;
+    const next = markRunout(
+      segments,
+      slot,
+      percentOf(record),
+      at,
+      spoolAt(slot.ams_id, slot.tray_id),
+      layerOf(record),
+    );
+    if (!next) return;
+    store.setSegments(record.id, next, at);
+    log.info('The filament of a slot ran out during the print: its segment is closed', {
+      record: record.id,
+      job: record.job_id,
+      ams_id: slot.ams_id,
+      tray_id: slot.tray_id,
+      percent: percentOf(record),
+    });
+  }
+
+  /**
+   * A slot of the print without a known spool that the printer reports empty: its segment keeps where
+   * (./segments.ts, `noteEmptied`), so that a spool assigned later takes only what came after.
+   */
+  function followEmptied(record: RecordRow, reading: PrinterReading, at: string): void {
+    const segments = segmentsOf(record.segments_json);
+    if (segments.length === 0) return;
+    const empty = (slot: SegmentSlot): boolean =>
+      reading.ams.some(
+        (unit) =>
+          unit.id === slot.ams_id &&
+          unit.trays.some((tray) => tray.slot === slot.tray_id && tray.present === false),
+      );
+    const next = noteEmptied(segments, empty, percentOf(record), layerOf(record));
+    if (next) store.setSegments(record.id, next, at);
+  }
+
+  /** One look at a running print: how far it got, which of its slots are empty, and whether it paused for a run-out. */
+  function track(record: RecordRow, reading: PrinterReading, at: string): void {
+    progress(record, reading.job, at);
+    if (record.segments_json === null) return;
+    const looked = store.byId(record.id);
+    if (looked) followEmptied(looked, reading, at);
+    const current = store.byId(record.id);
+    if (current) followRunout(current, reading, at);
+  }
+
   /** Tells `onRecordEnded` of a record that has just ended, as it is now. */
   function ended(id: number): void {
     if (!onRecordEnded) return;
@@ -203,6 +330,7 @@ export function createPrintHistory({
     if (store.byJob(job.id)) return;
     const open = store.open();
     if (open) endLost(open, at);
+    const filaments = filamentsAtStart(job);
     const record = store.insert(
       {
         job_id: job.id,
@@ -217,7 +345,8 @@ export function createPrintHistory({
         failure_reason: null,
         estimated_time_s: job.estimatedTimeSeconds,
         weight_grams: job.weightGrams,
-        filaments: filamentsAtStart(job),
+        filaments,
+        segments: segmentsAtStart(filaments, at),
       },
       at,
     );
@@ -325,6 +454,8 @@ export function createPrintHistory({
       started_at: reading.job?.started_at ?? at,
     };
     store.update(record.id, change, at);
+    // What happened to the slots since the queue gave up was not followed: the spools in them now count from 0 %.
+    followSlots(record, at, 0, 0);
     progress({ ...record, ...change }, reading.job, at);
     onRecordBegun?.(record.id, at);
     log.info('Print record goes on: the printer shows the print whose start timed out', {
@@ -338,7 +469,7 @@ export function createPrintHistory({
     const active = options.queue.activeJob();
     let open = store.open();
     if (active && (active.status === 'PRINTING' || active.status === 'PAUSED')) {
-      if (open?.job_id === active.id) progress(open, options.reading().job, at);
+      if (open?.job_id === active.id) track(open, options.reading(), at);
       return;
     }
 
@@ -359,7 +490,7 @@ export function createPrintHistory({
         open = null;
       }
       if (followed) {
-        progress(followed, reading.job, at);
+        track(followed, reading, at);
         return;
       }
       // A job's record that is still open is the job's to end.
@@ -396,6 +527,30 @@ export function createPrintHistory({
     if (followed && view.activity === 'ready') endByPrinter(followed, view, reading, at);
   }
 
+  /**
+   * The segments of the print that runs follow the slots' assignment as it is now, at the progress the print has
+   * reached. Nothing without an open record that keeps segments.
+   */
+  function slotsChanged(): void {
+    guarded('segments', {}, () => {
+      let open = store.open();
+      if (!open || open.segments_json === null) return;
+      const at = now();
+      // The progress of this moment, by the watch's own rule: only a job the printer prints has one.
+      const active = watching?.queue.activeJob();
+      if (
+        watching &&
+        active &&
+        active.id === open.job_id &&
+        (active.status === 'PRINTING' || active.status === 'PAUSED')
+      ) {
+        progress(open, watching.reading().job, at);
+        open = store.byId(open.id) ?? open;
+      }
+      followSlots(open, at);
+    });
+  }
+
   return {
     jobSaved(before, after) {
       const statusChanged = before.status !== after.status;
@@ -418,11 +573,32 @@ export function createPrintHistory({
     },
 
     watch(options) {
+      watching = options;
       const listener = () => guarded('watch', {}, () => follow(options));
       const unsubscribe = options.queue.subscribe(listener);
       // What the queue already knows: a print that ran on through a restart of the bridge.
       listener();
-      return unsubscribe;
+      // A change of the slots the bridge did not see (it was down, or stopped between the two writes).
+      slotsChanged();
+      return () => {
+        if (watching === options) watching = null;
+        unsubscribe();
+      };
+    },
+
+    slotsChanged,
+
+    printsFrom(amsId, trayId) {
+      try {
+        const open = store.open();
+        if (!open || open.segments_json === null) return false;
+        return segmentSlots(segmentsOf(open.segments_json)).some(
+          (slot) => slot.ams_id === amsId && slot.tray_id === trayId,
+        );
+      } catch (error) {
+        log.error('The slots of the running print could not be read', { err: error });
+        return false;
+      }
     },
 
     page(limit, before) {

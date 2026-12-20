@@ -293,8 +293,9 @@ export const ReleaseJobRequestSchema = z
 export type ReleaseJobRequest = z.infer<typeof ReleaseJobRequestSchema>;
 
 /**
- * A spool a job is expected to empty (to-do `release-runout-prompt`): what is known to be left on it against the
- * grams the queue takes from its slot up to and with this job. Never a blocker.
+ * A spool a job is expected to empty, or to leave with the reserve of 20 g or less (`tight`; to-do
+ * `release-runout-prompt`): what is known to be left on it against the grams the queue takes from its slot up to and
+ * with this job. Never a blocker.
  */
 export const RunoutForecastSchema = z
   .object({
@@ -319,6 +320,14 @@ export const RunoutForecastSchema = z
     estimated: z.boolean().meta({
       description: "`true` when `remaining_grams` is a Bambu spool's own estimate, not the copy's weight",
     }),
+    tight: z
+      .literal(true)
+      .optional()
+      .meta({
+        description:
+          'The spool is expected to hold (`needed_grams` + `ahead_grams` is not above `remaining_grams`), but ' +
+          'with the reserve of 20 g or less to spare: tight, not short. Left out when it is expected to run out',
+      }),
   })
   .meta({ id: 'RunoutForecast' });
 export type RunoutForecast = z.infer<typeof RunoutForecastSchema>;

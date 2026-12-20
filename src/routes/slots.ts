@@ -87,7 +87,9 @@ export function slotRoutes({ slots, mock = null }: SlotRouteDeps) {
         'the spool with its Bambu spool ID (`k_profile` `null`). A spool assigned elsewhere moves here. Refused ' +
         '(409) for the slot that feeds the extruder, an AMS slot that is empty or still being read, during a ' +
         'filament change, while another printer command waits, and for a spool without material, filament ID or ' +
-        'colour.',
+        'colour. **During a print** a slot the print feeds from is never written: a spool with the material and ' +
+        'the filament ID the slot is set to – the one swapped in after a run-out – is assigned without a word to ' +
+        'the printer (`k_profile` `null`), and any other spool is refused (409) with what the slot is set to.',
       request: { params: SlotParamSchema, body: jsonBody(SlotAssignBodySchema) },
       responses: {
         200: jsonContent(SlotAssignResultSchema, 'Assigned; the slot and the K profile step'),

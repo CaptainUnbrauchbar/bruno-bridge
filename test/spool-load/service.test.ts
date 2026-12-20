@@ -111,6 +111,8 @@ function fakeSource(initial: SlotObservation | null) {
   let current = initial;
   /** The AMS changes filament: every report says so (`ams_status` high byte 1). */
   let changing = false;
+  /** The printer works on a print: every report says so. */
+  let printing = false;
   const listeners = new Set<(observation: SlotObservation) => void>();
   const source: SlotSource = {
     current: () => current,
@@ -126,7 +128,13 @@ function fakeSource(initial: SlotObservation | null) {
     report(slots: SlotDetail[], fresh = true, staleReason?: SlotObservation['staleReason']) {
       current = fresh || staleReason === undefined ? { slots, fresh } : { slots, fresh, staleReason };
       if (changing) current = { ...current, filamentChanging: true };
+      if (printing) current = { ...current, printActive: true };
       for (const listener of [...listeners]) listener(current);
+    },
+    /** The printer begins or ends a print: said by the reports from now on, and by the latest one. */
+    printing(on: boolean) {
+      printing = on;
+      if (current) current = { ...current, printActive: on };
     },
     /** A report of the same slots that says whether the AMS changes filament, and every one after it. */
     change(on: boolean) {
@@ -246,6 +254,8 @@ type SetupOptions = {
   monotonicMs?: () => number;
   /** The window waits as long as the bridge's default (`LOAD_WINDOW_MS`) instead of the tests' 60 s. */
   defaultWindow?: boolean;
+  /** The slots the running print's record maps a filament to (`PrintHistory.printsFrom`). */
+  printsFrom?: (amsId: number, trayId: number) => boolean;
   log?: typeof silentLogger;
 };
 
@@ -292,7 +302,14 @@ async function setup(options: SetupOptions = {}) {
     },
     busy: () => printer.busy,
   };
-  const slots = createSlotService({ db, source: feed.source, control, spools, log: silentLogger });
+  const slots = createSlotService({
+    db,
+    source: feed.source,
+    control,
+    spools,
+    log: silentLogger,
+    printsFrom: options.printsFrom,
+  });
   const slotEvents: SlotEvent[] = [];
   slots.subscribe((event) => {
     if (event) slotEvents.push(event);
@@ -1486,6 +1503,103 @@ describe('a slot the bridge must not write', () => {
     expect(win().failure?.message.en).toContain('Read the tag of the slot again');
     expect(writes).toEqual([]);
     expect(assignments()).toEqual([]);
+  });
+});
+
+describe('a slot the running print feeds from (to-do print-multi-spool-runout, decision 3)', () => {
+  /** Slot 3 of the print as it feeds again after a refill: loaded, never ready, set to third-party PLA `GFL99`. */
+  const fed = slot(0, 3, { state: 27, hall_out: true, in_use: true });
+  const slot3 = (amsId: number, trayId: number) => amsId === 0 && trayId === 3;
+
+  it('takes the scanned spool pushed in after a run-out without a read or a write, once the slot says what it is set to', async () => {
+    const { nfc, feed, load, win, kinds, writes, assignments } = await setup({
+      greyTag: GREY_TAG,
+      printsFrom: slot3,
+    });
+    feed.printing(true);
+    nfc.place(tag(GREY_TAG));
+
+    // Pushed into the slot that ran out: no values yet, then fed to the nozzle at once – it never stands ready.
+    feed.report(withSlots(slot(0, 3, { state: 3, ...unread })));
+    expect(win()).toMatchObject({ status: 'reading', slot: { ams_id: 0, tray_id: 3 } });
+    feed.report(withSlots(fed));
+    await load.idle();
+
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
+    expect(win()).toMatchObject({ status: 'assigned', source: 'scan', k_profile: null, failure: null });
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([[0, 3, GREY, 'scan']]);
+  });
+
+  it('refuses a spool that does not fit what the slot is set to, with the words of the slot assignment', async () => {
+    const { nfc, feed, load, win, writes, assignments } = await setup({ printsFrom: slot3 });
+    feed.printing(true);
+    nfc.place(tag(PETG_TAG));
+    feed.report(withSlots(slot(0, 3, { state: 3, ...unread })));
+    feed.report(withSlots(fed));
+    await load.idle();
+
+    expect(win()).toMatchObject({
+      status: 'failed',
+      failure: { code: 'write_failed', error_code: 'conflict' },
+    });
+    expect(win().failure?.message.en).toContain('(PLA, GFL99); this spool has PETG, GFG99');
+    expect(win().failure?.message.de).toContain('Aus diesem Fach läuft gerade ein Druck');
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([]);
+  });
+
+  it('waits out the AMS feeding the new filament, then assigns', async () => {
+    const { nfc, feed, load, win, writes, assignments } = await setup({
+      greyTag: GREY_TAG,
+      printsFrom: slot3,
+    });
+    feed.printing(true);
+    nfc.place(tag(GREY_TAG));
+    feed.report(withSlots(slot(0, 3, { state: 3, ...unread })));
+    feed.change(true);
+    feed.report(withSlots(fed));
+    expect(win().status).toBe('reading');
+    expect(assignments()).toEqual([]);
+
+    feed.change(false);
+    await vi.advanceTimersByTimeAsync(LOAD_CHANGE_REST_MS);
+    feed.again();
+    await load.idle();
+    expect(win()).toMatchObject({ status: 'assigned', k_profile: null });
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([[0, 3, GREY, 'scan']]);
+  });
+
+  it('chosen by hand: the loaded slot takes a fitting spool at once and refuses another with 409', async () => {
+    const loaded = withSlots(slot(0, 0, { state: 27, hall_out: true, in_use: true }));
+    const fits = await setup({ greyTag: GREY_TAG, slots: loaded });
+    fits.feed.printing(true);
+    fits.nfc.place(tag(GREY_TAG));
+    fits.load.chooseSlot({ ams_id: 0, tray_id: 0 });
+    await fits.load.idle();
+    expect(fits.win()).toMatchObject({ status: 'assigned', detection: 'manual', k_profile: null });
+    expect(fits.writes).toEqual([]);
+    expect(fits.assignments()).toEqual([[0, 0, GREY, 'scan']]);
+
+    const other = await setup({ slots: loaded });
+    other.feed.printing(true);
+    other.nfc.place(tag(PETG_TAG));
+    const refused = await rejection(() => other.load.chooseSlot({ ams_id: 0, tray_id: 0 }));
+    expect(refused.status).toBe(409);
+    expect(refused.text(API_MESSAGES.en)).toContain('A print is running from this slot');
+    // Nothing was set: the window waits on.
+    expect(other.win()).toMatchObject({ status: 'waiting', slot: null });
+    expect(other.writes).toEqual([]);
+  });
+
+  it('without a print the loaded slot is refused as ever', async () => {
+    const loaded = withSlots(slot(0, 0, { state: 27, hall_out: true, in_use: true }));
+    const { nfc, load, win } = await setup({ greyTag: GREY_TAG, slots: loaded });
+    nfc.place(tag(GREY_TAG));
+    const refused = await rejection(() => load.chooseSlot({ ams_id: 0, tray_id: 0 }));
+    expect(refused.text(API_MESSAGES.en)).toContain('feeding filament from this slot');
+    expect(win().status).toBe('waiting');
   });
 });
 

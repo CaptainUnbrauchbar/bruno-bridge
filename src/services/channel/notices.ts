@@ -7,7 +7,8 @@
 // | ---------------- | ------------------------------------------------------------------------------------- | ----- |
 // | `print_finished` | once per print: `FINISH` of a print the bridge saw running or paused                  | 6 h   |
 // | `print_failed`   | once per print: `FAILED` of a print the bridge saw running or paused, not a stop      | 6 h   |
-// | `print_paused`   | once per pause the printer made (never one a person made); again after a resume       | 1 h   |
+// | `print_paused`   | once per pause the printer made (never one a person made); again after a resume,      | 1 h   |
+// |                  | unless it repeats the last one (cause, code) after a run of less than a minute        |       |
 // | `hms_error`      | once per code (`fatal`, `serious`) while the printer works on a print; again after    | 1 h   |
 // |                  | a clear of ≥1 min; never for the code that explains the pause just told               |       |
 //
@@ -33,6 +34,10 @@
 //   names one, or `PAUSE_CODE_WAIT_MS` after the pause began with what is known then; a pause a person made (the
 //   printer confirmed a `pause` command shortly before) sends nothing, and one that ends before its wait does
 //   neither.
+// - A resume the printer refuses is no news: with the fault still there it runs about a second and pauses again with
+//   the same error (2026-12-20). A pause with the cause and code of the last one of the print, after a run shorter
+//   than `PAUSE_REPEAT_RUN_MS` since that one ended, is told by nothing; another code, a longer run, a person's pause
+//   between or another print is news again.
 // - The cause of a pause, and of a failure: a runout by the printer's code (`print_error`, or an HMS runout entry); a
 //   prompt of the AMS or the external spool to load or unload (`xxxx-C0xx`) a filament change; any other code an
 //   error (a jam, the plate warnings); without a code an active HMS error, else a filament change while the AMS is in
@@ -63,6 +68,7 @@ import { isoNow } from '../../lib/time.ts';
 import {
   EVENTS_PATH,
   NOTICE_TTL_MS,
+  PAUSE_CAUSES,
   type EventsBody,
   type FailureCause,
   type Notice,
@@ -130,6 +136,14 @@ export type PrintMemory = {
    * of before stays a while (6 and 16 s in the recordings): only another one is a sign of the failure's cause.
    */
   code?: number;
+  /**
+   * The cause and code of the last pause of this print the printer made: told, or kept quiet as a repeat of the one
+   * told before it (absent after a person's pause). A pause with the same ones after a short run is not told again.
+   */
+  told_pause?: { cause: PauseCause; print_error: number | null };
+  /** When the print last went on after a pause, on both clocks: how long it ran before the next one. */
+  resumed_at?: string;
+  resumed_mono?: number;
 };
 
 export type NoticeMemory = {
@@ -174,6 +188,12 @@ export const ASKED_WINDOW_MS = 30_000;
 export const JOB_COMPLETED_WINDOW_MS = 60_000;
 /** A pause without a code goes this long after it began, with the cause known then. */
 export const PAUSE_CODE_WAIT_MS = 20_000;
+/**
+ * A pause with the cause and code of the last one told for the print, after a run shorter than this since the pause
+ * before it ended, is the printer refusing a resume (it ran about a second, then paused with the same error again,
+ * 2026-12-20): not told again.
+ */
+export const PAUSE_REPEAT_RUN_MS = 60_000;
 /** A failure without a code goes this long after it began, unless a sign of a stop came (the stop's code: 16 s). */
 export const FAIL_CODE_WAIT_MS = 30_000;
 /** The finish or failure of a job's print goes this long after it was seen even when the queue has not ended it. */
@@ -289,6 +309,20 @@ export function failureCause(look: NoticeLook): { reason: FailureCause; printErr
 
 type Found = { print: PrintMemory | null; drafts: NoticeDraft[] };
 
+/**
+ * What a print keeps from phase to phase: its code, and – until it ends (the same file printed again from the screen
+ * is a new print) – its last pause with the resume after it.
+ */
+const kept = (memory: PrintMemory, ended = false): Partial<PrintMemory> => ({
+  ...(memory.code !== undefined ? { code: memory.code } : {}),
+  ...(ended
+    ? {}
+    : {
+        ...(memory.told_pause !== undefined ? { told_pause: memory.told_pause } : {}),
+        ...(memory.resumed_at !== undefined ? { resumed_at: memory.resumed_at } : {}),
+        ...(memory.resumed_mono !== undefined ? { resumed_mono: memory.resumed_mono } : {}),
+      }),
+});
 const waiting = (
   memory: PrintMemory,
   phase: 'pausing' | 'finishing' | 'failing',
@@ -299,7 +333,7 @@ const waiting = (
   phase,
   since: look.at,
   since_mono: look.mono,
-  ...(memory.code !== undefined ? { code: memory.code } : {}),
+  ...kept(memory),
 });
 const settled = (
   memory: PrintMemory,
@@ -310,8 +344,24 @@ const settled = (
   name: memory.name,
   phase,
   ...(explained && explained.length > 0 ? { explained } : {}),
-  ...(memory.code !== undefined ? { code: memory.code } : {}),
+  ...kept(memory, phase === 'ended'),
 });
+/** The print going on after a pause: since when, for the run before the next one. */
+const resumed = (memory: PrintMemory, look: NoticeLook): PrintMemory => ({
+  ...settled(memory, 'active'),
+  resumed_at: look.at,
+  resumed_mono: look.mono,
+});
+/**
+ * A pause the printer made with the cause and code of the last one of the print, after a run shorter than
+ * `PAUSE_REPEAT_RUN_MS` since that one ended: a resume it refused, not news.
+ */
+function repeatsPause(memory: PrintMemory, cause: PauseCause, printError: number | null): boolean {
+  const last = memory.told_pause;
+  if (!last || last.cause !== cause || last.print_error !== printError) return false;
+  if (memory.resumed_mono === undefined || memory.since_mono === undefined) return false;
+  return memory.since_mono - memory.resumed_mono < PAUSE_REPEAT_RUN_MS;
+}
 /** The memory with the code of a look while the print runs or pauses. */
 function withCode(memory: PrintMemory | null, look: NoticeLook): PrintMemory | null {
   if (!memory) return memory;
@@ -338,11 +388,17 @@ function settlePause(memory: PrintMemory, look: NoticeLook, force: boolean): Fou
   )
     return null;
   const { cause, printError } = pauseCause(look, since);
-  // A person paused it: nothing to tell (the bridge's rule, contract additions).
-  if (cause === 'user') return { print: settled(memory, 'paused'), drafts: [] };
+  // A person paused it: nothing to tell (the bridge's rule, contract additions), and the next pause is news again.
+  if (cause === 'user') {
+    const { told_pause: _last, ...rest } = settled(memory, 'paused');
+    return { print: rest, drafts: [] };
+  }
   const explained = explainedBy(look, cause, printError);
+  const print = { ...settled(memory, 'paused', explained), told_pause: { cause, print_error: printError } };
+  // The printer refused a resume: the same pause again, already told.
+  if (repeatsPause(memory, cause, printError)) return { print, drafts: [] };
   return {
-    print: settled(memory, 'paused', explained),
+    print,
     drafts: [{ type: 'print_paused', at: since, cause, printError, explained, ...printOf(memory) }],
   };
 }
@@ -437,14 +493,17 @@ export function detectPrint(memory: NoticeMemory['print'], look: NoticeLook): Fo
   switch (look.state) {
     case 'preparing':
     case 'printing':
-      // Running: a new print, or the same one going on – after a resume the next pause is a new one.
+      // Running: a new print, or the same one going on – after a resume the next pause is a new one (unless it repeats
+      // the last one after a short run: `repeatsPause`).
       return result(
         withCode(
           same && current?.phase === 'active'
             ? current
-            : same && current
-              ? settled(current, 'active')
-              : fresh,
+            : same && current?.phase === 'paused'
+              ? resumed(current, look)
+              : same && current
+                ? settled(current, 'active')
+                : fresh,
           look,
         ),
       );
@@ -585,6 +644,9 @@ const MemorySchema = {
       since_mono: z.number().optional(),
       explained: z.array(z.string()).optional(),
       code: z.number().optional(),
+      told_pause: z.object({ cause: z.enum(PAUSE_CAUSES), print_error: z.number().nullable() }).optional(),
+      resumed_at: z.string().optional(),
+      resumed_mono: z.number().optional(),
     })
     .nullable(),
   hms: z.record(
@@ -643,7 +705,14 @@ export function createNoticeWatch({
         const value: unknown = JSON.parse(row.memory_json);
         if (row.detector === 'print') {
           const print = MemorySchema.print.parse(value);
-          loaded.print = print?.since === undefined ? print : { ...print, since_mono: monoOf(print.since) };
+          loaded.print =
+            print === null
+              ? null
+              : {
+                  ...print,
+                  ...(print.since === undefined ? {} : { since_mono: monoOf(print.since) }),
+                  ...(print.resumed_at === undefined ? {} : { resumed_mono: monoOf(print.resumed_at) }),
+                };
         }
         if (row.detector === 'hms') {
           const hms = MemorySchema.hms.parse(value);
