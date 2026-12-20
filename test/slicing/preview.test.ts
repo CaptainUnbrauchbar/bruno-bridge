@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPreview,
   decodePreview,
+  PREVIEW_MAX_LAYERS,
+  PREVIEW_MAX_LINE_CHARS,
+  PREVIEW_MAX_PATH_POINTS,
+  PreviewAbortedError,
   PreviewTooLargeError,
   simplifyPath,
 } from '../../src/services/slicing/preview.ts';
@@ -375,5 +379,163 @@ describe('a print over the budget of segments', () => {
     const reduced = (await build(gcode, { maxSegments: 20 })).header;
     expect(reduced.reduced).toBe(true);
     expect(segmentsOf(reduced)).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('a G-code that is broken, or made to break the bridge', () => {
+  const START = [
+    'M83',
+    'G90',
+    '; CHANGE_LAYER',
+    '; Z_HEIGHT: 0.2',
+    '; LAYER_HEIGHT: 0.2',
+    '; FEATURE: Outer wall',
+  ];
+
+  const segmentsIn = (header: { point_count: number; path_count: number }) =>
+    header.point_count - header.path_count;
+  /** One wall of this many moves, a zigzag that nothing simplifies away, and never a travel in between. */
+  const zigzag = (moves: number) => {
+    const lines = [...START, 'G1 X0 Y0'];
+    for (let step = 1; step <= moves; step += 1) lines.push(`G1 X${step / 10} Y${step % 2} E.1`);
+    return `${lines.join('\n')}\n`;
+  };
+
+  it('has a path without an end closed in pieces, each of them counted', async () => {
+    // Three full pieces and a rest: a piece of 1024 points has 1023 segments.
+    const moves = (PREVIEW_MAX_PATH_POINTS - 1) * 3 + 500;
+
+    const { file, header } = await build(zigzag(moves));
+
+    const paths = decodePreview(file).layers[0]!.paths;
+    expect(paths.map((path) => path.points.length / 2)).toEqual([
+      PREVIEW_MAX_PATH_POINTS,
+      PREVIEW_MAX_PATH_POINTS,
+      PREVIEW_MAX_PATH_POINTS,
+      501,
+    ]);
+    // A piece begins where the one before it ended: the wall has no gap.
+    for (let index = 1; index < paths.length; index += 1) {
+      expect(paths[index]!.points.slice(0, 2)).toEqual(paths[index - 1]!.points.slice(-2));
+    }
+    expect(segmentsIn(header)).toBe(moves);
+  });
+
+  it('lets the rest of the bridge run while it works through a long one', async () => {
+    let turns = 0;
+    let building = true;
+    const spin = () => {
+      turns += 1;
+      if (building) setImmediate(spin);
+    };
+    setImmediate(spin);
+
+    // The chunks come without any I/O in between: every turn of the event loop is one the build gave away.
+    const { header } = await buildPreview(chunks(zigzag(300_000), 1 << 16)).finally(() => {
+      building = false;
+    });
+
+    expect(segmentsIn(header)).toBe(300_000);
+    expect(turns).toBeGreaterThan(3);
+  });
+
+  it('counts the pieces of an endless path in its budget, and gives up on what is too much', async () => {
+    // Nothing ends the wall, and it is still weighed as it grows: no preview once it is twice too much.
+    await expect(build(zigzag(5000), { maxSegments: 1000 })).rejects.toBeInstanceOf(PreviewTooLargeError);
+    // Within the budget it is whole.
+    expect(segmentsIn((await build(zigzag(5000), { maxSegments: 5000 })).header)).toBe(5000);
+  });
+
+  it('skips a line that is too long, whole, wherever the chunks cut it', async () => {
+    const long = `G1 X50 Y50 E1 ;${'x'.repeat(PREVIEW_MAX_LINE_CHARS)}`;
+    const gcode = [...START, 'G1 X0 Y0', 'G1 X10 Y0 E1', long, 'G1 X10 Y10 E1', ''].join('\n');
+    const expected = [0, 0, 10, 0, 10, 10];
+
+    for (const size of [7, 64, 1 << 20]) {
+      const paths = decodePreview((await buildPreview(chunks(gcode, size))).file).layers[0]!.paths;
+      expect(paths.map((path) => path.points)).toEqual([expected]);
+    }
+    // One of exactly the limit is still read.
+    const edge = `G1 X50 Y50 E1 ;${'x'.repeat(PREVIEW_MAX_LINE_CHARS - 15)}`;
+    expect(edge).toHaveLength(PREVIEW_MAX_LINE_CHARS);
+    const read = await decoded([...START, 'G1 X0 Y0', edge, ''].join('\n'));
+    expect(read.layers[0]!.paths[0]!.points).toEqual([0, 0, 50, 50]);
+  });
+
+  it('keeps nothing of a stream that never ends a line, and reads on after it', async () => {
+    async function* endless(): AsyncIterable<Uint8Array> {
+      yield Buffer.from(`${[...START, 'G1 X0 Y0', 'G1 X10 Y0 E1'].join('\n')}\n`);
+      // 32 MiB without a line end, as one "move".
+      const filler = Buffer.alloc(1 << 20, 'G1 X5 Y5 E1 ');
+      for (let index = 0; index < 32; index += 1) yield filler;
+      yield Buffer.from('\nG1 X10 Y10 E1\n');
+    }
+
+    const { file } = await buildPreview(endless());
+
+    expect(decodePreview(file).layers[0]!.paths.map((path) => path.points)).toEqual([[0, 0, 10, 0, 10, 10]]);
+    // And one that ends inside such a line leaves nothing half-read behind.
+    async function* cut(): AsyncIterable<Uint8Array> {
+      yield Buffer.from(`${START.join('\n')}\nG1 X0 Y0\nG1 X10 Y0 E1\n`);
+      yield Buffer.alloc(PREVIEW_MAX_LINE_CHARS * 2, 'G1 X5 Y5 E1 ');
+    }
+    expect(decodePreview((await buildPreview(cut())).file).layers[0]!.paths[0]!.points).toEqual([
+      0, 0, 10, 0,
+    ]);
+  });
+
+  it('draws an arc around a centre out of this world as a straight line, at once', async () => {
+    const far = '9'.repeat(30);
+    const { layers } = await decoded([...START, 'G1 X0 Y0', `G2 X10 Y0 I5 J${far} E1`, ''].join('\n'));
+
+    expect(layers[0]!.paths.map((path) => path.points)).toEqual([[0, 0, 10, 0]]);
+  });
+
+  it('makes no move to a place no printer reaches, and ends the path there', async () => {
+    const huge = '9'.repeat(400);
+    const gcode = [
+      ...START,
+      'G1 X0 Y0',
+      'G1 X10 Y0 E1',
+      `G1 X${huge} Y0 E1`,
+      'G1 X200000 Y0 E1',
+      'G1 X10 Y10 E1',
+      '; LINE_WIDTH: 9999',
+      'G1 X20 Y10 E1',
+      '',
+    ].join('\n');
+
+    const { header, layers } = await decoded(gcode);
+
+    expect(layers[0]!.paths.map((path) => path.points)).toEqual([
+      [0, 0, 10, 0],
+      [10, 0, 10, 10, 20, 10],
+    ]);
+    // A width that is none leaves the one before it.
+    expect(layers[0]!.paths.map((path) => path.widthMm)).toEqual([0.42, 0.42]);
+    expect(header.bbox_mm).toEqual([0, 0, 0, 20, 10, 0.2]);
+  });
+
+  it('has no preview for a file of more layers than a printer could stack', async () => {
+    const marks = '; CHANGE_LAYER\n'.repeat(PREVIEW_MAX_LAYERS);
+    expect((await build(marks)).header.layer_count).toBe(PREVIEW_MAX_LAYERS);
+
+    const error = await build(`${marks}; CHANGE_LAYER\n`).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PreviewTooLargeError);
+    expect((error as Error).message).toContain(`more than ${PREVIEW_MAX_LAYERS} layers`);
+  });
+
+  it('ends when it is told to stop, before it begins and while it reads', async () => {
+    await expect(build(squareGcode(2), { signal: AbortSignal.abort() })).rejects.toBeInstanceOf(
+      PreviewAbortedError,
+    );
+
+    const abort = new AbortController();
+    async function* slow(): AsyncIterable<Uint8Array> {
+      yield Buffer.from(squareGcode(2));
+      abort.abort();
+      yield Buffer.from(squareGcode(2));
+    }
+    await expect(buildPreview(slow(), { signal: abort.signal })).rejects.toBeInstanceOf(PreviewAbortedError);
   });
 });

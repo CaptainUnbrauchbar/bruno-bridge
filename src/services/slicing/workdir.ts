@@ -3,14 +3,22 @@
 //   in/model.stl       the model, fetched from the app
 //   in/job.json        what to slice with (`SlicerJob`); the slicer refuses a key it does not know
 //   in/filament.json   the spool's own filament preset
-//   out/               made and written by the slicer: `model.gcode.3mf`, `result.json`, `exit_code`, `run.log`
+//   out/               made by the slicer's wrapper, written by OrcaSlicer and the wrapper: `model.gcode.3mf`,
+//                      `result.json`, `exit_code`, `run.log`
 //
-// The bridge creates the folder and `in/`, the slicer runs as another user of the same group: both are made for the
-// group, whatever the bridge's umask says. The slicer hands `out/` and whatever else it made back to the folder's
-// owner when it ends, so the bridge can remove it all – when it is done with a slicing, and at its start every
-// folder a restart left behind.
+// The bridge creates the folder and `in/`, the slicer runs as another user of the same group: both are made readable
+// for the group, whatever the bridge's umask says, and **writable for the bridge only**. The server's wrapper makes
+// `out/` and its data folder as root, so OrcaSlicer's account never needs to write into `<id>/` itself – and so
+// cannot rename `in/` or `out/` and put a link in their place. The slicer hands `out/` back to the folder's owner
+// when it ends, so the bridge can remove it all – when it is done with a slicing, and at its start every folder a
+// restart left behind.
+//
+// What comes back in `out/` was written by OrcaSlicer, which read a stranger's model: the bridge reads it as
+// something that may be planted. `in/` and `out/` have to be folders of their own, a file is opened without
+// following a link and has to be a plain file, and nothing is read beyond a size.
 
-import { chmod, mkdir, open, readdir, rm, writeFile } from 'node:fs/promises';
+import { constants, type ReadStream } from 'node:fs';
+import { chmod, lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PlateType } from '../../shared/plate.ts';
 import { SLICING_ID_PATTERN } from '../../shared/slicing.ts';
@@ -52,6 +60,10 @@ export const JOB_FILE = 'job.json';
 export const FILAMENT_FILE = 'filament.json';
 /** Where the slicer's wrapper says in `out/` why it refused or how the run went. */
 export const RUN_LOG_FILE = 'run.log';
+/** The real exit code of a run: `systemctl` only says whether the unit succeeded. */
+export const EXIT_CODE_FILE = 'exit_code';
+/** OrcaSlicer's own word on a run. */
+export const RESULT_FILE = 'result.json';
 
 export type WorkFolder = { root: string; in: string; out: string };
 
@@ -69,24 +81,89 @@ async function setMode(path: string, mode: number): Promise<void> {
   }
 }
 
+/** Never through a link, where the system has the flag (not on Windows, where only development runs). */
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
+/** How the bridge opens a file of `out/` to read it. */
+const READ_NO_FOLLOW = constants.O_RDONLY | NO_FOLLOW;
+
+/** Whether a path is a folder of its own: there, and no link to one. */
+async function isRealFolder(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Creates the folder with an empty `in/`. The group may read `in/` and write into the folder, and what is made
- * there takes the folder's group (setgid): the slicer's user makes `out/` in it, and the bridge can remove it all.
+ * Creates the folder with an empty `in/`. The group may read both and pass through, nothing more: only the bridge
+ * writes into the folder and into `in/`. What is made there takes the folder's group (setgid).
  */
 export async function createWorkFolder(workDir: string, id: string): Promise<WorkFolder> {
   const folder = workFolder(workDir, id);
   await rm(folder.root, { recursive: true, force: true });
   await mkdir(folder.in, { recursive: true });
-  await setMode(folder.root, 0o2770);
+  await setMode(folder.root, 0o2750);
   await setMode(folder.in, 0o2750);
   return folder;
 }
 
-/** Writes a JSON file into `in/`, readable by the group. */
+/**
+ * Writes a JSON file into `in/`, readable by the group. Rejects when `in/` is no folder of its own any more or the
+ * file is a link: the bridge writes nowhere else.
+ */
 export async function writeInput(folder: WorkFolder, name: string, value: unknown): Promise<void> {
-  const path = join(folder.in, name);
-  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o640 });
-  await setMode(path, 0o640);
+  if (!(await isRealFolder(folder.in))) throw new Error('The in/ of a work folder is no folder of its own');
+  const file = await open(
+    join(folder.in, name),
+    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | NO_FOLLOW,
+    0o640,
+  );
+  try {
+    await file.writeFile(`${JSON.stringify(value, null, 2)}\n`);
+    await file.chmod(0o640).catch(() => undefined);
+  } finally {
+    await file.close();
+  }
+}
+
+/**
+ * A file of `out/` as text: at most `maxBytes` of it, from its start (a larger file is none the bridge reads) or
+ * its end. `null` when `out/` is no folder of its own, the file is not there, is a link or anything but a plain
+ * file, or cannot be read.
+ */
+export async function readOutputText(
+  folder: WorkFolder,
+  name: string,
+  maxBytes: number,
+  from: 'start' | 'end' = 'start',
+): Promise<string | null> {
+  if (!(await isRealFolder(folder.out))) return null;
+  const path = join(folder.out, name);
+  try {
+    // The flag keeps a link out where the system has it; the look before keeps it out everywhere.
+    if (!(await lstat(path)).isFile()) return null;
+    const file = await open(path, READ_NO_FOLLOW);
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || (from === 'start' && info.size > maxBytes)) return null;
+      const length = Math.min(info.size, maxBytes);
+      const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, info.size - length);
+      return buffer.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** The exit code the slicer left in `out/exit_code`; `null` without a file that holds a number from 0 to 255. */
+export async function readExitCode(folder: WorkFolder): Promise<number | null> {
+  const text = (await readOutputText(folder, EXIT_CODE_FILE, 16))?.trim() ?? '';
+  if (!/^\d{1,3}$/.test(text)) return null;
+  const code = Number(text);
+  return code <= 255 ? code : null;
 }
 
 /** Removes `out/` and whatever else the slicer left beside `in/`, before the slicer runs once more. */
@@ -116,20 +193,8 @@ const RUN_LOG_TAIL_BYTES = 256 * 1024;
 
 /** Reads the notes of `out/run.log`; a log that is not there says nothing. */
 export async function readRunNotes(folder: WorkFolder): Promise<RunNotes> {
-  let log: string;
-  try {
-    const file = await open(join(folder.out, RUN_LOG_FILE), 'r');
-    try {
-      const { size } = await file.stat();
-      const length = Math.min(size, RUN_LOG_TAIL_BYTES);
-      const { buffer } = await file.read(Buffer.alloc(length), 0, length, size - length);
-      log = buffer.toString('utf8');
-    } finally {
-      await file.close();
-    }
-  } catch {
-    return { wrapper: null, ended: null };
-  }
+  const log = await readOutputText(folder, RUN_LOG_FILE, RUN_LOG_TAIL_BYTES, 'end');
+  if (log === null) return { wrapper: null, ended: null };
   const lines = log.split(/\r?\n/);
   const marked = (mark: string) =>
     lines.filter((line) => line.startsWith(mark)).map((line) => line.slice(mark.length).trim());
@@ -154,27 +219,52 @@ export async function removeWorkFolder(workDir: string, id: string): Promise<boo
   }
 }
 
-/** The ids of the work folders that are there; a name that is no id of a slicing is not the bridge's and stays. */
+/**
+ * The ids of the work folders that are there; a name that is no id of a slicing is not the bridge's and stays. A
+ * link of such a name counts as well: `removeWorkFolder` removes the link and never what it points to.
+ */
 export async function workFolderIds(workDir: string): Promise<string[]> {
   try {
     const entries = await readdir(workDir, { withFileTypes: true });
     return entries
-      .filter((entry) => entry.isDirectory() && SLICING_ID_PATTERN.test(entry.name))
+      .filter(
+        (entry) => (entry.isDirectory() || entry.isSymbolicLink()) && SLICING_ID_PATTERN.test(entry.name),
+      )
       .map((entry) => entry.name);
   } catch {
     return [];
   }
 }
 
-/** The sliced file in `out/`: the one `.gcode.3mf` there, or `null` for none or several. */
+/**
+ * The sliced file in `out/`: the one `.gcode.3mf` there, or `null` for none or several, for an `out/` that is no
+ * folder of its own and for a file that is a link. Read it through `openSlicedFile`.
+ */
 export async function findSlicedFile(folder: WorkFolder): Promise<string | null> {
+  if (!(await isRealFolder(folder.out))) return null;
   try {
     const entries = await readdir(folder.out, { withFileTypes: true });
     const files = entries.filter(
       (entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.gcode.3mf'),
     );
-    return files.length === 1 && files[0] ? join(folder.out, files[0].name) : null;
+    const path = files.length === 1 && files[0] ? join(folder.out, files[0].name) : null;
+    return path !== null && (await lstat(path)).isFile() ? path : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Opens the sliced file to read it, never through a link; rejects for anything but a plain file. The stream closes
+ * the file when it ends or is destroyed.
+ */
+export async function openSlicedFile(path: string): Promise<ReadStream> {
+  const file = await open(path, READ_NO_FOLLOW);
+  try {
+    if (!(await file.stat()).isFile()) throw new Error('The sliced file is no plain file');
+    return file.createReadStream();
+  } catch (error) {
+    await file.close().catch(() => undefined);
+    throw error;
   }
 }

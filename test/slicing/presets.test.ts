@@ -64,6 +64,36 @@ describe('the preset library', () => {
     expect((await library()).process.map((preset) => preset.file)).toEqual(['Fine.json']);
   });
 
+  it('leaves out a file the slicer would resolve to another one', async () => {
+    writeServerPresets(dirs.slicer.baseDir);
+    // The slicer looks a plain name up in the slicing's own in/ first, where the bridge's two files lie.
+    for (const dir of [dirs.slicer.baseDir, dirs.slicer.profilesDir]) {
+      writePreset(dir, 'process', 'job', { name: 'Named like the job file' });
+      writePreset(dir, 'filament', 'filament', { name: 'Named like the spool preset' });
+    }
+    // In a sub-folder such a name is a path of its own.
+    writePreset(dirs.slicer.profilesDir, 'filament', 'filament', { name: 'Fine in a folder' }, 'base');
+    // A desktop file at a path the server's folder has as well: the server's is found first, whatever its name says.
+    writePreset(dirs.slicer.profilesDir, 'process', '0.20mm Standard - Standard speed', {
+      name: 'Another name, the same file',
+    });
+    writePreset(dirs.slicer.baseDir, 'process', 'Shadow', { name: 'In a folder of the server' }, 'deep');
+    writePreset(dirs.slicer.profilesDir, 'process', 'Shadow', { name: 'Shadowed from a folder' }, 'deep');
+    writePreset(dirs.slicer.profilesDir, 'process', 'Mine', { inherits: '0.20mm Standard @BBL P2S' });
+
+    const read = await library();
+
+    const names = (kind: 'process' | 'filament') => read[kind].map((preset) => preset.name);
+    expect(names('process')).not.toContain('Named like the job file');
+    expect(names('process')).not.toContain('Another name, the same file');
+    expect(names('process')).not.toContain('Shadowed from a folder');
+    expect(names('process')).toContain('Mine');
+    expect(names('filament')).toEqual(['Fine in a folder']);
+    expect(read.process.filter((preset) => preset.source === 'desktop').map((preset) => preset.file)).toEqual(
+      ['Mine.json'],
+    );
+  });
+
   it('never looks into sub-folders of the server, nor deeper than three folders of the desktop', async () => {
     writePreset(dirs.slicer.baseDir, 'process', 'Hidden', {}, 'sub');
     writePreset(dirs.slicer.profilesDir, 'process', 'Three', {}, 'a/b/c');

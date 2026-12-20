@@ -22,6 +22,11 @@ export type SlicerExit =
   | { kind: 'not_run'; detail: string | null }
   /** The bridge's own time limit ran out; the slicer was stopped. */
   | { kind: 'timeout' }
+  /**
+   * The command that waited for the slicer was ended from outside before the slicer left a code (a restart of the
+   * bridge takes it along); the slicer was stopped.
+   */
+  | { kind: 'interrupted' }
   /** The bridge stopped it: a cancel, or the bridge is stopping. */
   | { kind: 'aborted' };
 
@@ -133,6 +138,7 @@ export function failureOf(
 ): SlicingFailure | null {
   if (exit.kind === 'aborted') return null;
   if (exit.kind === 'timeout') return { code: 'timeout', detail: null, exitCode: null };
+  if (exit.kind === 'interrupted') return { code: 'interrupted', detail: null, exitCode: null };
   if (exit.kind === 'not_run') return { code: 'slicer_unavailable', detail: null, exitCode: null };
 
   const { code } = exit;

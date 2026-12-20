@@ -30,6 +30,10 @@
 // only the paths. A print over the budget of segments is reduced step by step (`reduced` in the header): simplified
 // further, then its sparse infill thinned, at last only walls and supports kept. One that is still over twice the
 // budget has no preview.
+//
+// The G-code is a stranger's by way of OrcaSlicer, and this runs inside the bridge, which has a printer to watch:
+// nothing it reads grows without a bound (a line, a path, the pieces of an arc, a coordinate, the layers), and the
+// long steps – reducing, writing the file – let the rest of the bridge run in between and can be told to stop.
 
 import {
   BLP_FEATURES,
@@ -52,25 +56,59 @@ export type PreviewFile = {
   unknownFeatures: string[];
 };
 
-/** What turns a plate's G-code into the preview the app draws; the slicing service knows nothing else of it. */
-export type PreviewBuilder = (gcode: AsyncIterable<Uint8Array>) => Promise<PreviewFile>;
+/**
+ * What turns a plate's G-code into the preview the app draws; the slicing service knows nothing else of it.
+ * Aborting `signal` ends the build with a `PreviewAbortedError`.
+ */
+export type PreviewBuilder = (
+  gcode: AsyncIterable<Uint8Array>,
+  options?: { signal?: AbortSignal },
+) => Promise<PreviewFile>;
 
 export type PreviewOptions = {
   /** Above this many segments the preview is reduced. Default 2 million. */
   maxSegments?: number;
   /** How far a simplified path may leave the printed one, in mm. Default 0.03. */
   toleranceMm?: number;
+  /** Ends the build early, with a `PreviewAbortedError`. */
+  signal?: AbortSignal;
 };
 
 export const PREVIEW_DEFAULTS = { maxSegments: 2_000_000, toleranceMm: 0.03 } as const;
 
-/** A print whose paths are too many even after every reduction: it gets no preview. */
+/** A print whose paths or layers are too many even after every reduction: it gets no preview. */
 export class PreviewTooLargeError extends Error {
-  constructor(segments: number) {
-    super(`The preview would have ${segments} segments after every reduction`);
+  constructor(what: string) {
+    super(`The preview would have ${what}`);
     this.name = 'PreviewTooLargeError';
   }
 }
+
+/** A build that was told to stop. */
+export class PreviewAbortedError extends Error {
+  constructor() {
+    super('The preview was not finished: its build was stopped');
+    this.name = 'PreviewAbortedError';
+  }
+}
+
+/** A line of G-code longer than this is skipped: a move is a few dozen characters, a setting at the end a few thousand. */
+export const PREVIEW_MAX_LINE_CHARS = 4096;
+/**
+ * A path is closed and begun again at this many points, so that an endless one is counted and simplified in pieces.
+ * Small on purpose: simplifying takes time with the square of the points where none can go (a zigzag), and a path
+ * is simplified in one go – a thousand points are a millisecond or two, a hundred thousand ten seconds in which the
+ * bridge would do nothing else. The pieces join without a gap, and each costs a few bytes.
+ */
+export const PREVIEW_MAX_PATH_POINTS = 1024;
+/** More layers than a printer could ever stack: a file with more gets no preview. */
+export const PREVIEW_MAX_LAYERS = 100_000;
+/** An arc becomes at most this many straight pieces; a full circle across the bed needs about 130. */
+const MAX_ARC_PIECES = 2048;
+/** A move to beyond this, in mm, is none: no printer is 100 m wide, and the format's numbers have an end. */
+const MAX_COORDINATE_MM = 100_000;
+/** After this long the build lets the rest of the bridge run before it goes on. */
+const TURN_MS = 15;
 
 /** OrcaSlicer's names of what a section prints (`; FEATURE: …`), by the format's features. */
 const FEATURE_NAMES = new Map<string, BlpFeature>([
@@ -239,6 +277,19 @@ export async function buildPreview(
 ): Promise<PreviewFile> {
   const maxSegments = options.maxSegments ?? PREVIEW_DEFAULTS.maxSegments;
   const baseTolerance = options.toleranceMm ?? PREVIEW_DEFAULTS.toleranceMm;
+  const { signal } = options;
+
+  let turnSince = performance.now();
+  /** Whether this build has had the processor for its turn. */
+  const due = () => performance.now() - turnSince >= TURN_MS;
+  /** Lets the rest of the bridge run when this build has had its turn, and ends it when it was told to stop. */
+  async function breathe(): Promise<void> {
+    if (signal?.aborted) throw new PreviewAbortedError();
+    if (!due()) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    turnSince = performance.now();
+    if (signal?.aborted) throw new PreviewAbortedError();
+  }
 
   // The machine as the G-code leaves it.
   let x = 0;
@@ -275,8 +326,11 @@ export async function buildPreview(
     return infillEvery !== 0 && layerIndex % infillEvery === 0;
   };
 
-  /** One step further: simplify more, then thin the sparse infill, at last keep the outline only. */
-  function reduce() {
+  /**
+   * One step further: simplify more, then thin the sparse infill, at last keep the outline only. Goes over every
+   * path there is, so it takes its turns.
+   */
+  async function reduce(): Promise<void> {
     level += 1;
     if (level <= 2) tolerance = baseTolerance * 2 ** level;
     else if (level === 3) infillEvery = 2;
@@ -284,14 +338,28 @@ export async function buildPreview(
     else if (level === 5) infillEvery = 0;
     else outlineOnly = true;
     const gridTolerance = tolerance / BLP_XY_QUANTUM_MM;
-    segments = 0;
-    layers.forEach((entry, index) => {
+    let counted = 0;
+    for (let index = 0; index < layers.length; index += 1) {
+      const entry = layers[index] as Layer;
       entry.paths = entry.paths.filter((path) => keeps(path.feature, index));
-      for (const path of entry.paths) {
+      for (let at = 0; at < entry.paths.length; at += 1) {
+        const path = entry.paths[at] as Path;
         if (level <= 2) path.points = simplifyPath(path.points, gridTolerance);
-        segments += path.points.length / 2 - 1;
+        counted += path.points.length / 2 - 1;
+        if (due()) await breathe();
       }
-    });
+      if (due()) await breathe();
+    }
+    // Nothing was read meanwhile: the count is the whole of it.
+    segments = counted;
+  }
+
+  /** Brings the preview back under its budget once a line took it over, or gives up on it. */
+  async function fit(): Promise<void> {
+    while (segments > maxSegments && level < 6) await reduce();
+    if (segments > maxSegments * 2) {
+      throw new PreviewTooLargeError(`${segments} segments after every reduction`);
+    }
   }
 
   function closePath() {
@@ -307,14 +375,20 @@ export async function buildPreview(
       width: Math.max(0, Math.round(path.width * 100)),
       points,
     });
+    // Counted here, weighed after the line that ended the path (`fit`).
     segments += points.length / 2 - 1;
-    while (segments > maxSegments && level < 6) reduce();
-    if (segments > maxSegments * 2) throw new PreviewTooLargeError(segments);
   }
 
   function extrudeTo(nx: number, ny: number) {
     if (!layer || skipped) return;
-    if (!open || open.feature !== feature || open.width !== width || open.filament !== filament) {
+    if (
+      !open ||
+      open.feature !== feature ||
+      open.width !== width ||
+      open.filament !== filament ||
+      // A path without an end is closed, simplified and counted in pieces, and goes on from where it is.
+      open.points.length >= PREVIEW_MAX_PATH_POINTS * 2
+    ) {
       closePath();
       open = { feature, filament, width, points: [x, y] };
     }
@@ -341,6 +415,11 @@ export async function buildPreview(
     const pushed = Number.isNaN(ne) ? 0 : absoluteE ? ne - lastE : ne;
     if (!Number.isNaN(ne) && absoluteE) lastE = ne;
     if (tx === x && ty === y) return;
+    if (!(Math.abs(tx) <= MAX_COORDINATE_MM && Math.abs(ty) <= MAX_COORDINATE_MM)) {
+      // No number, or one no printer reaches: the path ends, and the move is not made.
+      closePath();
+      return;
+    }
 
     if (!(pushed > 0) || wiping) {
       // A travel or a wipe: the path printed so far ends here.
@@ -359,7 +438,9 @@ export async function buildPreview(
       if (arc === 2 && to >= from) to -= 2 * Math.PI;
       if (arc === 3 && to <= from) to += 2 * Math.PI;
       const piece = 2 * Math.acos(Math.max(-1, 1 - ARC_ERROR_MM / Math.max(radius, ARC_ERROR_MM)));
-      const pieces = Math.max(1, Math.ceil(Math.abs(to - from) / piece));
+      // A centre far away makes the pieces endlessly small: such an arc is as good as straight.
+      const wanted = Math.ceil(Math.abs(to - from) / piece);
+      const pieces = wanted <= MAX_ARC_PIECES ? Math.max(1, wanted) : 1;
       for (let k = 1; k < pieces; k += 1) {
         const angle = from + ((to - from) * k) / pieces;
         const px = cx + radius * Math.cos(angle);
@@ -377,6 +458,9 @@ export async function buildPreview(
   function comment(line: string) {
     if (line.startsWith('; CHANGE_LAYER') || line.startsWith(';LAYER_CHANGE')) {
       closePath();
+      if (layers.length >= PREVIEW_MAX_LAYERS) {
+        throw new PreviewTooLargeError(`more than ${PREVIEW_MAX_LAYERS} layers`);
+      }
       layer = { z: 0, h: null, paths: [] };
       layers.push(layer);
       return;
@@ -411,7 +495,7 @@ export async function buildPreview(
     }
     if (line.startsWith('; LINE_WIDTH:') || line.startsWith(';WIDTH:')) {
       const value = afterColon(line);
-      if (Number.isFinite(value) && value > 0) width = value;
+      if (Number.isFinite(value) && value > 0 && value <= 100) width = value;
       return;
     }
     if (line.startsWith('; WIPE_START')) {
@@ -478,18 +562,34 @@ export async function buildPreview(
   // Lines are ASCII; a comment with other characters is not one this reads.
   const decoder = new TextDecoder('latin1');
   let rest = '';
+  /** Inside a line that is too long: what comes is skipped up to its end. */
+  let overlong = false;
   for await (const chunk of gcode) {
+    await breathe();
     const text = rest + decoder.decode(chunk, { stream: true });
     let from = 0;
     for (let to = text.indexOf('\n', from); to !== -1; to = text.indexOf('\n', from)) {
-      const line = text.charCodeAt(to - 1) === 13 ? text.slice(from, to - 1) : text.slice(from, to);
-      if (line.length > 1) read(line);
+      if (overlong) {
+        overlong = false;
+      } else if (to - from <= PREVIEW_MAX_LINE_CHARS) {
+        const line = text.charCodeAt(to - 1) === 13 ? text.slice(from, to - 1) : text.slice(from, to);
+        if (line.length > 1) read(line);
+        if (segments > maxSegments) await fit();
+        // A chunk of nothing but paths that are slow to simplify is not read in one go either.
+        if (due()) await breathe();
+      }
       from = to + 1;
     }
     rest = text.slice(from);
+    if (rest.length > PREVIEW_MAX_LINE_CHARS) {
+      // No end of the line in sight: nothing of it is kept, however long it gets.
+      rest = '';
+      overlong = true;
+    }
   }
-  if (rest.length > 1) read(rest);
+  if (!overlong && rest.length > 1) read(rest);
   closePath();
+  await fit();
 
   // --- The file ----------------------------------------------------------------------------------------------------
   const body = new Bytes();
@@ -506,6 +606,7 @@ export async function buildPreview(
   let below = 0;
   let thickness = 0.2;
   for (const entry of layers) {
+    if (due()) await breathe();
     const start = body.length;
     let px = 0;
     let py = 0;
