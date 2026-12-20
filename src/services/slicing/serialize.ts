@@ -26,6 +26,8 @@ function warningText(warning: StoredWarning, m: ApiMessages): string {
     const [tried = '', used = ''] = (warning.detail ?? '').split(' → ');
     return texts.filament_preset_fallback(tried, used);
   }
+  if (warning.code === 'filament_preset_unverified')
+    return texts.filament_preset_unverified(warning.detail ?? '');
   if (warning.code === 'slicer_warning') return texts.slicer_warning(warning.detail ?? '');
   if (warning.code === 'replaced_job_kept') {
     const reason = SLICING_REPLACED_KEPT_REASONS.find((known) => known === warning.detail);

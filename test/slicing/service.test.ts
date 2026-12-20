@@ -991,12 +991,44 @@ describe('a filament OrcaSlicer has no preset of for the nozzle', () => {
     expect(done.warnings).toEqual([]);
     expect(mock.runs()).toHaveLength(1);
   });
+
+  it("leaves out the spool's own preset when its files say it is for another nozzle, and says so", async () => {
+    const seen: Seen[] = [];
+    service = create({ runner: spying(seen) });
+    writePreset(dirs.slicer.profilesDir, 'filament', 'My 0.6 PLA', {
+      inherits: 'Bambu PLA Basic @BBL P2S 0.6 nozzle',
+    });
+    slots = [slot({ spool: spool({ slicer_preset: 'My 0.6 PLA' }) })];
+
+    const done = await sliced();
+
+    // The nozzle in the printer is the 0.4 mm one: never a run with the preset for 0.6 mm.
+    expect(seen.map((entry) => entry.filament.inherits)).toEqual(['Bambu PLA Basic @BBL P2S']);
+    expect(done.params.filament).toMatchObject({
+      preset: 'Bambu PLA Basic @BBL P2S',
+      preset_source: 'filament_id',
+    });
+    expect(done.warnings).toEqual([
+      { code: 'filament_preset_fallback', detail: 'My 0.6 PLA → Bambu PLA Basic @BBL P2S' },
+    ]);
+  });
+
+  it("says so when the preset it was sliced with may be another nozzle's", async () => {
+    // Saved on the desktop without a printer, and building on no preset the bridge knows.
+    writePreset(dirs.slicer.profilesDir, 'filament', 'My PLA', { filament_type: ['PLA'] });
+    slots = [slot({ spool: spool({ slicer_preset: 'My PLA' }) })];
+
+    const done = await sliced();
+
+    expect(done.params.filament).toMatchObject({ preset: 'My PLA', preset_source: 'spool' });
+    expect(done.warnings).toEqual([{ code: 'filament_preset_unverified', detail: 'My PLA' }]);
+  });
 });
 
 describe('a filament preset OrcaSlicer cannot load', () => {
   beforeEach(() => {
-    // Typed for another printer: taken as it is, for OrcaSlicer to say.
-    slots = [slot({ spool: spool({ slicer_preset: 'Sunlu PLA+ @BBL X1C' }) })];
+    // OrcaSlicer's library preset, which is for every printer: taken as it is, for OrcaSlicer to say.
+    slots = [slot({ spool: spool({ slicer_preset: 'Sunlu PLA+ @System' }) })];
   });
 
   it('is replaced by the next one of the plan, down to the generic preset, and the slicing says so', async () => {
@@ -1012,7 +1044,7 @@ describe('a filament preset OrcaSlicer cannot load', () => {
 
     expect(done.status).toBe('done');
     expect(seen.map((entry) => entry.filament.inherits)).toEqual([
-      'Sunlu PLA+ @BBL X1C',
+      'Sunlu PLA+ @System',
       'Bambu PLA Basic @BBL P2S',
       'Generic PLA @BBL P2S',
     ]);
@@ -1020,7 +1052,7 @@ describe('a filament preset OrcaSlicer cannot load', () => {
     expect(seen[1]!.files).toEqual(['in']);
     expect(seen[2]!.files).toEqual(['in']);
     expect(done.warnings).toEqual([
-      { code: 'filament_preset_fallback', detail: 'Sunlu PLA+ @BBL X1C → Generic PLA @BBL P2S' },
+      { code: 'filament_preset_fallback', detail: 'Sunlu PLA+ @System → Generic PLA @BBL P2S' },
     ]);
     expect(done.params.filament).toMatchObject({ preset: 'Generic PLA @BBL P2S', preset_source: 'material' });
     expect(queue.job(done.jobId!).filaments[0]!.type).toBe('PLA');
@@ -1166,14 +1198,36 @@ describe("without OrcaSlicer's bundle of presets", () => {
     );
   });
 
-  it('never tries more than two names per rule', async () => {
+  it("never tries more than two names per rule, and the library's preset last", async () => {
+    const seen: Seen[] = [];
     mock = createMockSlicer({ ...dirs.slicer, delayMs: 0, knowsPreset: () => false });
-    service = create();
+    service = create({ runner: spying(seen) });
 
     const record = await sliced();
 
     expect(record).toMatchObject({ status: 'failed', error: { code: 'preset_invalid' } });
-    expect(mock.runs()).toHaveLength(4);
+    expect(seen.map((entry) => entry.filament.inherits)).toEqual([
+      'Bambu PETG Matte @BBL P2S 0.4 nozzle',
+      'Bambu PETG Matte @BBL P2S',
+      'Generic PETG @BBL P2S 0.4 nozzle',
+      'Generic PETG @BBL P2S',
+      'Generic PETG @System',
+    ]);
+  });
+
+  it('never tries a name without a nozzle for another nozzle than 0.4 mm', async () => {
+    const seen: Seen[] = [];
+    nozzle = { diameter_mm: 0.6, flow: 'standard', known: true };
+    mock = createMockSlicer({ ...dirs.slicer, delayMs: 0, knowsPreset: () => false });
+    service = create({ runner: spying(seen) });
+
+    await sliced({ profile_id: 'server:0.30mm Standard @BBL P2S 0.6 nozzle (server)' });
+
+    expect(seen.map((entry) => entry.filament.inherits)).toEqual([
+      'Bambu PETG Matte @BBL P2S 0.6 nozzle',
+      'Generic PETG @BBL P2S 0.6 nozzle',
+      'Generic PETG @System',
+    ]);
   });
 });
 

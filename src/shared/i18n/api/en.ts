@@ -427,6 +427,8 @@ export const en = {
     warnings: {
       filament_preset_fallback: (preset: string, used: string) =>
         `OrcaSlicer has no filament preset “${preset}” for this nozzle, or could not load it, so the model was sliced with “${used}”. Check the OrcaSlicer preset name of this filament type in the app.`,
+      filament_preset_unverified: (preset: string) =>
+        `The filament preset “${preset}” does not say which nozzle it is for, so it may be meant for another one. Check the result before printing, or name a preset for this nozzle on the filament type in the app.`,
       slicer_warning: (text: string) => `OrcaSlicer warns: ${text}`,
       no_preview: 'The preview of the result could not be built. The job itself is not affected.',
       replaced_job_kept: {
