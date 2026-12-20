@@ -65,6 +65,7 @@ import { watchFirmware } from './services/printer/firmware.ts';
 import { createPrinterStateStore, type PrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
 import { releasePreflightCheck } from './services/queue/intake.ts';
+import { createNozzleMemory, type ReportedNozzle } from './services/slicing/nozzle.ts';
 import { slicingLiveSource } from './services/slicing/serialize.ts';
 import { createSlicingService, type SlicingService } from './services/slicing/service.ts';
 import { createPreflightRechecker } from './services/queue/preflight-recheck.ts';
@@ -540,6 +541,29 @@ const offAfterPrint = plug
   : null;
 offAfterPrint?.start();
 /**
+ * The nozzle in the printer, for slicing (AP-60): what the printer reports, and – kept in the database – what it
+ * reported last, so that a model is sliced for the right nozzle also while the printer is off. With real hardware
+ * every status report is looked at; the simulation is read when a slicing asks. Never read for a start.
+ */
+const nozzleMemory = createNozzleMemory(db, {
+  onError: (err) => log.warn("The printer's nozzle could not be kept", { err }),
+});
+const reportedNozzle = (): ReportedNozzle => {
+  const reading = printerSource.current();
+  const reported = {
+    diameter: reading.nozzle_diameter ?? null,
+    flow: reading.nozzle_flow ?? null,
+    type: reading.nozzle_type ?? null,
+  };
+  nozzleMemory.observe(reported);
+  return reported;
+};
+printerStore?.subscribe(({ isStatusReport, state }) => {
+  if (!isStatusReport || !state.status) return;
+  const { nozzle_diameter: diameter, nozzle_flow: flow, nozzle_type: type } = state.status;
+  nozzleMemory.observe({ diameter, flow, type });
+});
+/**
  * Slicing on the server (AP-60): OrcaSlicer behind the server's unit with `SLICER_ENABLED=true`, a mock inside the
  * bridge with mock hardware, else none. What it slices becomes an ordinary job on hold; it starts and releases nothing.
  */
@@ -568,6 +592,7 @@ function openSlicing(): SlicingService | null {
     check: releasePreflightCheck(printer),
     slots: () => slots.list(),
     freshSpools: () => spools.fresh(),
+    nozzle: () => nozzleMemory.current(reportedNozzle()),
   });
   // What a restart left behind goes first, and at once: a slicing started from now on waits for it instead of being
   // taken for a leftover. The mock then brings its own presets into an empty folder. Neither can fail the start:

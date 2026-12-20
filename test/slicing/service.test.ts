@@ -39,9 +39,15 @@ import {
   type SlicingService,
   type SlicingServiceOptions,
 } from '../../src/services/slicing/service.ts';
+import { serializeSlicing } from '../../src/services/slicing/serialize.ts';
 import { boxStl } from '../../src/services/slicing/stl.ts';
 import type { SlicingRecord } from '../../src/services/slicing/store.ts';
-import { SLICING_MAX_MODEL_BYTES, type StartSlicingBody } from '../../src/shared/slicing.ts';
+import {
+  SLICING_MAX_MODEL_BYTES,
+  type SlicingNozzleState,
+  type StartSlicingBody,
+} from '../../src/shared/slicing.ts';
+import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import type { Slot, SlotList } from '../../src/shared/slots.ts';
 import { capturingLogger } from '../helpers.ts';
 import { readyP2sSource } from '../upload-fixtures.ts';
@@ -56,6 +62,7 @@ import {
   writeFilamentIds,
   writePreset,
   writeServerPresets,
+  writeSystemPresets,
   type SlicingDirs,
 } from './fixtures.ts';
 
@@ -80,6 +87,9 @@ let logs: ReturnType<typeof capturingLogger>;
 let service: SlicingService;
 /** Every change the service told of, as its status. */
 let events: string[];
+/** The nozzle in the printer, as the service is told it. */
+let nozzle: SlicingNozzleState;
+const NOZZLE_04: SlicingNozzleState = { diameter_mm: 0.4, flow: 'standard', known: true };
 
 function listOf(): SlotList {
   return {
@@ -112,6 +122,7 @@ function create(overrides: Partial<SlicingServiceOptions> = {}): SlicingService 
     dataDir: dirs.dataDir,
     check: releasePreflightCheck(printer),
     slots: listOf,
+    nozzle: () => nozzle,
     ...overrides,
   });
   events = [];
@@ -123,6 +134,8 @@ beforeEach(() => {
   dirs = slicingDirs();
   writeServerPresets(dirs.slicer.baseDir);
   writeFilamentIds(dirs.slicer.filamentIdsFile);
+  writeSystemPresets(dirs.slicer.systemPresetsFile);
+  nozzle = NOZZLE_04;
   db = openDatabase(':memory:');
   migrate(db);
   logs = capturingLogger();
@@ -465,7 +478,8 @@ describe('a slicing', () => {
           filament_id: 'GFG99',
           nozzle_temp_min: 230,
           nozzle_temp_max: 260,
-          slicer_preset: 'eSUN PETG @BBL P2S',
+          // As a person types it in the app: OrcaSlicer's name for this printer, without the nozzle.
+          slicer_preset: 'Bambu PETG Matte @BBL P2S',
         }),
       }),
     ];
@@ -476,15 +490,18 @@ describe('a slicing', () => {
       target: { kind: 'external' },
       spoolId: 9,
       filament: {
-        preset: 'eSUN PETG @BBL P2S',
+        // The preset OrcaSlicer has for the nozzle in the printer: this one carries the 0.4 mm nozzle in its name.
+        preset: 'Bambu PETG Matte @BBL P2S 0.4 nozzle',
         preset_source: 'spool',
         filament_id: 'GFG99',
         material: 'PETG',
         color_hex: '#00AE42',
       },
     });
+    expect(done.warnings).toEqual([]);
+    expect(mock.runs()).toHaveLength(1);
     expect(seen[0]!.filament).toMatchObject({
-      inherits: 'eSUN PETG @BBL P2S',
+      inherits: 'Bambu PETG Matte @BBL P2S 0.4 nozzle',
       filament_id: 'GFG99',
       nozzle_temperature_range_low: ['230'],
     });
@@ -542,6 +559,98 @@ describe('a slicing', () => {
   });
 });
 
+describe('the nozzle in the printer', () => {
+  const profileNames = async () => (await service.profiles()).profiles.map((profile) => profile.name);
+
+  it('decides the profiles that are listed, and the printer preset', async () => {
+    writePreset(dirs.slicer.profilesDir, 'process', 'Wide', {
+      inherits: '0.30mm Standard @BBL P2S 0.6 nozzle',
+    });
+
+    expect(await service.profiles()).toMatchObject({ nozzle: NOZZLE_04, machine: SERVER_MACHINE });
+    expect(await profileNames()).toEqual([
+      '0.16mm High Quality @BBL P2S (server)',
+      SERVER_PROFILE,
+      '0.20mm Standard @BBL P2S - tree supports (server)',
+      '0.24mm Standard @BBL P2S (server)',
+    ]);
+
+    nozzle = { diameter_mm: 0.6, flow: 'standard', known: true };
+    expect(await service.profiles()).toMatchObject({ nozzle, machine: serverMachine('0.6') });
+    expect(await profileNames()).toEqual(['0.30mm Standard @BBL P2S 0.6 nozzle (server)', 'Wide']);
+
+    nozzle = { diameter_mm: 0.8, flow: 'high_flow', known: true };
+    expect(await service.profiles()).toMatchObject({ nozzle, machine: serverMachine('0.8', true) });
+    expect(await profileNames()).toEqual(['0.24mm Balanced Quality @BBL P2S 0.8 nozzle (server)']);
+  });
+
+  it.each([
+    [
+      'the 0.6 mm standard nozzle',
+      { diameter_mm: 0.6, flow: 'standard', known: true },
+      '0.30mm Standard @BBL P2S 0.6 nozzle (server)',
+      serverMachine('0.6'),
+      'Bambu PLA Basic @BBL P2S 0.6 nozzle',
+    ],
+    [
+      'the 0.8 mm high-flow nozzle',
+      { diameter_mm: 0.8, flow: 'high_flow', known: true },
+      '0.24mm Balanced Quality @BBL P2S 0.8 nozzle (server)',
+      serverMachine('0.8', true),
+      'Bambu PLA Basic @BBL P2S 0.8 nozzle',
+    ],
+  ] as const)(
+    'is what a model is sliced for: %s',
+    async (_name, inPrinter, profile, machine, filamentPreset) => {
+      const seen: Seen[] = [];
+      service = create({ runner: spying(seen) });
+      nozzle = inPrinter;
+
+      const done = await sliced({ profile_id: `server:${profile}` });
+
+      expect(done.status).toBe('done');
+      expect(done.params.nozzle).toEqual({ diameter_mm: inPrinter.diameter_mm, flow: inPrinter.flow });
+      expect(seen[0]!.job).toMatchObject({ machine: `${machine}.json`, process: `${profile}.json` });
+      expect(seen[0]!.filament).toMatchObject({
+        inherits: filamentPreset,
+        compatible_printers: expect.arrayContaining([
+          machine,
+          `Bambu Lab P2S ${inPrinter.diameter_mm} nozzle`,
+        ]),
+      });
+      expect(done.params.filament).toMatchObject({ preset: filamentPreset, preset_source: 'filament_id' });
+      expect(done.warnings).toEqual([]);
+      // The file is for that nozzle, and the job says so.
+      const job = queue.job(done.jobId!);
+      expect(job.nozzleDiameter).toBe(inPrinter.diameter_mm);
+      // The printer of these tests has the 0.4 mm nozzle: the job waits blocked, whatever it was sliced for.
+      expect(job.preflightResult?.blockers.map((blocker) => blocker.code)).toEqual(['nozzle_mismatch']);
+    },
+  );
+
+  it('is read anew at every list and every start', async () => {
+    nozzle = { diameter_mm: 0.6, flow: 'standard', known: true };
+    expect((await refusal()).details?.[0]?.path).toBe('slicing.profile_wrong_nozzle');
+
+    nozzle = NOZZLE_04;
+    const done = await sliced();
+
+    expect(done.params.nozzle).toEqual({ diameter_mm: 0.4, flow: 'standard' });
+    expect(queue.job(done.jobId!).preflight).toBe('passed');
+  });
+
+  it('shows on a slicing from before it was taken from the printer as the 0.4 mm standard one', async () => {
+    const done = await sliced();
+    const { nozzle: _nozzle, ...params } = done.params;
+    db.run('UPDATE slicings SET params_json = ? WHERE id = ?', JSON.stringify(params), done.id);
+
+    const shown = serializeSlicing(service.get(done.id), API_MESSAGES.en, () => true);
+
+    expect(service.get(done.id).params.nozzle).toBeUndefined();
+    expect(shown.nozzle).toEqual({ diameter_mm: 0.4, flow: 'standard' });
+  });
+});
+
 describe('what is refused before a slicing begins', () => {
   it('is a second slicing while one is under way', async () => {
     app.setDownloadsHang(true);
@@ -574,16 +683,59 @@ describe('what is refused before a slicing begins', () => {
     await service.cancel(begun[0]!.value.id);
   });
 
-  it('is a profile that is not there, or does not fit the printer', async () => {
-    writePreset(dirs.slicer.profilesDir, 'process', 'Wide', {
-      inherits: '0.30mm Standard @BBL P2S 0.6 nozzle',
-    });
-
+  it('is a profile that is not there', async () => {
     for (const profile of ['server:Gone', 'desktop:Wide', 'nonsense']) {
       const error = await refusal({ profile_id: profile });
       expect(error).toMatchObject({ status: 400, code: 'validation_error' });
       expect(error.details?.[0]?.path).toBe('profile_id');
     }
+    expect(service.list().slicings).toEqual([]);
+  });
+
+  it('is a profile for another nozzle than the one in the printer, with a code of its own', async () => {
+    writePreset(dirs.slicer.profilesDir, 'process', 'Wide', {
+      inherits: '0.30mm Standard @BBL P2S 0.6 nozzle',
+    });
+    writePreset(dirs.slicer.profilesDir, 'process', 'For an X1C', { inherits: '0.20mm Standard @BBL X1C' });
+
+    for (const profile of [
+      'server:0.30mm Standard @BBL P2S 0.6 nozzle (server)',
+      'server:0.24mm Balanced Quality @BBL P2S 0.8 nozzle (server)',
+      'desktop:Wide',
+      'desktop:For an X1C',
+    ]) {
+      const error = await refusal({ profile_id: profile });
+      expect(error).toMatchObject({ status: 409, code: 'conflict' });
+      expect(error.details?.map((detail) => detail.path)).toEqual(['slicing.profile_wrong_nozzle']);
+      expect(error.message).toContain('not for the nozzle in the printer (0.4 mm)');
+    }
+    expect(service.list().slicings).toEqual([]);
+
+    // The same profile is the right one once that nozzle is in the printer – and the 0.4 mm ones are not.
+    nozzle = { diameter_mm: 0.6, flow: 'standard', known: true };
+    expect((await sliced({ profile_id: 'desktop:Wide' })).status).toBe('done');
+    expect((await refusal()).details?.[0]?.path).toBe('slicing.profile_wrong_nozzle');
+  });
+
+  it.each([
+    ['the printer never reported a nozzle', { diameter_mm: null, flow: null, known: false }],
+    ['the nozzle is of a kind the bridge cannot read', { diameter_mm: 0.4, flow: null, known: false }],
+  ] as const)('is every slicing while %s, with a code of its own', async (_name, unknown) => {
+    nozzle = unknown;
+
+    const error = await refusal();
+
+    expect(error).toMatchObject({ status: 409, code: 'conflict' });
+    expect(error.details?.map((detail) => detail.path)).toEqual(['slicing.nozzle_unknown']);
+    expect(error.message).toContain('does not know which nozzle is in the printer');
+    expect(await service.profiles()).toEqual({
+      profiles: [],
+      nozzle: unknown,
+      machine: null,
+      max_model_bytes: SLICING_MAX_MODEL_BYTES,
+      formats: ['stl'],
+      mock: true,
+    });
     expect(service.list().slicings).toEqual([]);
   });
 
@@ -616,10 +768,17 @@ describe('what is refused before a slicing begins', () => {
     expect(service.list().slicings).toEqual([]);
   });
 
-  it('is everything while the server has no printer preset', async () => {
-    rmSync(join(dirs.slicer.baseDir, 'machine'), { recursive: true });
+  it('is everything while the server has no printer preset for the nozzle', async () => {
+    // The fixtures have none for the 0.2 mm nozzle.
+    nozzle = { diameter_mm: 0.2, flow: 'standard', known: true };
+    const none = await refusal();
+    expect(none).toMatchObject({ status: 503, code: 'unavailable' });
+    expect(none.message).toContain('no printer preset for the P2S with the 0.2 mm nozzle');
+    expect(await service.profiles()).toMatchObject({ profiles: [], nozzle, machine: null });
 
-    expect(await refusal()).toMatchObject({ status: 503, code: 'unavailable' });
+    nozzle = { diameter_mm: 0.4, flow: 'high_flow', known: true };
+    rmSync(join(dirs.slicer.baseDir, 'machine'), { recursive: true });
+    expect((await refusal()).message).toContain('with the 0.4 mm high-flow nozzle');
     expect(await service.profiles()).toMatchObject({ profiles: [], machine: null });
   });
 });
@@ -781,17 +940,63 @@ describe('a slicing that fails', () => {
   });
 });
 
-describe('a filament preset OrcaSlicer does not have', () => {
-  beforeEach(() => {
-    slots = [slot({ spool: spool({ slicer_preset: 'Sunlu PLA+ @BBL P2S' }) })];
+describe('a filament OrcaSlicer has no preset of for the nozzle', () => {
+  it('is sliced with the generic preset of its material at once, and the slicing says so', async () => {
+    const seen: Seen[] = [];
+    service = create({ runner: spying(seen) });
+    // A name OrcaSlicer's bundle does not have.
+    slots = [slot({ spool: spool({ slicer_preset: 'Sunlu PLA+ @BBL P2S', filament_id: null }) })];
+    slots[0]!.reported = { ...slots[0]!.reported!, tray_info_idx: null };
+
+    const done = await sliced();
+
+    expect(done.status).toBe('done');
+    // No run is spent on a name the bridge knows OrcaSlicer does not have.
+    expect(seen.map((entry) => entry.filament.inherits)).toEqual(['Generic PLA @BBL P2S']);
+    expect(done.warnings).toEqual([
+      { code: 'filament_preset_fallback', detail: 'Sunlu PLA+ @BBL P2S 0.4 nozzle → Generic PLA @BBL P2S' },
+    ]);
+    expect(done.params.filament).toMatchObject({ preset: 'Generic PLA @BBL P2S', preset_source: 'material' });
   });
 
-  it('is replaced by the generic preset of the material, and the slicing says so', async () => {
+  it('says nothing when the slot asked for no other preset than the generic one', async () => {
+    slots = [slot({ reported: { ...slot().reported!, tray_type: 'PETG', tray_info_idx: null } })];
+
+    const done = await sliced();
+
+    expect(done.params.filament).toMatchObject({
+      preset: 'Generic PETG @BBL P2S',
+      preset_source: 'material',
+    });
+    expect(done.warnings).toEqual([]);
+  });
+
+  it("goes on to the preset of the slot's filament ID before the generic one, without a word", async () => {
+    slots = [slot({ spool: spool({ slicer_preset: 'Sunlu PLA+' }) })];
+
+    const done = await sliced();
+
+    expect(done.params.filament).toMatchObject({
+      preset: 'Bambu PLA Basic @BBL P2S',
+      preset_source: 'filament_id',
+    });
+    expect(done.warnings).toEqual([]);
+    expect(mock.runs()).toHaveLength(1);
+  });
+});
+
+describe('a filament preset OrcaSlicer cannot load', () => {
+  beforeEach(() => {
+    // Typed for another printer: taken as it is, for OrcaSlicer to say.
+    slots = [slot({ spool: spool({ slicer_preset: 'Sunlu PLA+ @BBL X1C' }) })];
+  });
+
+  it('is replaced by the next one of the plan, down to the generic preset, and the slicing says so', async () => {
     const seen: Seen[] = [];
     mock = createMockSlicer({
       ...dirs.slicer,
       delayMs: 0,
-      knowsPreset: (name) => !name.startsWith('Sunlu'),
+      knowsPreset: (name) => name.startsWith('Generic'),
     });
     service = create({ runner: spying(seen) });
 
@@ -799,16 +1004,35 @@ describe('a filament preset OrcaSlicer does not have', () => {
 
     expect(done.status).toBe('done');
     expect(seen.map((entry) => entry.filament.inherits)).toEqual([
-      'Sunlu PLA+ @BBL P2S',
+      'Sunlu PLA+ @BBL X1C',
+      'Bambu PLA Basic @BBL P2S',
       'Generic PLA @BBL P2S',
     ]);
-    // What the first run left is gone before the second.
+    // What a run left is gone before the next.
     expect(seen[1]!.files).toEqual(['in']);
+    expect(seen[2]!.files).toEqual(['in']);
     expect(done.warnings).toEqual([
-      { code: 'filament_preset_fallback', detail: 'Sunlu PLA+ @BBL P2S → Generic PLA @BBL P2S' },
+      { code: 'filament_preset_fallback', detail: 'Sunlu PLA+ @BBL X1C → Generic PLA @BBL P2S' },
     ]);
     expect(done.params.filament).toMatchObject({ preset: 'Generic PLA @BBL P2S', preset_source: 'material' });
     expect(queue.job(done.jobId!).filaments[0]!.type).toBe('PLA');
+    // The slicing was `slicing` once, however many runs it took.
+    expect(events.filter((status) => status === 'slicing').length).toBeGreaterThan(0);
+    expect(events.indexOf('importing')).toBeGreaterThan(events.lastIndexOf('fetching'));
+  });
+
+  it('is replaced by the preset of the filament ID without a word: that is no generic one', async () => {
+    mock = createMockSlicer({ ...dirs.slicer, delayMs: 0, knowsPreset: (name) => !name.startsWith('Sunlu') });
+    service = create();
+
+    const done = await sliced();
+
+    expect(done.params.filament).toMatchObject({
+      preset: 'Bambu PLA Basic @BBL P2S',
+      preset_source: 'filament_id',
+    });
+    expect(done.warnings).toEqual([]);
+    expect(mock.runs()).toHaveLength(2);
   });
 
   it('is not sliced a second time when the cancel came while the folder was made ready for it', async () => {
@@ -839,14 +1063,109 @@ describe('a filament preset OrcaSlicer does not have', () => {
     expect(workFolders()).toEqual([]);
   });
 
-  it('fails the slicing when the generic one cannot be loaded either', async () => {
+  it('fails the slicing when no preset of the plan can be loaded, with what the first run said', async () => {
     mock = createMockSlicer({ ...dirs.slicer, delayMs: 0, knowsPreset: () => false });
     service = create();
 
     const record = await sliced();
 
     expect(record).toMatchObject({ status: 'failed', error: { code: 'preset_invalid', exitCode: -5 } });
-    expect(mock.runs()).toHaveLength(2);
+    // The named one, the one of the filament ID, the generic one: a preset per rule.
+    expect(mock.runs()).toHaveLength(3);
+    expect(record.warnings).toEqual([]);
+  });
+
+  it('stops at a run that failed for another reason: the preset was loaded', async () => {
+    let runs = 0;
+    service = create({
+      runner: {
+        stop: async () => undefined,
+        async run(id) {
+          runs += 1;
+          const out = join(dirs.slicer.workDir, id, 'out');
+          mkdirSync(out, { recursive: true });
+          const code = runs === 1 ? -5 : -50;
+          writeFileSync(join(out, 'result.json'), JSON.stringify({ return_code: code, error_string: 'x' }));
+          writeFileSync(join(out, 'exit_code'), `${256 + code}\n`);
+          return { kind: 'exited', code: 256 + code };
+        },
+      },
+    });
+
+    const record = await sliced();
+
+    expect(record).toMatchObject({ status: 'failed', error: { code: 'does_not_fit', exitCode: -50 } });
+    expect(runs).toBe(2);
+  });
+});
+
+describe("without OrcaSlicer's bundle of presets", () => {
+  beforeEach(() => {
+    rmSync(dirs.slicer.systemPresetsFile);
+    slots = [slot({ reported: { ...slot().reported!, tray_type: 'PETG', tray_info_idx: 'GFG03' } })];
+  });
+
+  it("tries the names in the owner's order and takes the first OrcaSlicer has", async () => {
+    const seen: Seen[] = [];
+    // As OrcaSlicer 2.5.4: Bambu PETG Matte carries the nozzle, also for the 0.4 mm one.
+    mock = createMockSlicer({
+      ...dirs.slicer,
+      delayMs: 0,
+      knowsPreset: (name) => name === 'Bambu PETG Matte @BBL P2S 0.4 nozzle' || name.startsWith('Generic'),
+    });
+    service = create({ runner: spying(seen) });
+
+    const done = await sliced();
+
+    expect(seen.map((entry) => entry.filament.inherits)).toEqual(['Bambu PETG Matte @BBL P2S 0.4 nozzle']);
+    expect(done.params.filament).toMatchObject({
+      preset: 'Bambu PETG Matte @BBL P2S 0.4 nozzle',
+      preset_source: 'filament_id',
+    });
+    expect(done.warnings).toEqual([]);
+  });
+
+  it('goes on to the name without the nozzle, and then to the generic preset', async () => {
+    const seen: Seen[] = [];
+    slots = [slot()];
+    mock = createMockSlicer({
+      ...dirs.slicer,
+      delayMs: 0,
+      knowsPreset: (name) => name === 'Bambu PLA Basic @BBL P2S',
+    });
+    service = create({ runner: spying(seen) });
+
+    const done = await sliced();
+
+    expect(seen.map((entry) => entry.filament.inherits)).toEqual([
+      'Bambu PLA Basic @BBL P2S 0.4 nozzle',
+      'Bambu PLA Basic @BBL P2S',
+    ]);
+    expect(done.params.filament).toMatchObject({
+      preset: 'Bambu PLA Basic @BBL P2S',
+      preset_source: 'filament_id',
+    });
+    expect(done.warnings).toEqual([]);
+  });
+
+  it("says so in the log with the server's slicer, at every slicing", async () => {
+    service = create({ slicer: { ...dirs.slicer, kind: 'command' } });
+
+    await sliced();
+
+    expect(logs.lines.filter((line) => line.level === 'warn').map((line) => line.msg)).toContain(
+      "OrcaSlicer's filament presets could not be read from its bundle",
+    );
+  });
+
+  it('never tries more than two names per rule', async () => {
+    mock = createMockSlicer({ ...dirs.slicer, delayMs: 0, knowsPreset: () => false });
+    service = create();
+
+    const record = await sliced();
+
+    expect(record).toMatchObject({ status: 'failed', error: { code: 'preset_invalid' } });
+    expect(mock.runs()).toHaveLength(4);
   });
 });
 

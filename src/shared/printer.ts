@@ -77,6 +77,13 @@ const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', exampl
 const unknownNote = '`null` when the printer does not say or the bridge cannot read it yet.';
 
 /**
+ * Whether a nozzle is a standard or a high-flow one. A file sliced for the one is never printed with the other: a
+ * high-flow file asks a standard nozzle for about twice the plastic it can melt.
+ */
+export const NOZZLE_FLOWS = ['standard', 'high_flow'] as const;
+export type NozzleFlow = (typeof NOZZLE_FLOWS)[number];
+
+/**
  * What the printer is doing within a print (`print.stg_cur`), as named stages: every stage number the P2S sent in the
  * recordings of spike B (test/fixtures/printer; `src/services/printer/model.ts` says which recording shows each one),
  * named as ha-bambulab (MIT) names that number. `none` is the printer's -1 (no stage: between prints and in the
@@ -605,6 +612,28 @@ export const PrinterReadingSchema = z.object({
         'Installed nozzle diameter in millimetres as reported by the printer (e.g. `0.4`). Added after ' +
         `schema_version 1. ${unknownNote}`,
       example: 0.4,
+    }),
+  nozzle_type: z
+    .string()
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'The printer’s code for the installed nozzle (`device.nozzle.info[0].type`, else `nozzle_type`), as it ' +
+        'sends it: four characters, the second the flow type (`S` standard, `H` high flow), the last two the ' +
+        `material (\`00\` stainless steel, \`01\` hardened steel, \`05\` tungsten carbide). ${unknownNote}`,
+      example: 'HS01',
+    }),
+  nozzle_flow: z
+    .enum(NOZZLE_FLOWS)
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'Whether the installed nozzle is a standard or a high-flow one, read from `nozzle_type`. `null` when the ' +
+        'printer does not say, and for a code the bridge does not know: it then neither slices for the nozzle ' +
+        'nor starts a print, because a file sliced for the other kind must not run',
+      example: 'standard',
     }),
   print_error: z
     .number()

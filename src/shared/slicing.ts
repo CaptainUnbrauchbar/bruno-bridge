@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { PlateTypeSchema } from './plate.ts';
 import { FilamentTargetSchema } from './preflight.ts';
+import { NOZZLE_FLOWS, type NozzleFlow } from './printer.ts';
 
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-20T14:03:00Z' });
 
@@ -21,11 +22,44 @@ export const SLICING_PROFILE_SOURCES = ['server', 'desktop'] as const;
 export type SlicingProfileSource = (typeof SLICING_PROFILE_SOURCES)[number];
 
 /**
- * Whether a nozzle is a standard or a high-flow one, as OrcaSlicer's two nozzle types for the P2S (`Standard`,
- * `High Flow`). A file sliced for the one is never printed with the other.
+ * Whether a nozzle is a standard or a high-flow one, as the printer reports it and as OrcaSlicer's two nozzle types
+ * for the P2S (`Standard`, `High Flow`). A file sliced for the one is never printed with the other.
  */
-export const SLICING_NOZZLE_FLOWS = ['standard', 'high_flow'] as const;
-export type SlicingNozzleFlow = (typeof SLICING_NOZZLE_FLOWS)[number];
+export const SLICING_NOZZLE_FLOWS = NOZZLE_FLOWS;
+export type SlicingNozzleFlow = NozzleFlow;
+
+/** The nozzle a slicing is for; `null` where the bridge does not know it. */
+export const SlicingNozzleSchema = z
+  .object({
+    diameter_mm: z
+      .number()
+      .positive()
+      .nullable()
+      .meta({ description: 'The nozzle diameter in mm (0.2, 0.4, 0.6, 0.8)', example: 0.4 }),
+    flow: z
+      .enum(SLICING_NOZZLE_FLOWS)
+      .nullable()
+      .meta({ description: 'A standard or a high-flow nozzle', example: 'standard' }),
+  })
+  .meta({ id: 'SlicingNozzle' });
+export type SlicingNozzle = z.infer<typeof SlicingNozzleSchema>;
+
+export const SlicingNozzleStateSchema = SlicingNozzleSchema.extend({
+  known: z.boolean().meta({
+    description:
+      'Whether the bridge knows the nozzle well enough to slice for it: its diameter and its flow type. `false` ' +
+      'while the printer has never reported a nozzle (both `null`), and for a nozzle of a kind the bridge cannot ' +
+      'read (`flow` `null`): the list is then empty and a slicing is refused (`slicing.nozzle_unknown`)',
+  }),
+}).meta({ id: 'SlicingNozzleState' });
+export type SlicingNozzleState = z.infer<typeof SlicingNozzleStateSchema>;
+
+/**
+ * Why a slicing is refused before it begins, where a client acts on the reason: the code is `details[0].path` of the
+ * 409 (`conflict`), as `slicing.<code>`.
+ */
+export const SLICING_REFUSAL_CODES = ['nozzle_unknown', 'profile_wrong_nozzle'] as const;
+export type SlicingRefusalCode = (typeof SLICING_REFUSAL_CODES)[number];
 
 /** The variants a client from before `variant` knows, under their old name: the speed a profile prints at. */
 export const SLICING_PROFILE_SPEEDS = ['standard', 'high_quality'] as const;
@@ -128,15 +162,22 @@ export const SlicingProfileListSchema = z
   .object({
     profiles: z.array(SlicingProfileSchema).meta({
       description:
-        'The process profiles that fit the printer preset, the server’s first, each group by layer height and name',
+        'The process profiles for the nozzle in the printer, the server’s first, each group by layer height and ' +
+        'name; none while the nozzle is not known',
+    }),
+    nozzle: SlicingNozzleStateSchema.meta({
+      description:
+        'The nozzle the list is for: the one the printer reports, else – while the printer is off – the one it ' +
+        'reported last',
     }),
     machine: z
       .string()
       .nullable()
       .meta({
         description:
-          'The printer preset every slicing uses (the server’s, for the P2S with the 0.4 mm nozzle); `null`: the ' +
-          'server has none, so nothing can be sliced',
+          'The printer preset a slicing uses: the server’s for the P2S with that nozzle (`P2S 0.4 nozzle ' +
+          '(server)`, `P2S 0.8 nozzle HF (server)`); `null`: the nozzle is not known or the server has no preset ' +
+          'for it, so nothing can be sliced',
       }),
     max_model_bytes: z
       .number()
@@ -292,8 +333,9 @@ export const SlicingWarningSchema = z
   .object({
     code: z.enum(SLICING_WARNING_CODES).meta({
       description:
-        '`filament_preset_fallback`: the filament preset of the spool could not be loaded, so the generic preset ' +
-        'of its material was used (`detail`: the preset tried); `slicer_warning`: a warning of OrcaSlicer ' +
+        '`filament_preset_fallback`: OrcaSlicer has no preset of the spool’s filament for the nozzle in the ' +
+        'printer, or could not load it, so the generic preset of its material was used (`detail`: `<the preset ' +
+        'asked for> → <the preset used>`); `slicer_warning`: a warning of OrcaSlicer ' +
         '(`detail`, said once and with the name of the uploaded file); `no_preview`: the preview could not be ' +
         'built, the job is unaffected; `replaced_job_kept`: the job named by `replaces_job_id` was not deleted, ' +
         'the new job is in the queue beside it (`detail`: `released` – it was released meanwhile, `started` – ' +
@@ -328,13 +370,15 @@ export type SlicingResult = z.infer<typeof SlicingResultSchema>;
 export const SlicingFilamentSchema = z
   .object({
     preset: z.string().meta({
-      description: 'The OrcaSlicer filament preset the spool’s own preset builds on',
-      example: 'Bambu PLA Basic @BBL P2S',
+      description:
+        'The OrcaSlicer filament preset the spool’s own preset builds on, the one for the nozzle it is sliced for',
+      example: 'Bambu PETG Matte @BBL P2S 0.4 nozzle',
     }),
     preset_source: z.enum(['spool', 'filament_id', 'material']).meta({
       description:
         'How it was chosen: the preset named on the spool’s filament type in the app, the system preset of the ' +
-        'spool’s filament ID, or the generic preset of its material',
+        'spool’s filament ID, or the generic preset of its material – each as OrcaSlicer has it for the nozzle ' +
+        'in the printer',
     }),
     filament_id: z.string().nullable().meta({ description: 'The filament ID of the slot', example: 'GFA00' }),
     material: z.string().nullable().meta({ example: 'PLA' }),
@@ -365,6 +409,11 @@ export const SlicingSchema = z
     created_at: timestamp(),
     ended_at: timestamp().nullable(),
     profile: z.object({ id: z.string(), name: z.string() }),
+    nozzle: SlicingNozzleSchema.meta({
+      description:
+        'The nozzle the model is sliced for: the one in the printer when the slicing began. The job is for that ' +
+        'nozzle alone; its pre-flight blocks it while another one is in the printer',
+    }),
     target: FilamentTargetSchema,
     spool_id: z.number().int().positive().nullable().meta({
       description: 'The spool of the app in that slot when the slicing began; `null` without an assigned one',

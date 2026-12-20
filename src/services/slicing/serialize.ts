@@ -54,6 +54,8 @@ export function serializeSlicing(
     created_at: record.createdAt,
     ended_at: record.endedAt,
     profile: params.profile,
+    // Before the nozzle was taken from the printer every slicing was for the 0.4 mm standard one.
+    nozzle: params.nozzle ?? { diameter_mm: 0.4, flow: 'standard' },
     target: params.target,
     spool_id: params.spoolId,
     filament: params.filament,

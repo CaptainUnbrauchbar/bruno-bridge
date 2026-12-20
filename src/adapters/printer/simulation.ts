@@ -248,6 +248,9 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
     chamber_light: true,
     filament_changing: false,
     nozzle_diameter: 0.4,
+    // The hardened steel standard nozzle the P2S comes with, as it reports it.
+    nozzle_type: 'HS01',
+    nozzle_flow: 'standard',
     ...activity(state, at, nozzle),
   };
 }

@@ -234,6 +234,8 @@ export function readingOf(state: PrinterState): PrinterReading {
     chamber_light: status.chamber_light,
     filament_changing: status.filament_changing,
     nozzle_diameter: status.nozzle_diameter,
+    nozzle_type: status.nozzle_type,
+    nozzle_flow: status.nozzle_flow,
     print_error: status.print_error !== null && status.print_error > 0 ? status.print_error : null,
     hms: status.hms.map((entry) => ({ ...entry })),
     detected_plate_id: status.detected_plate_id,

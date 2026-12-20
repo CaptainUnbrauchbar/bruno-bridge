@@ -29,6 +29,7 @@ export function slicingDirs(): SlicingDirs {
     baseDir: join(root, 'base'),
     profilesDir: join(root, 'profiles'),
     filamentIdsFile: join(root, 'bambu_filament_ids.json'),
+    systemPresetsFile: join(root, 'BBL.opc'),
     command: ['slice', '{id}'],
     stopCommand: ['slice', '--stop', '{id}'],
     timeoutSeconds: 30,
@@ -117,6 +118,7 @@ export function writeFilamentIds(file: string): void {
         OFtest003: { bambu_id: 'GFG99', vendor: 'Generic', type: 'PETG', name: 'Generic PETG' },
         OFtest004: { bambu_id: 'GFG97', vendor: 'Generic', type: 'PCTG', name: 'Generic PCTG' },
         OFtest005: { bambu_id: 'GFU98', vendor: 'Generic', type: 'TPU-AMS', name: 'Generic TPU for AMS' },
+        OFtest006: { bambu_id: 'GFG03', vendor: 'Bambu Lab', type: 'PETG', name: 'Bambu PETG Matte' },
       },
     }),
   );
@@ -258,4 +260,69 @@ export function squareGcode(layers = 3, layerHeight = 0.2): string {
     '',
   );
   return lines.join('\n');
+}
+
+/** A text as OrcaSlicer's profile bundle stores one: its length in eight bytes, little endian, then the text. */
+export function packedText(text: string): Buffer {
+  const bytes = Buffer.from(text, 'utf8');
+  const length = Buffer.alloc(8);
+  length.writeBigUInt64LE(BigInt(bytes.length));
+  return Buffer.concat([length, bytes]);
+}
+
+/**
+ * A filament preset as it stands in the bundle: its name, the path of its file, some settings, and the printer
+ * presets it is for. `file`: the file's name where it differs from the preset's (a name with a `/`).
+ */
+export function packedFilament(name: string, printers: readonly string[], file = name): Buffer {
+  return Buffer.concat([
+    packedText('GFSA00_00'),
+    packedText(name),
+    packedText(`filament/${file}.json`),
+    Buffer.from([3, 0, 0, 0, 0, 0, 0, 0, 0x64, 0, 0, 0]),
+    ...printers.map(packedText),
+    packedText('true'),
+    Buffer.from([0, 0, 0x24, 0x40, 0, 0, 0, 0, 0, 0, 0x28, 0x40]),
+  ]);
+}
+
+/** A bundle of filament presets for the P2S: `[name, the nozzles it lists]`. */
+export function filamentBundle(presets: readonly (readonly [string, readonly number[]])[]): Buffer {
+  return Buffer.concat([
+    Buffer.from('ZCRO\u0002\u0000\u0000\u0000', 'latin1'),
+    packedText('BBL'),
+    ...presets.map(([name, nozzles]) =>
+      packedFilament(
+        name,
+        nozzles.map((nozzle) => `Bambu Lab P2S ${nozzle.toFixed(1)} nozzle`),
+      ),
+    ),
+  ]);
+}
+
+/**
+ * Some of OrcaSlicer 2.5.4's filament presets for the P2S with the nozzles each lists, as its bundle says: enough
+ * for the filaments of these tests.
+ */
+export const SYSTEM_FILAMENTS: readonly (readonly [string, readonly number[]])[] = [
+  ['Bambu PLA Basic @BBL P2S', [0.4]],
+  ['Bambu PLA Basic @BBL P2S 0.2 nozzle', [0.2]],
+  ['Bambu PLA Basic @BBL P2S 0.6 nozzle', [0.6]],
+  ['Bambu PLA Basic @BBL P2S 0.8 nozzle', [0.8]],
+  ['Bambu PETG Matte @BBL P2S 0.2 nozzle', [0.2]],
+  ['Bambu PETG Matte @BBL P2S 0.4 nozzle', [0.4]],
+  ['Bambu PETG Matte @BBL P2S 0.6 nozzle', [0.6]],
+  ['Bambu PETG Matte @BBL P2S 0.8 nozzle', [0.8]],
+  ['Generic PLA @BBL P2S', [0.4, 0.6, 0.8]],
+  ['Generic PLA @BBL P2S 0.2 nozzle', [0.2]],
+  ['Generic PETG @BBL P2S', [0.4, 0.6, 0.8]],
+  ['Generic PETG @BBL P2S 0.2 nozzle', [0.2]],
+  ['Generic PCTG @BBL P2S', [0.4, 0.6, 0.8]],
+  ['Generic TPU for AMS @BBL P2S', [0.4, 0.6, 0.8]],
+];
+
+/** Writes OrcaSlicer's bundle of system presets, as far as the bridge reads it. */
+export function writeSystemPresets(file: string, presets = SYSTEM_FILAMENTS): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, filamentBundle(presets));
 }

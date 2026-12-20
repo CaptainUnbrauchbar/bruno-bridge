@@ -21,7 +21,11 @@
 //   - The model belongs to the app and the presets to the server and the desktop: the bridge fetches a copy of the
 //     one and reads the others, writes only into its own work folder and removes that folder when it is done.
 //   - What cannot be sliced is refused before a slicing begins when the bridge can tell (no plate set, an empty
-//     slot, an unknown profile): an answer to the person, no row. Everything later is a `failed` slicing.
+//     slot, an unknown profile, a nozzle it does not know or a profile for another one): an answer to the person,
+//     no row. Everything later is a `failed` slicing.
+//   - A model is sliced for the nozzle in the printer – its diameter and its flow type – with the printer preset,
+//     the process and the filament preset for that nozzle. Whether the file may start is not decided here: the
+//     job's pre-flight compares it with the nozzle the printer reports then.
 
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -33,6 +37,7 @@ import type { SlicerRunner } from '../../adapters/slicer/command.ts';
 import type { SlicerConfig } from '../../config.ts';
 import type { Database } from '../../db/database.ts';
 import { AppError, conflict, notFound, unavailable, validationError } from '../../lib/errors.ts';
+import type { Msg } from '../../shared/i18n/api/index.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { FilamentTarget } from '../../shared/preflight.ts';
@@ -40,7 +45,9 @@ import {
   isActiveSlicing,
   SLICING_MAX_MODEL_BYTES,
   SLICING_MODEL_FORMATS,
+  type SlicingNozzleState,
   type SlicingProfileList,
+  type SlicingRefusalCode,
   type SlicingStatus,
   type StartSlicingBody,
 } from '../../shared/slicing.ts';
@@ -52,24 +59,26 @@ import { queueSavedThreeMf, removeJobFiles } from '../queue/intake.ts';
 import type { PreflightCheck, QueueService, Replacement } from '../queue/service.ts';
 import type { JobRecord } from '../queue/store.ts';
 import { readThreeMfText, withPlateGcode } from '../threemf/index.ts';
+import { readFilamentPresets } from './bundle.ts';
 import {
-  chooseFilamentPreset,
   filamentIdOfPreset,
-  genericPreset,
+  planFilamentPresets,
   readFilamentIds,
   slotFilament,
   spoolPreset,
+  type FilamentChoice,
   type FilamentIds,
   type SlotFilament,
 } from './filament.ts';
+import { nozzleOf } from './nozzle.ts';
 import { failureOf, parseSlicerResult, type SlicerResult, type SlicingFailure } from './outcome.ts';
 import {
+  findProcess,
   findProfile,
   machineNames,
   machinePreset,
   processProfiles,
   readPresetLibrary,
-  type Nozzle,
   type PresetFile,
 } from './presets.ts';
 import { buildPreview, PreviewAbortedError, type PreviewBuilder } from './preview.ts';
@@ -107,22 +116,18 @@ const MAX_STATISTICS_BYTES = 16 * 1024 * 1024;
 /** OrcaSlicer's `result.json` is a few hundred bytes; a larger one is none the bridge reads. */
 const MAX_RESULT_BYTES = 1024 * 1024;
 
-/**
- * The nozzle every slicing is for, until the bridge takes it from the printer: the 0.4 mm standard one. The server
- * has presets for the others as well (role `orcaslicer`).
- */
-const NOZZLE: Nozzle = { diameter: 0.4, flow: 'standard' };
-
 /** Off the event loop: a preview is a megabyte or two. */
 const gzipAsync = promisify(gzip);
 
 export interface SlicingService {
-  /** The process profiles that fit the printer preset, and what a slicing takes. */
+  /** The process profiles for the nozzle in the printer, that nozzle, and what a slicing takes. */
   profiles(): Promise<SlicingProfileList>;
   /**
    * Begins a slicing and answers at once with its row (`fetching`); the rest happens in the background. Refused with
-   * an `AppError` while another one runs (409), without a printer preset (503), for a profile that is not there
-   * (400), a plate type that is not set, or a slot without a known filament (409).
+   * an `AppError` while another one runs (409), while the nozzle in the printer is not known (409,
+   * `slicing.nozzle_unknown`), without a printer preset for it (503), for a profile that is not there (400) or is
+   * for another nozzle (409, `slicing.profile_wrong_nozzle`), a plate type that is not set, or a slot without a
+   * known filament (409).
    */
   start(input: StartSlicingBody): Promise<SlicingRecord>;
   /** Throws `notFound`. */
@@ -163,6 +168,11 @@ export type SlicingServiceOptions = {
   check: PreflightCheck;
   /** The slots with what the printer reports and the spools assigned; `null`: the bridge knows no slots. */
   slots: () => SlotList | null;
+  /**
+   * The nozzle to slice for: the one the printer reports, else the one it reported last (`NozzleMemory.current`).
+   * Read at every list and every start.
+   */
+  nozzle: () => SlicingNozzleState;
   /** Brings the spools' copy up to the app's state before a slot is read (`SpoolService.fresh`). */
   freshSpools?: () => Promise<unknown>;
   /** Builds the preview from a plate's G-code; `buildPreview` unless given. */
@@ -181,6 +191,17 @@ class Failed extends Error {
     this.failure = typeof failure === 'string' ? { code: failure, detail, exitCode: null } : failure;
   }
 }
+
+/**
+ * A refusal a client acts on by its reason: a 409 that names the code as `details[0].path` (`slicing.<code>`), as
+ * the plug's and the slots' refusals do.
+ */
+function refusal(code: SlicingRefusalCode, text: Msg): AppError {
+  return new AppError('conflict', 409, text, [{ path: `slicing.${code}`, message: text }]);
+}
+
+/** A nozzle diameter as a text says it: `0.4`. */
+const millimetres = (diameter: number) => String(Number(diameter.toFixed(2)));
 
 /** Why a slicing under way is stopped from outside. */
 type StopReason = 'cancel' | 'closing';
@@ -341,8 +362,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
     process: PresetFile;
     filament: SlotFilament;
     ids: FilamentIds;
-    /** The generic preset of the material, tried when the first choice cannot be loaded. */
-    generic: string;
+    /** The filament presets to slice with, the first choice first: the next when OrcaSlicer cannot load one. */
+    candidates: FilamentChoice[];
+    /** The preset the slot asked for; said when the generic one is used in its place. `null`: it asked for none. */
+    wanted: string | null;
   };
 
   /** Runs the slicer once and says how it ended; a stop from outside throws. */
@@ -409,8 +432,6 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           spoolPreset({ inherits, filament, machines: plan.machines, version }),
         );
       };
-      const chosen = record.params.filament?.preset ?? plan.generic;
-      await writeFilament(chosen);
       const job: SlicerJob = {
         model: MODEL_FILE,
         machine: plan.machine.file,
@@ -425,34 +446,52 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       await writeInput(folder, JOB_FILE, job);
 
       // --- slicing ----------------------------------------------------------------------------------------------
-      stopped();
-      record = save(record, moved('slicing'));
+      // With the first filament preset of the plan; with the next one while OrcaSlicer cannot load a preset (a name
+      // it does not have ends its run with -5 in under a second). The plan is short – a preset per rule where the
+      // bridge knows OrcaSlicer's presets, two names per rule where it does not – and ends at a generic one.
       const warnings: StoredWarning[] = [];
-      let { failure, result } = await slice(record, folder, signal);
-      if (failure?.code === 'preset_invalid' && chosen !== plan.generic) {
-        // The first choice may be a name OrcaSlicer does not have: once more with the generic preset of the material.
-        log.info('Slicing again with the generic filament preset', {
-          slicing: record.id,
-          exit_code: failure.exitCode,
-        });
-        await writeFilament(plan.generic);
-        await clearOutput(folder);
+      let failure: SlicingFailure | null = null;
+      let result: SlicerResult | null = null;
+      let used: FilamentChoice | null = null;
+      for (const [index, candidate] of plan.candidates.entries()) {
+        await writeFilament(candidate.preset);
+        if (index > 0) await clearOutput(folder);
         // A cancel may have come while the folder was made ready: the slicer is not started for nothing.
         stopped();
-        const again = await slice(record, folder, signal);
-        if (again.failure === null) {
-          // What the first run said stands when the second fails as well: it is no better known.
+        if (index === 0) record = save(record, moved('slicing'));
+        const run = await slice(record, folder, signal);
+        if (run.failure === null) {
           failure = null;
-          result = again.result;
-          warnings.push({ code: 'filament_preset_fallback', detail: `${chosen} → ${plan.generic}` });
-          const filament = record.params.filament;
-          record = save(record, {
-            params: {
-              ...record.params,
-              filament: filament ? { ...filament, preset: plan.generic, preset_source: 'material' } : null,
-            },
+          result = run.result;
+          used = candidate;
+          break;
+        }
+        // What the first run said stands when no other preset can be loaded either: it is no better known. A run
+        // that failed for another reason got as far as slicing, and says why itself.
+        failure ??= run.failure;
+        if (run.failure.code !== 'preset_invalid') {
+          failure = run.failure;
+          break;
+        }
+        if (index + 1 < plan.candidates.length) {
+          log.info('OrcaSlicer could not load a preset; slicing again with the next filament preset', {
+            slicing: record.id,
+            exit_code: run.failure.exitCode,
+            filament_preset: candidate.preset,
+            next: plan.candidates[index + 1]?.preset,
           });
         }
+      }
+      if (used !== null && used !== plan.candidates[0]) {
+        const filament = record.params.filament;
+        record = save(record, {
+          params: { ...record.params, filament: filament ? { ...filament, ...used } : null },
+        });
+      }
+      // Told only when a generic preset stands in for the one the slot asked for – whether OrcaSlicer has none for
+      // this nozzle or could not load it.
+      if (used !== null && used.preset_source === 'material' && plan.wanted !== null) {
+        warnings.push({ code: 'filament_preset_fallback', detail: `${plan.wanted} → ${used.preset}` });
       }
       if (failure) throw new Failed(failure);
       for (const text of result?.warnings ?? []) warnings.push({ code: 'slicer_warning', detail: text });
@@ -656,10 +695,13 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
     jobExists,
 
     async profiles() {
-      const library = await readPresetLibrary(dirs);
-      const machine = machinePreset(library, NOZZLE);
+      const nozzle = options.nozzle();
+      const known = nozzleOf(nozzle);
+      const library = known ? await readPresetLibrary(dirs) : null;
+      const machine = library && known ? machinePreset(library, known) : null;
       return {
-        profiles: machine ? processProfiles(library, machine) : [],
+        profiles: library && machine ? processProfiles(library, machine) : [],
+        nozzle,
         machine: machine?.name ?? null,
         max_model_bytes: SLICING_MAX_MODEL_BYTES,
         formats: [...SLICING_MODEL_FORMATS],
@@ -673,14 +715,29 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       starting = true;
       try {
         await recovered;
+        // The nozzle in the printer decides the printer preset, the profiles and the filament preset. One that is
+        // not known – never reported, or of a kind the bridge cannot read – is no nozzle to slice for.
+        const nozzleState = options.nozzle();
+        const nozzle = nozzleOf(nozzleState);
+        if (!nozzle) throw refusal('nozzle_unknown', (m) => m.slicing.nozzleUnknown);
         const library = await readPresetLibrary(dirs);
-        const machine = machinePreset(library, NOZZLE);
-        if (!machine) throw unavailable((m) => m.slicing.noMachinePreset);
-        const process = findProfile(library, machine, input.profile_id);
-        if (!process) {
+        const machine = machinePreset(library, nozzle);
+        if (!machine) {
+          const highFlow = nozzle.flow === 'high_flow';
+          throw unavailable((m) => m.slicing.noMachinePreset(millimetres(nozzle.diameter), highFlow));
+        }
+        if (!findProcess(library, input.profile_id)) {
           throw validationError(
             (m) => m.slicing.unknownProfile,
             [{ path: 'profile_id', message: (m) => m.slicing.unknownProfile }],
+          );
+        }
+        // There, but for another nozzle (or for no nozzle of this printer): the list was read before a nozzle
+        // change, or the id was typed.
+        const process = findProfile(library, machine, input.profile_id);
+        if (!process) {
+          throw refusal('profile_wrong_nozzle', (m) =>
+            m.slicing.profileWrongNozzle(millimetres(nozzle.diameter)),
           );
         }
         const plateType = queue.plate().type;
@@ -692,7 +749,16 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         if (filament === 'empty') throw conflict((m) => m.slicing.slotEmpty);
         if (filament === 'material_unknown') throw conflict((m) => m.slicing.slotMaterialUnknown);
         const ids = await readFilamentIds(slicer.filamentIdsFile);
-        const choice = chooseFilamentPreset(filament, ids, library);
+        const known = await readFilamentPresets(slicer.systemPresetsFile);
+        if (known.size === 0 && slicer.kind !== 'mock') {
+          // Still sliced, by the names alone: said every time, because a preset for another nozzle may be taken.
+          log.warn("OrcaSlicer's filament presets could not be read from its bundle", {
+            file: slicer.systemPresetsFile,
+          });
+        }
+        const filaments = planFilamentPresets({ filament, ids, library, nozzle, known });
+        // Never empty: the plan ends at a generic preset.
+        const choice = filaments.candidates[0] as FilamentChoice;
         // The checks above waited for files and the app: another start or the stop may have come meanwhile.
         if (closing) throw unavailable((m) => m.slicing.stopping);
         if (store.active()) throw conflict((m) => m.slicing.busy);
@@ -709,6 +775,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           endedAt: null,
           params: {
             profile: { id: input.profile_id, name: process.name },
+            nozzle: { diameter_mm: nozzle.diameter, flow: nozzle.flow },
             target: input.target,
             spoolId: filament.spoolId,
             filament: {
@@ -746,8 +813,12 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           request_id: record.requestId,
           file_id: record.fileId,
           profile: process.name,
+          nozzle: nozzle.diameter,
+          nozzle_flow: nozzle.flow,
+          machine_preset: machine.name,
           filament_preset: choice.preset,
           preset_source: choice.preset_source,
+          filament_presets_known: known.size,
         });
         const abort = new AbortController();
         const plan: Plan = {
@@ -756,7 +827,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           process,
           filament,
           ids,
-          generic: genericPreset(filament.material, ids),
+          candidates: filaments.candidates,
+          wanted: filaments.wanted,
         };
         const done = run(record, plan, abort).finally(() => {
           if (current?.id === record.id) current = null;

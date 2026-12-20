@@ -8,21 +8,32 @@
 // desktop, where the plug-in picks the preset and nothing else. The colour is no setting of a filament preset for
 // OrcaSlicer's command line; it travels in `job.json` (`filament_colour`).
 //
-// Which preset it inherits, in this order (the plug-in's rules, `orca-plugin/`, without a catalog to look into):
+// Which preset it inherits, in this order (the plug-in's rules, `orca-plugin/`):
 //   1. `spool`        the preset named on the spool's filament type in the app (`slicer_preset`), unless a file of
 //                     that name says it is for another material;
 //   2. `filament_id`  the system preset of the slot's filament ID, from OrcaSlicer's own list of filament IDs;
 //   3. `material`     the generic preset of the slot's material.
-// System presets are packed inside OrcaSlicer, so the bridge cannot check that a name exists. A name OrcaSlicer does
-// not know ends the slicing with `preset_invalid` – after one more try with the generic preset of rule 3.
+// Each of them **for the nozzle in the printer** (owner, 2026-12-20). OrcaSlicer names its filament presets for the
+// P2S `<name> @BBL P2S <d> nozzle` or `<name> @BBL P2S`, and which of the two is for a nozzle differs from
+// filament to filament (`bundle.ts`): the bridge takes the one that lists the nozzle, by OrcaSlicer's own bundle.
+// A filament without a preset for the nozzle (most have none for 0.2 mm) goes on to the next rule; the last resort
+// is the library's `Generic <material> @System`, which is for every printer and is what OrcaSlicer offers on the
+// desktop then. Where the bundle cannot be read the bridge goes by the names alone, in the owner's order – with the
+// nozzle, then without – and OrcaSlicer's answer: a name it does not have ends the run with -5, and the next one
+// is tried.
 
 import { readFile } from 'node:fs/promises';
 import type { Slot } from '../../shared/slots.ts';
 import type { SlicingFilament } from '../../shared/slicing.ts';
-import { presetChain, type PresetLibrary } from './presets.ts';
+import type { P2sFilamentPresets } from './bundle.ts';
+import { presetChain, sameDiameter, type Nozzle, type PresetLibrary } from './presets.ts';
 
-/** How OrcaSlicer's system filament presets for the P2S with the 0.4 mm nozzle end. */
+/** How OrcaSlicer's system filament presets for the P2S go on after the filament's name. */
 const P2S_FILAMENT_SUFFIX = ' @BBL P2S';
+/** A system filament preset for the P2S, with or without its nozzle: what stands before is the filament's name. */
+const P2S_FILAMENT_NAME = /^(.*?) @BBL P2S(?: \d+(?:\.\d+)? nozzle)?$/;
+/** OrcaSlicer's library of filament presets that are for every printer (`Generic PLA @System`). */
+const LIBRARY_SUFFIX = ' @System';
 /** The name of the spool's own preset inside the file; it shows in the sliced file's settings, nowhere else. */
 export const SPOOL_PRESET_NAME = 'bruno spool';
 /** A preset written without a version is skipped by OrcaSlicer; this one is taken when no file of the server says one. */
@@ -166,10 +177,35 @@ function materialBases(material: string): string[] {
   return bases;
 }
 
-/** The generic system preset of a material: OrcaSlicer's own name for it, else `Generic <material>`. */
-export function genericPreset(material: string, ids: FilamentIds): string {
-  const base = ids.genericByMaterial.get(material) ?? `Generic ${material}`;
-  return `${base}${P2S_FILAMENT_SUFFIX}`;
+/** The name of the generic preset of a material, without a printer: OrcaSlicer's own for it, else `Generic <material>`. */
+export function genericName(material: string, ids: FilamentIds): string {
+  return ids.genericByMaterial.get(material) ?? `Generic ${material}`;
+}
+
+/** `<name> @BBL P2S 0.6 nozzle`: how OrcaSlicer names a filament preset that carries its nozzle. */
+const withNozzle = (name: string, nozzle: Nozzle) =>
+  `${name}${P2S_FILAMENT_SUFFIX} ${nozzle.diameter.toFixed(1)} nozzle`;
+
+/**
+ * The system presets of a filament that may be the one for a nozzle, the likeliest first. By OrcaSlicer's bundle:
+ * the presets of that filament that list the nozzle, whatever their name says of it (`Bambu ASA-CF @BBL P2S 0.6
+ * nozzle` is the one for 0.8 mm as well) – none for a filament that has no preset for the nozzle. Without the
+ * bundle: both names, with the nozzle and then without, for OrcaSlicer to say which it has.
+ */
+function presetsFor(name: string, nozzle: Nozzle, known: P2sFilamentPresets): string[] {
+  const names = [withNozzle(name, nozzle), `${name}${P2S_FILAMENT_SUFFIX}`];
+  if (known.size === 0) return names;
+  const fitting = [...known]
+    .filter(
+      ([preset, nozzles]) =>
+        P2S_FILAMENT_NAME.exec(preset)?.[1] === name &&
+        nozzles.some((diameter) => sameDiameter(diameter, nozzle.diameter)),
+    )
+    .map(([preset]) => preset);
+  return [
+    ...names.filter((preset) => fitting.includes(preset)),
+    ...fitting.filter((p) => !names.includes(p)),
+  ];
 }
 
 /**
@@ -182,15 +218,41 @@ export function filamentIdOfPreset(preset: string, ids: FilamentIds): string | n
 
 export type FilamentChoice = Pick<SlicingFilament, 'preset' | 'preset_source'>;
 
+export type FilamentPlan = {
+  /**
+   * The presets to slice with, the first choice first; never empty. The next one is taken when OrcaSlicer cannot
+   * load the one before (a name it does not have). The last is always a generic preset of the material.
+   */
+  candidates: FilamentChoice[];
+  /**
+   * The preset the slot asked for by its spool or its filament ID, as OrcaSlicer would name it for the nozzle;
+   * `null` for a slot that names none. Said in the warning when the generic preset is used in its place.
+   */
+  wanted: string | null;
+};
+
 /**
- * The preset the spool's own preset inherits (rules at the top). `library` tells which names are files: such a name
- * is taken as it is, and refused when the file says it is for another material.
+ * The presets the spool's own preset may inherit, in the order of the rules at the top, each for `nozzle`.
+ * `library` tells which names are files: such a name is taken as it is, and refused when the file says it is for
+ * another material. `known`: OrcaSlicer's filament presets for the P2S from its bundle, empty when unread.
  */
-export function chooseFilamentPreset(
-  filament: SlotFilament,
-  ids: FilamentIds,
-  library: PresetLibrary,
-): FilamentChoice {
+export function planFilamentPresets(input: {
+  filament: SlotFilament;
+  ids: FilamentIds;
+  library: PresetLibrary;
+  nozzle: Nozzle;
+  known: P2sFilamentPresets;
+}): FilamentPlan {
+  const { filament, ids, library, nozzle, known } = input;
+  const candidates: FilamentChoice[] = [];
+  let wanted: string | null = null;
+  const add = (presets: readonly string[], source: FilamentChoice['preset_source']) => {
+    for (const preset of presets) {
+      if (!candidates.some((candidate) => candidate.preset === preset))
+        candidates.push({ preset, preset_source: source });
+    }
+  };
+
   const named = filament.slicerPreset;
   if (named) {
     const file = library.filament.find((preset) => preset.name === named);
@@ -200,19 +262,36 @@ export function chooseFilamentPreset(
         Array.isArray(type) ? String(type[0] ?? '') : typeof type === 'string' ? type : null,
       );
       if (material === null || materialBases(filament.material).includes(material)) {
-        return { preset: named, preset_source: 'spool' };
+        add([named], 'spool');
+        wanted = named;
       }
     } else {
-      // No file of that name: a system preset. Typed without its printer, it is the one for this printer.
-      return {
-        preset: named.includes(' @') ? named : `${named}${P2S_FILAMENT_SUFFIX}`,
-        preset_source: 'spool',
-      };
+      // No file of that name: a system preset. Typed for the P2S – with a nozzle, with another one, or with none –
+      // or without a printer, it stands for the filament: the preset for the nozzle in the printer is taken.
+      const own = named.includes(' @') ? (P2S_FILAMENT_NAME.exec(named)?.[1]?.trim() ?? null) : named;
+      if (own === null || own === '') {
+        // Typed for something else (another printer, the library): as typed, for OrcaSlicer to say.
+        add([named], 'spool');
+        wanted = named;
+      } else {
+        add(presetsFor(own, nozzle, known), 'spool');
+        wanted = withNozzle(own, nozzle);
+      }
     }
   }
   const byId = filament.filamentId ? ids.byId.get(filament.filamentId) : undefined;
-  if (byId) return { preset: `${byId}${P2S_FILAMENT_SUFFIX}`, preset_source: 'filament_id' };
-  return { preset: genericPreset(filament.material, ids), preset_source: 'material' };
+  if (byId) {
+    add(presetsFor(byId, nozzle, known), 'filament_id');
+    wanted ??= withNozzle(byId, nozzle);
+  }
+  const generic = genericName(filament.material, ids);
+  const generics = presetsFor(generic, nozzle, known);
+  // A generic preset the slot named itself stays its own choice: it is not added a second time.
+  add(generics, 'material');
+  // OrcaSlicer has no generic preset of this material for this nozzle: its library's, which is for every printer.
+  // Without the bundle the names above stand, and OrcaSlicer takes the library's by itself for one it lacks.
+  if (generics.length === 0) add([`${generic}${LIBRARY_SUFFIX}`], 'material');
+  return { candidates, wanted };
 }
 
 /**

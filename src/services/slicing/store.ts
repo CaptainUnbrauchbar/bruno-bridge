@@ -8,6 +8,7 @@ import {
   ACTIVE_SLICING_STATUSES,
   type SlicingErrorCode,
   type SlicingFilament,
+  type SlicingNozzle,
   type SlicingResult,
   type SlicingStatus,
   type SlicingWarningCode,
@@ -16,6 +17,8 @@ import {
 /** What was asked for and what the bridge made of it; kept as JSON. */
 export type SlicingParams = {
   profile: { id: string; name: string };
+  /** The nozzle it is sliced for; not there in rows from before the nozzle was taken from the printer. */
+  nozzle?: SlicingNozzle;
   target: FilamentTarget;
   spoolId: number | null;
   filament: SlicingFilament | null;

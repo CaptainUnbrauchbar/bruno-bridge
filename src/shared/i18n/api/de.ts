@@ -390,8 +390,12 @@ export const de = {
     notFound: 'Diesen Slicing-Vorgang gibt es nicht.',
     noPreview: 'Zu diesem Slicing-Vorgang gibt es keine Vorschau.',
     busy: 'Gerade wird ein anderes Modell geslict. Warte, bis es fertig ist, oder brich es ab.',
-    noMachinePreset:
-      'Auf dem Server fehlt das Druckerprofil für den P2S mit der 0,4-mm-Düse, deshalb kann nichts geslict werden.',
+    noMachinePreset: (diameter: string, highFlow: boolean) =>
+      `Auf dem Server fehlt das Druckerprofil für den P2S mit der ${diameter.replace('.', ',')}-mm-${highFlow ? 'High-Flow-' : ''}Düse, deshalb kann dafür nichts geslict werden.`,
+    nozzleUnknown:
+      'Die Bridge weiß nicht, welche Düse im Drucker ist. Schalte den Drucker ein und warte, bis er seine Düse meldet: Das Modell wird für sie geslict.',
+    profileWrongNozzle: (diameter: string) =>
+      `Dieses Profil ist nicht für die Düse im Drucker (${diameter.replace('.', ',')} mm). Wähle eines der Profile, die dafür aufgelistet sind.`,
     unknownProfile: 'Dieses Profil gibt es nicht mehr, oder es passt nicht zum Drucker. Wähle ein anderes.',
     plateTypeUnknown:
       'Die Bridge weiß nicht, welche Platte auf dem Bett liegt. Stell zuerst die Platte ein: Das Modell wird für sie geslict.',
@@ -439,7 +443,7 @@ export const de = {
     },
     warnings: {
       filament_preset_fallback: (preset: string, used: string) =>
-        `Das Filamentprofil „${preset}“ ließ sich nicht laden, deshalb wurde mit „${used}“ geslict. Prüf den OrcaSlicer-Profilnamen dieser Filamentart in der App.`,
+        `OrcaSlicer hat kein Filamentprofil „${preset}“ für diese Düse oder konnte es nicht laden, deshalb wurde mit „${used}“ geslict. Prüf den OrcaSlicer-Profilnamen dieser Filamentart in der App.`,
       slicer_warning: (text: string) => `OrcaSlicer warnt: ${text}`,
       no_preview:
         'Die Vorschau des Ergebnisses ließ sich nicht erzeugen. Der Auftrag selbst ist davon nicht betroffen.',

@@ -776,6 +776,7 @@ describe('the slicings in the live feed', () => {
         created_at: '2026-12-20T12:00:00Z',
         ended_at: status === 'failed' ? '2026-12-20T12:00:09Z' : null,
         profile: { id: 'server:Fine', name: 'Fine' },
+        nozzle: { diameter_mm: 0.4, flow: 'standard' },
         target: { kind: 'external' },
         spool_id: null,
         filament: null,
