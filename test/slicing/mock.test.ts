@@ -4,13 +4,16 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createMockSlicer, seedMockPresets } from '../../src/adapters/slicer/mock.ts';
-import { machinePreset, processProfiles, readPresetLibrary } from '../../src/services/slicing/presets.ts';
+import { readPresetLibrary } from '../../src/services/slicing/presets.ts';
 import { buildPreview, decodePreview } from '../../src/services/slicing/preview.ts';
 import { boxStl } from '../../src/services/slicing/stl.ts';
 import type { SlicerJob } from '../../src/services/slicing/workdir.ts';
 import { parseThreeMf, readThreeMfText, withPlateGcode } from '../../src/services/threemf/index.ts';
 import {
   SERVER_MACHINE,
+  SERVER_PROFILE,
+  SERVER_TREE_PROFILE,
+  serverMachine,
   slicingDirs,
   writePreset,
   writeServerPresets,
@@ -30,7 +33,7 @@ afterEach(() => dirs.remove());
 const JOB: SlicerJob = {
   model: 'model.stl',
   machine: `${SERVER_MACHINE}.json`,
-  process: '0.20mm Standard - Standard speed.json',
+  process: `${SERVER_PROFILE}.json`,
   filament: 'filament.json',
   rotate: { x: 0, y: 0, z: 0 },
   orient: false,
@@ -93,6 +96,46 @@ describe('the mock slicer', () => {
     expect(parsed.plates[0]!.md5).toMatch(/^[0-9A-F]{32}$/);
   });
 
+  it.each([
+    ['the 0.4 mm standard nozzle', SERVER_MACHINE, SERVER_PROFILE, 0.4, '0', 'Standard'],
+    ['the 0.4 mm high-flow nozzle', serverMachine('0.4', true), SERVER_PROFILE, 0.4, '1', 'High Flow'],
+    [
+      'the 0.6 mm standard nozzle',
+      serverMachine('0.6'),
+      '0.30mm Standard @BBL P2S 0.6 nozzle (server)',
+      0.6,
+      '0',
+      'Standard',
+    ],
+    [
+      'the 0.8 mm high-flow nozzle',
+      serverMachine('0.8', true),
+      '0.24mm Balanced Quality @BBL P2S 0.8 nozzle (server)',
+      0.8,
+      '1',
+      'High Flow',
+    ],
+  ])(
+    'says the nozzle of the printer preset in the file, as OrcaSlicer does: %s',
+    async (_name, machine, process, diameter, volumeType, words) => {
+      const { exit, sliced } = await slice({
+        ...JOB,
+        machine: `${machine}.json`,
+        process: `${process}.json`,
+      });
+
+      expect(exit).toEqual({ kind: 'exited', code: 0 });
+      expect((await parseThreeMf(sliced)).nozzle_diameter).toBe(diameter);
+      const info = (await readThreeMfText(sliced, 'Metadata/slice_info.config', 1e6))!;
+      expect(info).toContain(`<metadata key="nozzle_diameters" value="${diameter}"/>`);
+      expect(info).toContain(`<metadata key="nozzle_volume_type" value="${volumeType}"/>`);
+      expect(info).toContain(`nozzle_diameter="${diameter.toFixed(2)}" volume_type="${words}"/>`);
+      expect(info).toContain(
+        `<nozzle id="0" extruder_id="1" nozzle_diameter="${diameter}" volume_type="${words}"/>`,
+      );
+    },
+  );
+
   it('prints the box around the model in layers of the profile, with statistics to match', async () => {
     const { sliced } = await slice();
 
@@ -110,7 +153,7 @@ describe('the mock slicer', () => {
   });
 
   it('adds supports with a profile that generates them, and turns the model as asked', async () => {
-    const tree = { ...JOB, process: '0.20mm Standard - Standard speed - tree supports.json' };
+    const tree = { ...JOB, process: `${SERVER_TREE_PROFILE}.json` };
     const supported = await slice({ ...tree, rotate: { x: 90, y: 0, z: 0 } });
 
     const preview = await withPlateGcode(supported.sliced, 1, (gcode) => buildPreview(gcode));
@@ -233,37 +276,28 @@ describe('the mock slicer', () => {
 });
 
 describe("the mock's own presets", () => {
-  it('are the printer preset and the twelve profiles, named as on the server', async () => {
+  it("are the server's: the same files as the role installs", async () => {
     const base = join(dirs.root, 'fresh-base');
     await seedMockPresets(base);
 
-    const library = await readPresetLibrary({ baseDir: base, profilesDir: dirs.slicer.profilesDir });
-    const profiles = processProfiles(library, machinePreset(library)!);
-    expect(profiles).toHaveLength(12);
-    expect(profiles.map((profile) => profile.name)).toContain('0.16mm Fine - High Quality speed');
-    expect(
-      profiles.find((profile) => profile.name === '0.24mm Draft - High Quality speed - tree supports'),
-    ).toEqual({
-      id: 'server:0.24mm Draft - High Quality speed - tree supports',
-      name: '0.24mm Draft - High Quality speed - tree supports',
-      source: 'server',
-      layer_height_mm: 0.24,
-      supports: true,
-      support_type: 'tree(auto)',
-      // OrcaSlicer 2.5.4 has no High Quality preset of 0.24 mm for the P2S.
-      inherits: '0.24mm Standard @BBL P2S',
-      speed: 'high_quality',
-      quality: 'draft',
-      tree_supports: true,
-    });
-    expect(profiles.filter((profile) => profile.supports)).toHaveLength(6);
+    const role = join(import.meta.dirname, '../../deploy/ansible/roles/orcaslicer/files/presets');
+    const seeded = await readPresetLibrary({ baseDir: base, profilesDir: dirs.slicer.profilesDir });
+    const installed = await readPresetLibrary({ baseDir: role, profilesDir: dirs.slicer.profilesDir });
+    for (const kind of ['machine', 'process'] as const) {
+      const files = (library: typeof seeded) =>
+        Object.fromEntries(library[kind].map((preset) => [preset.file, preset.values]));
+      expect(files(seeded)).toEqual(files(installed));
+    }
+    expect(seeded.machine).toHaveLength(8);
+    expect(seeded.process).toHaveLength(28);
+    expect(seeded.filament).toEqual([]);
   });
 
   it('are never written over presets that are there', async () => {
     await seedMockPresets(dirs.slicer.baseDir);
 
     const library = await readPresetLibrary(dirs.slicer);
-    expect(library.machine.map((preset) => preset.name)).toEqual([SERVER_MACHINE]);
-    expect(library.process).toHaveLength(4);
+    expect(library.machine).toHaveLength(6);
+    expect(library.process).toHaveLength(6);
   });
 });

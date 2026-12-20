@@ -69,6 +69,7 @@ import {
   machinePreset,
   processProfiles,
   readPresetLibrary,
+  type Nozzle,
   type PresetFile,
 } from './presets.ts';
 import { buildPreview, PreviewAbortedError, type PreviewBuilder } from './preview.ts';
@@ -105,6 +106,12 @@ const PROGRESS_INTERVAL_MS = 1000;
 const MAX_STATISTICS_BYTES = 16 * 1024 * 1024;
 /** OrcaSlicer's `result.json` is a few hundred bytes; a larger one is none the bridge reads. */
 const MAX_RESULT_BYTES = 1024 * 1024;
+
+/**
+ * The nozzle every slicing is for, until the bridge takes it from the printer: the 0.4 mm standard one. The server
+ * has presets for the others as well (role `orcaslicer`).
+ */
+const NOZZLE: Nozzle = { diameter: 0.4, flow: 'standard' };
 
 /** Off the event loop: a preview is a megabyte or two. */
 const gzipAsync = promisify(gzip);
@@ -650,7 +657,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
 
     async profiles() {
       const library = await readPresetLibrary(dirs);
-      const machine = machinePreset(library);
+      const machine = machinePreset(library, NOZZLE);
       return {
         profiles: machine ? processProfiles(library, machine) : [],
         machine: machine?.name ?? null,
@@ -667,7 +674,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       try {
         await recovered;
         const library = await readPresetLibrary(dirs);
-        const machine = machinePreset(library);
+        const machine = machinePreset(library, NOZZLE);
         if (!machine) throw unavailable((m) => m.slicing.noMachinePreset);
         const process = findProfile(library, machine, input.profile_id);
         if (!process) {

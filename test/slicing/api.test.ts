@@ -36,7 +36,7 @@ import {
 const BODY = {
   request_id: 12,
   file_id: 1,
-  profile_id: 'server:0.20mm Standard - Standard speed',
+  profile_id: 'server:0.20mm Standard @BBL P2S (server)',
   target: { kind: 'ams', unit: 0, slot: 0 },
 };
 
@@ -133,10 +133,10 @@ describe('GET /api/slicing/profiles', () => {
       mock: true,
     });
     expect(list.profiles.map((profile) => profile.id)).toEqual([
-      'server:0.16mm Fine - High Quality speed',
-      'server:0.20mm Standard - Standard speed',
-      'server:0.20mm Standard - Standard speed - tree supports',
-      'server:0.24mm Draft - High Quality speed',
+      'server:0.16mm High Quality @BBL P2S (server)',
+      'server:0.20mm Standard @BBL P2S (server)',
+      'server:0.20mm Standard @BBL P2S - tree supports (server)',
+      'server:0.24mm Standard @BBL P2S (server)',
       'desktop:My fine',
     ]);
     expect(list.profiles[2]).toMatchObject({
@@ -146,19 +146,26 @@ describe('GET /api/slicing/profiles', () => {
     });
     // The facets to choose by, without reading a name.
     expect(
-      list.profiles.map(({ layer_height_mm, quality, speed, tree_supports }) => [
+      list.profiles.map(({ layer_height_mm, variant, tree_supports }) => [
         layer_height_mm,
-        quality,
-        speed,
+        variant,
         tree_supports,
       ]),
     ).toEqual([
-      [0.16, 'fine', 'high_quality', false],
-      [0.2, 'standard', 'standard', false],
-      [0.2, 'standard', 'standard', true],
-      [0.24, 'draft', 'high_quality', false],
-      // The owner's own: the speed of the system preset it inherits, and no word in its name.
-      [0.16, null, 'standard', false],
+      [0.16, 'high_quality', false],
+      [0.2, 'standard', false],
+      [0.2, 'standard', true],
+      [0.24, 'standard', false],
+      // The owner's own: the variant of the system preset it inherits.
+      [0.16, 'standard', false],
+    ]);
+    // What a client from before `variant` reads.
+    expect(list.profiles.map(({ speed, quality }) => [speed, quality])).toEqual([
+      ['high_quality', null],
+      ['standard', 'standard'],
+      ['standard', 'standard'],
+      ['standard', 'standard'],
+      ['standard', null],
     ]);
   });
 });
@@ -172,7 +179,7 @@ describe('POST /api/slicings', () => {
       file_id: 1,
       filename: 'box.stl',
       status: 'done',
-      profile: { id: BODY.profile_id, name: '0.20mm Standard - Standard speed' },
+      profile: { id: BODY.profile_id, name: '0.20mm Standard @BBL P2S (server)' },
       target: BODY.target,
       spool_id: null,
       filament: {

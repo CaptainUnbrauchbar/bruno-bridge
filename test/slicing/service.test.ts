@@ -47,6 +47,8 @@ import { capturingLogger } from '../helpers.ts';
 import { readyP2sSource } from '../upload-fixtures.ts';
 import {
   SERVER_MACHINE,
+  SERVER_PROFILE,
+  serverMachine,
   slicingDirs,
   slot,
   spool,
@@ -57,7 +59,7 @@ import {
   type SlicingDirs,
 } from './fixtures.ts';
 
-const PROFILE = 'server:0.20mm Standard - Standard speed';
+const PROFILE = `server:${SERVER_PROFILE}`;
 const START: StartSlicingBody = {
   request_id: 12,
   file_id: 1,
@@ -251,7 +253,7 @@ describe('a slicing', () => {
       endedAt: null,
       jobId: null,
       params: {
-        profile: { id: PROFILE, name: '0.20mm Standard - Standard speed' },
+        profile: { id: PROFILE, name: SERVER_PROFILE },
         target: { kind: 'ams', unit: 0, slot: 0 },
         plateType: 'textured_plate',
         rotate: { x: 0, y: 0, z: 0 },
@@ -335,7 +337,7 @@ describe('a slicing', () => {
     expect(seen[0]!.job).toEqual({
       model: 'model.stl',
       machine: `${SERVER_MACHINE}.json`,
-      process: '0.20mm Standard - Standard speed.json',
+      process: `${SERVER_PROFILE}.json`,
       filament: 'filament.json',
       rotate: { x: 90, y: 0, z: 45 },
       orient: false,
@@ -354,7 +356,7 @@ describe('a slicing', () => {
       default_filament_colour: ['#FFFFFF'],
       nozzle_temperature_range_low: ['190'],
       nozzle_temperature_range_high: ['230'],
-      compatible_printers: [SERVER_MACHINE, SYSTEM_MACHINE],
+      compatible_printers: [SERVER_MACHINE, SYSTEM_MACHINE, serverMachine('0.4', true)],
     });
     // The bridge makes `in/` only: `out/` is the slicer's.
     expect(seen[0]!.files).toEqual(['in']);

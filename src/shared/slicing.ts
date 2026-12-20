@@ -20,11 +20,18 @@ export const SLICING_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 export const SLICING_PROFILE_SOURCES = ['server', 'desktop'] as const;
 export type SlicingProfileSource = (typeof SLICING_PROFILE_SOURCES)[number];
 
-/** The speed a profile prints at, as OrcaSlicer's presets for the P2S name their two lines. */
+/**
+ * Whether a nozzle is a standard or a high-flow one, as OrcaSlicer's two nozzle types for the P2S (`Standard`,
+ * `High Flow`). A file sliced for the one is never printed with the other.
+ */
+export const SLICING_NOZZLE_FLOWS = ['standard', 'high_flow'] as const;
+export type SlicingNozzleFlow = (typeof SLICING_NOZZLE_FLOWS)[number];
+
+/** The variants a client from before `variant` knows, under their old name: the speed a profile prints at. */
 export const SLICING_PROFILE_SPEEDS = ['standard', 'high_quality'] as const;
 export type SlicingProfileSpeed = (typeof SLICING_PROFILE_SPEEDS)[number];
 
-/** The word OrcaSlicer's presets give a layer height (`0.16mm Fine`, `0.24mm Draft`). */
+/** The word OrcaSlicer's presets for other printers give a layer height (`0.12mm Fine`, `0.24mm Draft`). */
 export const SLICING_PROFILE_QUALITIES = [
   'extra_fine',
   'fine',
@@ -41,7 +48,7 @@ export const SlicingProfileSchema = z
       description:
         'Names the profile in `POST /api/slicings`: its source and its preset name. It stays the same as long as ' +
         'the preset keeps its name',
-      example: 'server:0.20mm Standard, tree supports (bruno)',
+      example: 'server:0.20mm Standard @BBL P2S - tree supports (server)',
     }),
     name: z.string().meta({ description: 'The name of the preset as OrcaSlicer shows it' }),
     source: z.enum(SLICING_PROFILE_SOURCES).meta({
@@ -58,6 +65,18 @@ export const SlicingProfileSchema = z
           'The layer height: the preset’s own value, else the one in the name of the system preset it inherits ' +
           '(`0.20mm …`); `null` when neither says',
         example: 0.2,
+      }),
+    variant: z
+      .string()
+      .nullable()
+      .meta({
+        description:
+          'A facet to choose by, beside `layer_height_mm` and `tree_supports`: OrcaSlicer’s word after the layer ' +
+          'height, in snake case – `high_quality`, `standard` or `balanced_quality` for the presets of the P2S ' +
+          '(`0.20mm High Quality @BBL P2S` → `high_quality`), any other word for a preset of the owner that builds ' +
+          'on something else. Said by the system preset the profile inherits, else by its own name; `null` when ' +
+          'neither is named that way. The server’s presets all say it',
+        example: 'high_quality',
       }),
     supports: z.boolean().meta({
       description:
@@ -77,10 +96,8 @@ export const SlicingProfileSchema = z
       .nullable()
       .meta({
         description:
-          'A facet to choose by, beside `layer_height_mm` and `tree_supports`: the speed the profile prints at. ' +
-          'Said by the preset’s name (`… - High Quality speed`, `… - Standard speed`, as the server’s presets ' +
-          'are named), else by the system preset it inherits (`0.20mm High Quality @BBL P2S`); `null` when ' +
-          'neither says. The server’s twelve presets all say it',
+          'Kept for clients from before `variant`: the variant where it is `standard` or `high_quality`, else ' +
+          '`null` (a `balanced_quality` profile of another nozzle has none). Read `variant` instead',
         example: 'high_quality',
       }),
     quality: z
@@ -88,8 +105,10 @@ export const SlicingProfileSchema = z
       .nullable()
       .meta({
         description:
-          'The word the preset’s name gives its layer height (`0.16mm Fine - …` → `fine`, `0.24mm Draft - …` → ' +
-          '`draft`), for a label beside the number; `null` for a name without one of these words',
+          'Kept for clients from before `variant`: the word the preset’s own name gives its layer height where it ' +
+          'is one of OrcaSlicer’s words for other printers (`0.12mm Fine …` → `fine`), else `null`. The server’s ' +
+          'presets are named as OrcaSlicer’s for the P2S, which have no such word: theirs is `standard` or ' +
+          '`null`. Read `variant` instead',
         example: 'standard',
       }),
     tree_supports: z

@@ -3,5 +3,6 @@
   "from": "User",
   "name": "P2S 0.4 nozzle (server)",
   "inherits": "Bambu Lab P2S 0.4 nozzle",
-  "version": "2.5.4.0"
+  "version": "2.5.4.0",
+  "default_nozzle_volume_type": ["Standard"]
 }

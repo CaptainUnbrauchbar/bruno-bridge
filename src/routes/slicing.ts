@@ -94,15 +94,16 @@ export function slicingRoutes({ slicing, defaultLanguage }: SlicingRouteDeps) {
       summary: 'The process profiles for slicing',
       description:
         'The OrcaSlicer process presets on the server that fit its printer preset (the P2S with the 0.4 mm ' +
-        'nozzle): the presets the server brings (`server`) and the owner’s own, mirrored from OrcaSlicer on the ' +
-        'desktop (`desktop`). The files are read at every call, so a preset saved on the desktop shows as soon ' +
-        'as its sync arrived. A preset is listed by what its files say: layer height and supports come from the ' +
-        'preset and the presets it inherits as far as those are files; system presets are packed inside ' +
-        'OrcaSlicer and not read. A desktop preset with the name of a server preset is not listed. To choose by ' +
-        'facets instead of names: `layer_height_mm`, `speed` (`standard`, `high_quality`) and `tree_supports`, ' +
-        'with `quality` as the word for the layer height; each is `null` where neither the files nor the names ' +
-        'say it. The server’s twelve presets say all of them: three layer heights, two speeds, with and without ' +
-        'tree supports.',
+        'nozzle): the presets the server brings (`server`) – OrcaSlicer’s own for the P2S, each without and with ' +
+        'tree supports, named after them (`0.20mm High Quality @BBL P2S (server)`) – and the owner’s own, ' +
+        'mirrored from OrcaSlicer on the desktop (`desktop`). The files are read at every call, so a preset ' +
+        'saved on the desktop shows as soon as its sync arrived. A preset is listed by what its files say: layer ' +
+        'height and supports come from the preset and the presets it inherits as far as those are files; system ' +
+        'presets are packed inside OrcaSlicer and not read. A desktop preset with the name of a server preset is ' +
+        'not listed. To choose by facets instead of names: `layer_height_mm`, `variant` (`high_quality`, ' +
+        '`standard`, `balanced_quality`: OrcaSlicer’s word after the layer height) and `tree_supports`; each is ' +
+        '`null` where neither the files nor the names say it. The server’s presets say all of them. `speed` and ' +
+        '`quality` are kept for clients from before `variant`.',
       responses: { 200: jsonContent(SlicingProfileListSchema, 'The profiles'), ...offResponse },
     }),
     async (c) => c.json(await service().profiles(), 200),

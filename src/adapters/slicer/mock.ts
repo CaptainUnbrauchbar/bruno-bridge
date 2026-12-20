@@ -19,8 +19,12 @@ import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  machineDiameter,
+  machineFlow,
   presetChain,
   readPresetLibrary,
+  systemMachine,
+  type Nozzle,
   type PresetFile,
   type PresetKind,
   type PresetLibrary,
@@ -119,6 +123,8 @@ function materialOf(name: string): string {
 
 type Plan = {
   size: [number, number, number];
+  /** The nozzle of the printer preset: the file says what it was sliced for, as OrcaSlicer's does. */
+  nozzle: Nozzle;
   layerHeight: number;
   supports: boolean;
   material: string;
@@ -203,6 +209,11 @@ function threeMfOf(plan: Plan): Buffer {
     (value) => Number(value.toFixed(2)),
   );
   const meters = (grams * MM_PER_GRAM) / 1000;
+  // As OrcaSlicer 2.5.4 writes the nozzle: the diameter, and the volume type as its number (0 standard, 1 high
+  // flow) for the plate and in words for the filament and the nozzle.
+  const diameter = number(plan.nozzle.diameter);
+  const highFlow = plan.nozzle.flow === 'high_flow';
+  const volumeType = highFlow ? 'High Flow' : 'Standard';
   const sliceInfo = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<config>',
@@ -212,13 +223,16 @@ function threeMfOf(plan: Plan): Buffer {
     '  </header>',
     '  <plate>',
     '    <metadata key="index" value="1"/>',
+    '    <metadata key="extruder_type" value="0"/>',
+    `    <metadata key="nozzle_volume_type" value="${highFlow ? 1 : 0}"/>`,
     '    <metadata key="printer_model_id" value="N7"/>',
-    '    <metadata key="nozzle_diameters" value="0.4"/>',
+    `    <metadata key="nozzle_diameters" value="${diameter}"/>`,
     `    <metadata key="prediction" value="${seconds}"/>`,
     `    <metadata key="weight" value="${grams.toFixed(2)}"/>`,
     `    <metadata key="support_used" value="${plan.supports}"/>`,
     '    <object identify_id="1" name="model.stl" skipped="false"/>',
-    `    <filament id="1" tray_info_idx="${plan.filamentId}" type="${plan.material}" color="${plan.colour}" used_m="${meters.toFixed(2)}" used_g="${grams.toFixed(2)}"/>`,
+    `    <filament id="1" tray_info_idx="${plan.filamentId}" type="${plan.material}" color="${plan.colour}" used_m="${meters.toFixed(2)}" used_g="${grams.toFixed(2)}" group_id="0" nozzle_diameter="${plan.nozzle.diameter.toFixed(2)}" volume_type="${volumeType}"/>`,
+    `    <nozzle id="0" extruder_id="1" nozzle_diameter="${diameter}" volume_type="${volumeType}"/>`,
     '  </plate>',
     '</config>',
     '',
@@ -250,13 +264,17 @@ function threeMfOf(plan: Plan): Buffer {
       name: 'Metadata/plate_1.json',
       data: JSON.stringify({
         bed_type: plan.bedType,
-        nozzle_diameter: 0.4,
+        nozzle_diameter: plan.nozzle.diameter,
         bbox_objects: [{ id: 1, name: 'model.stl', bbox }],
       }),
     },
     {
       name: 'Metadata/project_settings.config',
-      data: JSON.stringify({ printer_model: 'Bambu Lab P2S', nozzle_diameter: ['0.4'] }),
+      data: JSON.stringify({
+        printer_model: 'Bambu Lab P2S',
+        nozzle_diameter: [diameter],
+        nozzle_volume_type: [volumeType],
+      }),
     },
     { name: 'Metadata/slice_info.config', data: sliceInfo },
     { name: 'Metadata/plate_1.statistics.json', data: JSON.stringify(statistics) },
@@ -393,8 +411,8 @@ export function createMockSlicer(options: MockSlicerOptions): MockSlicer {
     // A plain name is a file in `in/` first; one with folders only a preset of the server or the desktop.
     const inFile = (name: string) => (name.includes('/') ? null : readJson(join(folder.in, name)));
 
-    const machine =
-      (await inFile(job.machine)) ?? findPreset(library, 'machine', job.machine)?.values ?? null;
+    const machineFile = findPreset(library, 'machine', job.machine);
+    const machine = (await inFile(job.machine)) ?? machineFile?.values ?? null;
     const processInput = await inFile(job.process);
     const processFile = findPreset(library, 'process', job.process);
     const filament = (await inFile(job.filament)) ?? findPreset(library, 'filament', job.filament)?.values;
@@ -470,8 +488,15 @@ export function createMockSlicer(options: MockSlicerOptions): MockSlicer {
     const filamentName = inherits ?? String(filament.name ?? '');
     const filamentFile = library.filament.find((preset) => preset.name === filamentName);
     const type = filamentFile ? first(presetChain(library, filamentFile).value('filament_type')) : undefined;
+    // The nozzle the printer preset is for; one the files do not say is the 0.4 mm standard one.
+    const machineChain = machineFile ? presetChain(library, machineFile) : null;
+    const nozzle: Nozzle = {
+      diameter: (machineChain && machineDiameter(machineChain)) ?? 0.4,
+      flow: (machineChain && machineFlow(machineChain)) ?? 'standard',
+    };
     const archive = threeMfOf({
       size: size.map((value) => Math.max(value, 0.4)) as [number, number, number],
+      nozzle,
       layerHeight: Number.isFinite(height) && height > 0 ? height : 0.2,
       supports,
       material: typeof type === 'string' && type.trim() !== '' ? type.trim() : materialOf(filamentName),
@@ -514,39 +539,61 @@ export function createMockSlicer(options: MockSlicerOptions): MockSlicer {
 
 /** What the mock writes as the version of its presets: the OrcaSlicer version the server pins. */
 const MOCK_PRESET_VERSION = '2.5.4.0';
-const MOCK_MACHINE = 'P2S 0.4 nozzle (mock)';
 
 /**
- * Writes presets into an empty base folder, named as the server's own: a printer preset for the P2S and the twelve
- * process profiles – 0.16 mm Fine, 0.20 mm Standard and 0.24 mm Draft, each at the High Quality and the Standard
- * speed, each without and with tree supports. Leaves a folder that has a printer preset as it is.
+ * The process presets the server brings per nozzle, by OrcaSlicer's own names without the printer (role
+ * `orcaslicer`): for the 0.4 mm nozzle the owner's choice of OrcaSlicer 2.5.4's presets for the P2S, for the others
+ * all of them.
+ */
+export const SERVER_PROCESS_PRESETS: Readonly<Record<string, readonly string[]>> = {
+  '0.2': ['0.08mm High Quality', '0.10mm Standard', '0.12mm Balanced Quality'],
+  '0.4': [
+    '0.16mm High Quality',
+    '0.16mm Standard',
+    '0.20mm High Quality',
+    '0.20mm Standard',
+    '0.24mm Standard',
+  ],
+  '0.6': ['0.18mm Balanced Quality', '0.24mm Balanced Quality', '0.30mm Standard'],
+  '0.8': ['0.24mm Balanced Quality', '0.32mm Balanced Quality', '0.40mm Standard'],
+};
+
+/**
+ * Writes presets into an empty base folder, the same as the server's own (a test compares them with the role's
+ * files): per nozzle of the P2S a printer preset for the standard and one for the high-flow nozzle, and its process
+ * profiles, each without and with tree supports. Leaves a folder that has a printer preset as it is.
  */
 export async function seedMockPresets(baseDir: string): Promise<void> {
   const machines = await readdir(join(baseDir, 'machine')).catch(() => [] as string[]);
   if (machines.some((name) => name.toLowerCase().endsWith('.json'))) return;
   const write = async (kind: PresetKind, name: string, values: Record<string, unknown>) => {
     await mkdir(join(baseDir, kind), { recursive: true });
-    const preset = { type: kind, from: 'User', name, version: MOCK_PRESET_VERSION, ...values };
+    const preset = { type: kind, from: 'User', name, ...values };
     await writeFile(join(baseDir, kind, `${name}.json`), `${JSON.stringify(preset, null, 2)}\n`);
   };
-  await write('machine', MOCK_MACHINE, { inherits: 'Bambu Lab P2S 0.4 nozzle' });
   await mkdir(join(baseDir, 'filament'), { recursive: true });
-  const compatible = { compatible_printers: [MOCK_MACHINE, 'Bambu Lab P2S 0.4 nozzle'] };
-  for (const [height, label] of [
-    ['0.16', 'Fine'],
-    ['0.20', 'Standard'],
-    ['0.24', 'Draft'],
-  ] as const) {
-    for (const speed of ['High Quality', 'Standard'] as const) {
-      // OrcaSlicer 2.5.4 has no 0.24 mm High Quality preset for the P2S: that one builds on the Standard one.
-      const system = `${height}mm ${height === '0.24' ? 'Standard' : speed} @BBL P2S`;
-      const name = `${height}mm ${label} - ${speed} speed`;
-      await write('process', name, { inherits: system, ...compatible });
-      await write('process', `${name} - tree supports`, {
-        inherits: system,
+  for (const [nozzle, names] of Object.entries(SERVER_PROCESS_PRESETS)) {
+    const machine = { inherits: systemMachine(Number(nozzle)), version: MOCK_PRESET_VERSION };
+    await write('machine', `P2S ${nozzle} nozzle (server)`, {
+      ...machine,
+      default_nozzle_volume_type: ['Standard'],
+    });
+    await write('machine', `P2S ${nozzle} nozzle HF (server)`, {
+      ...machine,
+      default_nozzle_volume_type: ['High Flow'],
+    });
+    for (const name of names) {
+      // OrcaSlicer names the preset of the 0.4 mm nozzle without the nozzle.
+      const system = `${name} @BBL P2S${nozzle === '0.4' ? '' : ` ${nozzle} nozzle`}`;
+      const process = { inherits: system, version: MOCK_PRESET_VERSION };
+      await write('process', `${system} (server)`, { ...process, enable_support: '0' });
+      await write('process', `${system} - tree supports (server)`, {
+        ...process,
         enable_support: '1',
         support_type: 'tree(auto)',
-        ...compatible,
+        // OrcaSlicer refuses its own default here: the tip of a tree must not be thinner than the support line,
+        // which is 0.82 mm for this nozzle.
+        ...(nozzle === '0.8' ? { tree_support_tip_diameter: '0.82' } : {}),
       });
     }
   }

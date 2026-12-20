@@ -1,0 +1,9 @@
+{
+  "type": "process",
+  "from": "User",
+  "name": "0.10mm Standard @BBL P2S 0.2 nozzle - tree supports (server)",
+  "inherits": "0.10mm Standard @BBL P2S 0.2 nozzle",
+  "version": "2.5.4.0",
+  "enable_support": "1",
+  "support_type": "tree(auto)"
+}

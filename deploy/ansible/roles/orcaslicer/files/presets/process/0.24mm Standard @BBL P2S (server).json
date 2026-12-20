@@ -1,8 +1,8 @@
 {
   "type": "process",
   "from": "User",
-  "name": "0.20mm Standard - Standard speed",
-  "inherits": "0.20mm Standard @BBL P2S",
+  "name": "0.24mm Standard @BBL P2S (server)",
+  "inherits": "0.24mm Standard @BBL P2S",
   "version": "2.5.4.0",
   "enable_support": "0"
 }
