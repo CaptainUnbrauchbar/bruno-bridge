@@ -270,18 +270,79 @@ export function packedText(text: string): Buffer {
   return Buffer.concat([length, bytes]);
 }
 
+/** A count in eight bytes, little endian, as the bundle writes the length of a list. */
+const count64 = (value: number) => {
+  const bytes = Buffer.alloc(8);
+  bytes.writeBigUInt64LE(BigInt(value));
+  return bytes;
+};
+
 /**
- * A filament preset as it stands in the bundle: its name, the path of its file, some settings, and the printer
- * presets it is for. `file`: the file's name where it differs from the preset's (a name with a `/`).
+ * The setting keys of a made-up bundle, a few of 2.5.4's: the bundle names each key once, in a table near its
+ * start, and a preset names a setting by its index there.
  */
-export function packedFilament(name: string, printers: readonly string[], file = name): Buffer {
+export const BUNDLE_KEYS = [
+  'bottom_shell_layers',
+  'compatible_printers_condition',
+  'filament_type',
+  'filament_vendor',
+  'inherits',
+  'nozzle_temperature',
+  'required_nozzle_HRC',
+  'upward_compatible_machine',
+  'compatible_printers',
+  'filament_start_gcode',
+] as const;
+
+/** A setting of a preset as the bundle stores it: the index of its key (2 bytes), then its value. */
+export function packedSetting(key: (typeof BUNDLE_KEYS)[number], value: Buffer): Buffer {
+  const index = Buffer.alloc(2);
+  index.writeUInt16LE(BUNDLE_KEYS.indexOf(key));
+  return Buffer.concat([index, value]);
+}
+
+/** A list of texts as a setting's value: the number of entries (8 bytes), then the entries. */
+export const packedList = (texts: readonly string[]) =>
+  Buffer.concat([count64(texts.length), ...texts.map(packedText)]);
+
+/** The start of a bundle: its magic, the vendor and the version, and the table of setting keys. */
+export function bundleHead(keys: readonly string[] = BUNDLE_KEYS): Buffer {
+  return Buffer.concat([
+    Buffer.from('ZCRO\u0002\u0000\u0000\u0000', 'latin1'),
+    count64(0),
+    Buffer.from([0xff, 0xe3, 0x00, 0x4f, 2, 0, 0, 0]),
+    packedText('BBL'),
+    packedText('2.8.0.16'),
+    count64(keys.length),
+    ...keys.map(packedText),
+  ]);
+}
+
+/**
+ * A filament preset as it stands in the bundle: its name, the path of its file, then its own settings – their
+ * number (4 bytes), `compatible_printers` with the printer presets it is for among them. `file`: the file's name
+ * where it differs from the preset's (a name with a `/`). `settings`: more settings, after `compatible_printers`.
+ */
+export function packedFilament(
+  name: string,
+  printers: readonly string[] | null,
+  file = name,
+  settings: readonly Buffer[] = [],
+): Buffer {
+  const own = [
+    ...(printers === null ? [] : [packedSetting('compatible_printers', packedList(printers))]),
+    packedSetting('filament_start_gcode', packedList(['; filament start gcode\n'])),
+    packedSetting('filament_vendor', packedText('Bambu Lab')),
+    ...settings,
+  ];
+  const number = Buffer.alloc(4);
+  number.writeUInt32LE(own.length);
   return Buffer.concat([
     packedText('GFSA00_00'),
     packedText(name),
     packedText(`filament/${file}.json`),
-    Buffer.from([3, 0, 0, 0, 0, 0, 0, 0, 0x64, 0, 0, 0]),
-    ...printers.map(packedText),
-    packedText('true'),
+    number,
+    ...own,
     Buffer.from([0, 0, 0x24, 0x40, 0, 0, 0, 0, 0, 0, 0x28, 0x40]),
   ]);
 }
@@ -289,8 +350,7 @@ export function packedFilament(name: string, printers: readonly string[], file =
 /** A bundle of filament presets for the P2S: `[name, the nozzles it lists]`. */
 export function filamentBundle(presets: readonly (readonly [string, readonly number[]])[]): Buffer {
   return Buffer.concat([
-    Buffer.from('ZCRO\u0002\u0000\u0000\u0000', 'latin1'),
-    packedText('BBL'),
+    bundleHead(),
     ...presets.map(([name, nozzles]) =>
       packedFilament(
         name,

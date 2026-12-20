@@ -14,12 +14,14 @@ import {
 import { readPresetLibrary, type Nozzle, type PresetLibrary } from '../../src/services/slicing/presets.ts';
 import {
   SERVER_MACHINE,
+  serverMachine,
   slicingDirs,
   slot,
   spool,
   SYSTEM_MACHINE,
   writeFilamentIds,
   writePreset,
+  writeServerPresets,
   type SlicingDirs,
 } from './fixtures.ts';
 
@@ -222,7 +224,9 @@ describe('the presets a spool is sliced with', () => {
           { preset: presets[0], preset_source: 'filament_id' },
           { preset: presets[1], preset_source: 'material' },
         ],
-        wanted: `Bambu PLA Basic @BBL P2S ${diameter.toFixed(1)} nozzle`,
+        wanted: presets[0],
+        unverified: [],
+        skipped: null,
       });
     });
 
@@ -253,6 +257,9 @@ describe('the presets a spool is sliced with', () => {
         'Bambu PETG Matte @BBL P2S',
         'Bambu PETG Matte @BBL P2S 0.4 nozzle',
         'Bambu PETG Matte @BBL P2S 0.8 nozzle',
+        // For another printer, or OrcaSlicer's base preset: it stands for the filament all the same.
+        'Bambu PETG Matte @BBL X1C',
+        'Bambu PETG Matte @base',
       ]) {
         expect(plan({ material: 'PETG', filamentId: null, slicerPreset: typed }, 0.6)).toEqual({
           candidates: [
@@ -260,6 +267,8 @@ describe('the presets a spool is sliced with', () => {
             { preset: 'Generic PETG @BBL P2S', preset_source: 'material' },
           ],
           wanted: 'Bambu PETG Matte @BBL P2S 0.6 nozzle',
+          unverified: [],
+          skipped: null,
         });
       }
     });
@@ -273,7 +282,9 @@ describe('the presets a spool is sliced with', () => {
       // A generic preset the slot names itself is its own choice, not a fallback.
       expect(plan({ filamentId: 'GFL99' })).toEqual({
         candidates: [{ preset: 'Generic PLA @BBL P2S', preset_source: 'filament_id' }],
-        wanted: 'Generic PLA @BBL P2S 0.4 nozzle',
+        wanted: 'Generic PLA @BBL P2S',
+        unverified: [],
+        skipped: null,
       });
     });
 
@@ -282,11 +293,13 @@ describe('the presets a spool is sliced with', () => {
       expect(plan({ filamentId: 'GFA08' }, 0.2)).toEqual({
         candidates: [{ preset: 'Generic PLA @BBL P2S 0.2 nozzle', preset_source: 'material' }],
         wanted: 'Bambu PLA Sparkle @BBL P2S 0.2 nozzle',
+        unverified: [],
+        skipped: null,
       });
-      // A name typed for a filament OrcaSlicer does not have at all.
-      expect(names({ filamentId: null, slicerPreset: 'Sunlu PLA+ @BBL P2S' })).toEqual([
-        'Generic PLA @BBL P2S',
-      ]);
+      // A name typed for a filament OrcaSlicer does not have at all, for the P2S or for another printer.
+      for (const typed of ['Sunlu PLA+ @BBL P2S', 'Sunlu PLA+ @BBL X1C']) {
+        expect(names({ filamentId: null, slicerPreset: typed })).toEqual(['Generic PLA @BBL P2S']);
+      }
     });
 
     it('takes a preset that lists the nozzle whatever its name says of it', () => {
@@ -310,26 +323,29 @@ describe('the presets a spool is sliced with', () => {
       expect(plan({ material: 'PCTG', filamentId: 'GFG97' }, 0.2)).toEqual({
         candidates: [{ preset: 'Generic PCTG @System', preset_source: 'material' }],
         wanted: 'Generic PCTG @BBL P2S 0.2 nozzle',
+        unverified: [],
+        skipped: null,
       });
       // A material OrcaSlicer's list does not name: `Generic <material>`.
       expect(plan({ material: 'PA6-GF', filamentId: null })).toEqual({
         candidates: [{ preset: 'Generic PA6-GF @System', preset_source: 'material' }],
         wanted: null,
+        unverified: [],
+        skipped: null,
       });
       expect(names({ material: 'TPU-AMS', filamentId: null })).toEqual(['Generic TPU for AMS @BBL P2S']);
     });
 
-    it('takes a name typed for another printer or the library as it is, for OrcaSlicer to say', () => {
-      expect(plan({ filamentId: null, slicerPreset: 'Bambu PLA Basic @BBL X1C' })).toEqual({
+    it('takes a name of the library as it is: that preset is for every printer', () => {
+      expect(plan({ filamentId: null, slicerPreset: 'Generic PLA Matte @System' }, 0.6)).toEqual({
         candidates: [
-          { preset: 'Bambu PLA Basic @BBL X1C', preset_source: 'spool' },
+          { preset: 'Generic PLA Matte @System', preset_source: 'spool' },
           { preset: 'Generic PLA @BBL P2S', preset_source: 'material' },
         ],
-        wanted: 'Bambu PLA Basic @BBL X1C',
+        wanted: 'Generic PLA Matte @System',
+        unverified: [],
+        skipped: null,
       });
-      expect(names({ filamentId: null, slicerPreset: 'Generic PLA Matte @System' })[0]).toBe(
-        'Generic PLA Matte @System',
-      );
     });
   });
 
@@ -341,18 +357,45 @@ describe('the presets a spool is sliced with', () => {
           { preset: 'Bambu PETG Matte @BBL P2S', preset_source: 'filament_id' },
           { preset: 'Generic PETG @BBL P2S 0.4 nozzle', preset_source: 'material' },
           { preset: 'Generic PETG @BBL P2S', preset_source: 'material' },
+          // The library's, which is for every printer, in case OrcaSlicer has none of these.
+          { preset: 'Generic PETG @System', preset_source: 'material' },
         ],
         wanted: 'Bambu PETG Matte @BBL P2S 0.4 nozzle',
+        unverified: [],
+        skipped: null,
       });
+    });
+
+    it('never takes a name without a nozzle for another nozzle than 0.4 mm: it may be the 0.4 mm preset alone', () => {
+      expect(plan({}, 0.6, NO_FILAMENT_PRESETS)).toEqual({
+        candidates: [
+          { preset: 'Bambu PLA Basic @BBL P2S 0.6 nozzle', preset_source: 'filament_id' },
+          { preset: 'Generic PLA @BBL P2S 0.6 nozzle', preset_source: 'material' },
+          { preset: 'Generic PLA @System', preset_source: 'material' },
+        ],
+        wanted: 'Bambu PLA Basic @BBL P2S 0.6 nozzle',
+        unverified: [],
+        skipped: null,
+      });
+      // Nor for a name typed without a nozzle, or with another one.
+      for (const typed of ['Bambu PLA Matte @BBL P2S', 'Bambu PLA Matte @BBL P2S 0.4 nozzle']) {
+        expect(names({ filamentId: null, slicerPreset: typed }, 0.2, NO_FILAMENT_PRESETS)).toEqual([
+          'Bambu PLA Matte @BBL P2S 0.2 nozzle',
+          'Generic PLA @BBL P2S 0.2 nozzle',
+          'Generic PLA @System',
+        ]);
+      }
     });
 
     it('goes by the material alone for a slot that names nothing else, without a fallback to tell', () => {
       expect(plan({ filamentId: 'GFX99' }, 0.6, NO_FILAMENT_PRESETS)).toEqual({
         candidates: [
           { preset: 'Generic PLA @BBL P2S 0.6 nozzle', preset_source: 'material' },
-          { preset: 'Generic PLA @BBL P2S', preset_source: 'material' },
+          { preset: 'Generic PLA @System', preset_source: 'material' },
         ],
         wanted: null,
+        unverified: [],
+        skipped: null,
       });
       expect(genericName('TPU-AMS', ids)).toBe('Generic TPU for AMS');
       expect(genericName('PETG', NO_FILAMENT_IDS)).toBe('Generic PETG');
@@ -364,6 +407,7 @@ describe('the presets a spool is sliced with', () => {
         'Bambu PLA Matte @BBL P2S',
         'Generic PLA @BBL P2S 0.4 nozzle',
         'Generic PLA @BBL P2S',
+        'Generic PLA @System',
       ]);
     });
   });
@@ -372,29 +416,105 @@ describe('the presets a spool is sliced with', () => {
     let dirs: SlicingDirs;
     beforeEach(() => {
       dirs = slicingDirs();
-      writePreset(dirs.slicer.profilesDir, 'filament', 'My PETG base', { filament_type: ['PETG'] }, 'base');
-      writePreset(dirs.slicer.profilesDir, 'filament', 'My PETG', { inherits: 'My PETG base' });
-      writePreset(dirs.slicer.profilesDir, 'filament', 'My tuned PLA', {
+      writeServerPresets(dirs.slicer.baseDir);
+      const user = dirs.slicer.profilesDir;
+      writePreset(user, 'filament', 'My PETG base', { filament_type: ['PETG'] }, 'base');
+      writePreset(user, 'filament', 'My PETG', { inherits: 'My PETG base' });
+      writePreset(user, 'filament', 'My tuned PLA', { inherits: 'Bambu PLA Basic @BBL P2S' });
+      writePreset(user, 'filament', 'My 0.6 PLA', {
+        inherits: 'Bambu PLA Basic @BBL P2S 0.6 nozzle',
+      });
+      // What the desktop writes when a preset is saved for one printer: the printers it is for.
+      writePreset(user, 'machine', 'My P2S 0.8', { inherits: 'Bambu Lab P2S 0.8 nozzle' });
+      writePreset(user, 'filament', 'My PLA for 0.8', {
         inherits: 'Bambu PLA Basic @BBL P2S',
+        compatible_printers: ['My P2S 0.8'],
+      });
+      writePreset(user, 'filament', 'My PLA for the server', {
+        inherits: 'Generic PLA @System',
+        compatible_printers: [serverMachine('0.6', true)],
+      });
+      writePreset(user, 'filament', 'My PLA for an X1C', {
+        compatible_printers: ['Bambu Lab X1 Carbon 0.4 nozzle'],
       });
     });
     afterEach(() => dirs.remove());
 
-    it('takes a preset of the desktop by its name, whatever it inherits and whatever the nozzle', async () => {
+    it('takes a preset of the desktop by its name where it is for the nozzle', async () => {
       const library = await readPresetLibrary(dirs.slicer);
 
-      expect(plan({ slicerPreset: 'My tuned PLA' }, 0.6, KNOWN, library)).toEqual({
+      expect(plan({ slicerPreset: 'My tuned PLA' }, 0.4, KNOWN, library)).toEqual({
         candidates: [
           { preset: 'My tuned PLA', preset_source: 'spool' },
+          { preset: 'Bambu PLA Basic @BBL P2S', preset_source: 'filament_id' },
+          { preset: 'Generic PLA @BBL P2S', preset_source: 'material' },
+        ],
+        wanted: 'My tuned PLA',
+        unverified: [],
+        skipped: null,
+      });
+      expect(plan({ slicerPreset: 'My 0.6 PLA' }, 0.6, KNOWN, library).candidates[0]).toEqual({
+        preset: 'My 0.6 PLA',
+        preset_source: 'spool',
+      });
+    });
+
+    it('goes by the printers its files list, which say more than what it inherits', async () => {
+      const library = await readPresetLibrary(dirs.slicer);
+      const first = (preset: string, diameter: number) =>
+        plan({ slicerPreset: preset }, diameter, KNOWN, library).candidates[0]?.preset;
+
+      // A printer preset of the desktop, by the system preset it builds on.
+      expect(first('My PLA for 0.8', 0.8)).toBe('My PLA for 0.8');
+      expect(first('My PLA for 0.8', 0.4)).toBe('Bambu PLA Basic @BBL P2S');
+      // One of the server's, whatever its flow.
+      expect(first('My PLA for the server', 0.6)).toBe('My PLA for the server');
+      expect(first('My PLA for the server', 0.8)).toBe('Bambu PLA Basic @BBL P2S 0.8 nozzle');
+      // Another printer's alone: never this one's.
+      expect(first('My PLA for an X1C', 0.4)).toBe('Bambu PLA Basic @BBL P2S');
+    });
+
+    it("leaves out the spool's preset for another nozzle, and says so", async () => {
+      const library = await readPresetLibrary(dirs.slicer);
+
+      // It builds on the 0.4 mm preset, which OrcaSlicer's bundle lists for nothing else.
+      expect(plan({ slicerPreset: 'My tuned PLA' }, 0.6, KNOWN, library)).toEqual({
+        candidates: [
           { preset: 'Bambu PLA Basic @BBL P2S 0.6 nozzle', preset_source: 'filament_id' },
           { preset: 'Generic PLA @BBL P2S', preset_source: 'material' },
         ],
         wanted: 'My tuned PLA',
+        unverified: [],
+        skipped: 'My tuned PLA',
       });
+      expect(plan({ slicerPreset: 'My 0.6 PLA' }, 0.2, KNOWN, library).skipped).toBe('My 0.6 PLA');
+    });
+
+    it('takes a preset whose nozzle cannot be told, and marks it for a warning', async () => {
+      const library = await readPresetLibrary(dirs.slicer);
+
+      // It lists no printer and builds on no preset the bridge knows.
       expect(
-        plan({ material: 'PETG', filamentId: null, slicerPreset: 'My PETG' }, 0.4, KNOWN, library)
-          .candidates[0],
-      ).toEqual({ preset: 'My PETG', preset_source: 'spool' });
+        plan({ material: 'PETG', filamentId: null, slicerPreset: 'My PETG' }, 0.4, KNOWN, library),
+      ).toEqual({
+        candidates: [
+          { preset: 'My PETG', preset_source: 'spool' },
+          { preset: 'Generic PETG @BBL P2S', preset_source: 'material' },
+        ],
+        wanted: 'My PETG',
+        unverified: ['My PETG'],
+        skipped: null,
+      });
+      // Without the bundle a name without a nozzle may be the 0.4 mm preset alone, or one for more nozzles.
+      const unread = plan({ slicerPreset: 'My tuned PLA' }, 0.6, NO_FILAMENT_PRESETS, library);
+      expect(unread.candidates[0]).toEqual({ preset: 'My tuned PLA', preset_source: 'spool' });
+      expect(unread.unverified).toEqual(['My tuned PLA']);
+      // A name that carries the nozzle says it.
+      const named = plan({ slicerPreset: 'My 0.6 PLA' }, 0.6, NO_FILAMENT_PRESETS, library);
+      expect(named.unverified).toEqual([]);
+      expect(plan({ slicerPreset: 'My 0.6 PLA' }, 0.8, NO_FILAMENT_PRESETS, library).skipped).toBe(
+        'My 0.6 PLA',
+      );
     });
 
     it('refuses a named preset whose files say another material, and goes on by the filament ID', async () => {
@@ -405,7 +525,9 @@ describe('the presets a spool is sliced with', () => {
           { preset: 'Bambu PLA Basic @BBL P2S', preset_source: 'filament_id' },
           { preset: 'Generic PLA @BBL P2S', preset_source: 'material' },
         ],
-        wanted: 'Bambu PLA Basic @BBL P2S 0.4 nozzle',
+        wanted: 'Bambu PLA Basic @BBL P2S',
+        unverified: [],
+        skipped: null,
       });
     });
   });

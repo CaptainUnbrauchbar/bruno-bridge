@@ -338,13 +338,42 @@ describe('the state model', () => {
       expect(nozzle(p2s)).toEqual([0.4, 'HS01', 'standard']);
     });
 
-    it('takes the code of the nozzle’s own entry first, else the one beside the diameter', () => {
+    it('takes the diameter and the code from the same place: the nozzle’s own entry first', () => {
       expect(
         nozzle({ nozzle_type: 'HS01', device: { nozzle: { info: [{ diameter: 0.8, type: 'HH01' }] } } }),
       ).toEqual([0.8, 'HH01', 'high_flow']);
+      // Where both places name both and differ, the entry's pair – never its diameter with the other code.
+      expect(
+        nozzle({
+          nozzle_diameter: '0.4',
+          nozzle_type: 'HS01',
+          device: { nozzle: { info: [{ diameter: 0.8, type: 'HH01' }] } },
+        }),
+      ).toEqual([0.8, 'HH01', 'high_flow']);
+      // The entry names one of them: the pair at the top.
+      expect(
+        nozzle({
+          nozzle_diameter: '0.6',
+          nozzle_type: 'HH00',
+          device: { nozzle: { info: [{ diameter: 0.4 }] } },
+        }),
+      ).toEqual([0.6, 'HH00', 'high_flow']);
       expect(nozzle({ nozzle_diameter: '0.6', nozzle_type: 'HH00' })).toEqual([0.6, 'HH00', 'high_flow']);
+    });
+
+    it('never takes the code of one place to the diameter of another: no type then', () => {
       expect(nozzle({ nozzle_diameter: '0.6', device: { nozzle: { info: [{ diameter: 0.6 }] } } })).toEqual([
         0.6,
+        null,
+        null,
+      ]);
+      expect(nozzle({ nozzle_diameter: '0.6', device: { nozzle: { info: [{ type: 'HS01' }] } } })).toEqual([
+        0.6,
+        null,
+        null,
+      ]);
+      expect(nozzle({ nozzle_type: 'HS01', device: { nozzle: { info: [{ diameter: 0.8 }] } } })).toEqual([
+        0.8,
         null,
         null,
       ]);

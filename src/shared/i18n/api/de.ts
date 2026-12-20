@@ -452,6 +452,8 @@ export const de = {
     warnings: {
       filament_preset_fallback: (preset: string, used: string) =>
         `OrcaSlicer hat kein Filamentprofil „${preset}“ für diese Düse oder konnte es nicht laden, deshalb wurde mit „${used}“ geslict. Prüf den OrcaSlicer-Profilnamen dieser Filamentart in der App.`,
+      filament_preset_unverified: (preset: string) =>
+        `Beim Filamentprofil „${preset}“ steht nicht, für welche Düse es ist; es kann für eine andere gedacht sein. Prüf das Ergebnis vor dem Druck oder trag in der App bei der Filamentart ein Profil für diese Düse ein.`,
       slicer_warning: (text: string) => `OrcaSlicer warnt: ${text}`,
       no_preview:
         'Die Vorschau des Ergebnisses ließ sich nicht erzeugen. Der Auftrag selbst ist davon nicht betroffen.',

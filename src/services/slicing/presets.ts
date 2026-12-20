@@ -211,7 +211,7 @@ function firstText(value: unknown): string | null {
   return text(value);
 }
 
-function textList(value: unknown): string[] {
+export function textList(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap((entry) => text(entry) ?? []);
   const one = text(value);
   return one === null ? [] : [one];

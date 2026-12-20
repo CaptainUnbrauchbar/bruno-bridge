@@ -24,3 +24,7 @@ Thumbs.db
 
 # git bundles that carry the repository to the server
 *.bundle
+
+# Python bytecode of the role tests (it would carry the path of the machine that ran them)
+__pycache__/
+*.pyc

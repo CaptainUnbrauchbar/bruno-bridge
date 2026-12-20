@@ -1103,7 +1103,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `schema_version` stays 1) so pre-flight reads both the printer model (`firmware.modules` `ota.product`) and the
   installed nozzle directly from the live snapshot (`preflightPrinterFromSnapshot`). **The kind of nozzle** (to-do
   `slicing-nozzle-profiles`, 2026-12-20): the printer names its nozzle by a code of four characters as well –
-  `device.nozzle.info[0].type`, and `nozzle_type` beside the diameter; `HS01` in every recording, the 0.4 mm
+  `device.nozzle.info[0].type`, and `nozzle_type` beside the diameter (the diameter and the type are read from
+  one place, never one from each: the nozzle's own entry where it names both, else the pair at the top, else the
+  diameter without a type); `HS01` in every recording, the 0.4 mm
   hardened steel nozzle the P2S comes with. Its second character is the flow type (`S` standard, `H` high flow),
   its last two the material (`00` stainless steel, `01` hardened steel, `05` tungsten carbide), as ha-bambulab
   (MIT, `Info._nozzle_type_name`) and OrcaSlicer's device code read it. The reading carries the code as it comes
@@ -1869,7 +1871,8 @@ when they need it. Read the section of the area you change; keep it current in t
     is idle, started at its screen) and the nozzle (`nozzle_diameter`, `device.nozzle.info`: the K profile of a
     written slot is chosen for it, and with the nozzle of before an outage the wrong one would be selected
     without a word; and `nozzle_type`, the nozzle's code beside the diameter, whose flow type a start compares
-    the file with). Each piece is one value of
+    the file with; the two at the top count as fresh while the nozzle's own entry of this connection names both,
+    since nothing reads them then). Each piece is one value of
     the merge: an array or a plain value, which a report replaces whole – so a report that carries the AMS units
     leaves no unit and no tray of before behind, and **a unit it does not name is gone from the slot list, not
     kept** – or, for `vt_tray`, an object, which counts only when the report leaves out none of the keys the
@@ -3354,7 +3357,8 @@ when they need it. Read the section of the area you change; keep it current in t
     spool, `in/filament.json` (`"from": "User"`, a `version`, `filament_id` – the slot's, else the one of the
     inherited preset –, the spool's nozzle range as `nozzle_temperature_range_low`/`_high`), which inherits, in
     this order (the plug-in's rules, `orca-plugin/`): the preset named on the
-    spool's filament type in the app (`slicer_preset`; refused when a file of that name says another material),
+    spool's filament type in the app (`slicer_preset`; refused when a file of that name says another material or
+    another nozzle),
     else the system preset of the slot's filament ID from OrcaSlicer's own list (`GFG03` → `Bambu PETG Matte`),
     else the generic preset of the material. **The temperatures a print runs at stay the preset's**: a spool knows
     a range, not a setting, and the desktop does the same.
@@ -3372,24 +3376,35 @@ when they need it. Read the section of the area you change; keep it current in t
     `Generic … @System` without a word (`PresetCollection::find_preset2`). So the bridge reads which preset is
     for which nozzle from OrcaSlicer's own bundle of system presets, `resources/profiles/BBL.opc`
     (`bundle.ts`, `SLICER_SYSTEM_PRESETS`): nothing in it is compressed, every text stands with its length before
-    it, and a preset is its name, the path of its file and its settings with the printer presets it lists. The
-    bridge reads the names of the filament presets for the P2S and the nozzles of the `Bambu Lab P2S <d> nozzle`
-    texts of each – checked against OrcaSlicer's source at v2.5.4, all 174 presets with exactly their printers –
-    at every start of a slicing (2.4 MB, about 20 ms). **With it** (`planFilamentPresets`) each rule gives the
+    it; the head holds the table of all setting names, and a preset is its name, the path of its file and its
+    settings, each as the index of its name in that table and its value. The bridge finds `compatible_printers`
+    in the table and reads, per filament preset for the P2S, the nozzles of the `Bambu Lab P2S <d> nozzle` texts
+    of its own list – never those of `compatible_printers_condition` or `upward_compatible_machine` –, checked
+    against OrcaSlicer's source at v2.5.4 (all 174 presets with exactly their printers) and against the Linux
+    build's file of the server (the same 174), at every start of a slicing (2.4 MB, about 20 ms). What it reads
+    must hold or counts as no bundle: `Generic PLA @BBL P2S` lists the 0.4 mm printer, and every preset named for
+    a nozzle lists that nozzle. **With it** (`planFilamentPresets`) each rule gives the
     preset of that filament that lists the nozzle, whatever its name says – `slicer_preset` may be typed without
     a printer, with ` @BBL P2S` or with any nozzle – or none, and then the next rule goes; where the P2S has no
     generic preset of the material for the nozzle, the last resort is the library's `Generic <material> @System`,
     which is for every printer and is what OrcaSlicer offers on the desktop then. No run is spent on a name
     OrcaSlicer does not have. **Without it** (the file missing, or in another form: the reader then gives nothing,
-    never something wrong; a warning in the log at every slicing) the owner's order stands as it is: per rule the
-    name with the nozzle, then the one without, and OrcaSlicer's answer – a name it does not have ends the run
-    with -5 in under a second, and the next one is tried; at most two names per rule. Either way a `slicer_preset`
-    typed for something else (` @BBL X1C`, ` @System`) is taken as typed, the runs go down the plan while
+    never something wrong; a warning in the log at every slicing) only what the names vouch for: per rule the
+    name with the nozzle, and the one without for the 0.4 mm nozzle alone (for another one it may be the 0.4 mm
+    preset only, and OrcaSlicer would slice with it all the same), then the library's `Generic <material>
+    @System`, and OrcaSlicer's answer – a name it does not have ends the run with -5 in under a second, and the
+    next one is tried; at most two names per rule. Either way a `slicer_preset` typed for the library
+    (` @System`) is taken as typed, one typed for another printer (` @BBL X1C`) or as a base preset stands for
+    its filament; a preset of the files is taken by its name unless its files say another nozzle – by the printers
+    its `compatible_printers` lists (OrcaSlicer's system printer presets and the printer presets of the files,
+    by their nozzle), else by the system preset it builds on –, and one whose nozzle nothing tells is taken and
+    said (**`filament_preset_unverified`**, `detail`: the preset); the runs go down the plan while
     OrcaSlicer cannot load a preset (`preset_invalid`), a cancel is looked for before each run, a run that failed
     for another reason ends the slicing with that reason, and when no preset of the plan loads the slicing fails
-    with `preset_invalid` and what the first run said. **`filament_preset_fallback`** is told only when a generic
-    preset stands in for the one the slot asked for (`detail`: `<asked for> → <used>`) – not when the preset of
-    the filament ID stands in for a named one, and not for a slot that asked for nothing else. The slicing names
+    with `preset_invalid` and what the first run said. **`filament_preset_fallback`** is told when a generic
+    preset stands in for the one the slot asked for (`detail`: `<asked for> → <used>`), and when the spool's
+    preset of the files was left out for another nozzle – not when the preset of the filament ID stands in for a
+    system preset named on the spool, and not for a slot that asked for nothing else. The slicing names
     the preset it was sliced with and the rule that gave it (`filament.preset`, `preset_source`). On a new
     OrcaSlicer version: a slicing's log line names `filament_presets_known` (174 with 2.5.4); 0 with the server's
     slicer means the bundle's form changed.

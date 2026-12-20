@@ -366,6 +366,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
     candidates: FilamentChoice[];
     /** The preset the slot asked for; said when the generic one is used in its place. `null`: it asked for none. */
     wanted: string | null;
+    /** Candidates whose nozzle cannot be told: a slicing with one says so. */
+    unverified: string[];
+    /** The spool's own preset, left out for it is for another nozzle: said. */
+    skipped: string | null;
   };
 
   /** Runs the slicer once and says how it ended; a stop from outside throws. */
@@ -488,10 +492,18 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           params: { ...record.params, filament: filament ? { ...filament, ...used } : null },
         });
       }
-      // Told only when a generic preset stands in for the one the slot asked for – whether OrcaSlicer has none for
-      // this nozzle or could not load it.
-      if (used !== null && used.preset_source === 'material' && plan.wanted !== null) {
+      // Told when a generic preset stands in for the one the slot asked for – whether OrcaSlicer has none for this
+      // nozzle or could not load it –, when the spool's own preset was left out for being another nozzle's, and
+      // whenever the preset used may be another nozzle's.
+      if (
+        used !== null &&
+        plan.wanted !== null &&
+        (used.preset_source === 'material' || (plan.skipped !== null && used.preset_source !== 'spool'))
+      ) {
         warnings.push({ code: 'filament_preset_fallback', detail: `${plan.wanted} → ${used.preset}` });
+      }
+      if (used !== null && plan.unverified.includes(used.preset)) {
+        warnings.push({ code: 'filament_preset_unverified', detail: used.preset });
       }
       if (failure) throw new Failed(failure);
       for (const text of result?.warnings ?? []) warnings.push({ code: 'slicer_warning', detail: text });
@@ -838,6 +850,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           ids,
           candidates: filaments.candidates,
           wanted: filaments.wanted,
+          unverified: filaments.unverified,
+          skipped: filaments.skipped,
         };
         const done = run(record, plan, abort).finally(() => {
           if (current?.id === record.id) current = null;

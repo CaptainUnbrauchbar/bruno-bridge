@@ -285,6 +285,7 @@ export type SlicingErrorCode = (typeof SLICING_ERROR_CODES)[number];
 /** What a finished slicing has to say without having failed. */
 export const SLICING_WARNING_CODES = [
   'filament_preset_fallback',
+  'filament_preset_unverified',
   'slicer_warning',
   'no_preview',
   'replaced_job_kept',
@@ -333,9 +334,11 @@ export const SlicingWarningSchema = z
   .object({
     code: z.enum(SLICING_WARNING_CODES).meta({
       description:
-        '`filament_preset_fallback`: OrcaSlicer has no preset of the spool’s filament for the nozzle in the ' +
-        'printer, or could not load it, so the generic preset of its material was used (`detail`: `<the preset ' +
-        'asked for> → <the preset used>`); `slicer_warning`: a warning of OrcaSlicer ' +
+        '`filament_preset_fallback`: the preset the slot asked for (by its spool or its filament ID) was not ' +
+        'used – OrcaSlicer has none of that filament for the nozzle in the printer, the user’s preset is for ' +
+        'another nozzle, or OrcaSlicer could not load it – and the preset of a later rule was (`detail`: `<the ' +
+        'preset asked for> → <the preset used>`); `filament_preset_unverified`: the filament preset used says ' +
+        'for no nozzle the bridge can tell, so it may be another nozzle’s (`detail`: the preset); `slicer_warning`: a warning of OrcaSlicer ' +
         '(`detail`, said once and with the name of the uploaded file); `no_preview`: the preview could not be ' +
         'built, the job is unaffected; `replaced_job_kept`: the job named by `replaces_job_id` was not deleted, ' +
         'the new job is in the queue beside it (`detail`: `released` – it was released meanwhile, `started` – ' +
