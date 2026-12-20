@@ -1,13 +1,16 @@
 // The print records in the database: the SQL for `print_records` (migration 0008) and the mapping between rows and
-// records. No rules here – service.ts decides when a record begins, follows and ends.
+// records. No rules here – service.ts decides when a record begins, follows and ends, and segments.ts how the
+// segments of a print (`segments_json`, migration 0020) change.
 
 import type { Database, SqlValue } from '../../db/database.ts';
 import {
+  RecordSegmentSchema,
   RecordUsageSchema,
   type EnergyMethod,
   type PrintRecord,
   type PrintResult,
   type RecordFilament,
+  type RecordSegment,
   type RecordUsage,
 } from '../../shared/history.ts';
 import type { FailureReason } from '../queue/machine.ts';
@@ -39,6 +42,7 @@ export type RecordRow = {
   energy_method: EnergyMethod | null;
   energy_power_wh: number | null;
   usage_json: string | null;
+  segments_json: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -58,7 +62,7 @@ export type NewRecord = Pick<
   | 'failure_reason'
   | 'estimated_time_s'
   | 'weight_grams'
-> & { filaments: RecordFilament[] };
+> & { filaments: RecordFilament[]; segments?: RecordSegment[] };
 
 /** The fields a change may set; the others stay. */
 export type RecordChange = Partial<
@@ -111,6 +115,17 @@ function usageOf(raw: string | null): RecordUsage | null {
   }
 }
 
+/** The segments a row keeps; a stored list that cannot be read counts as none: the record stays readable. */
+export function segmentsOf(raw: string | null): RecordSegment[] {
+  if (raw === null) return [];
+  try {
+    const parsed = RecordSegmentSchema.array().safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
 /** A stored list that cannot be read counts as empty: the record stays readable. */
 function filamentsOf(raw: string | null): RecordFilament[] {
   if (raw === null) return [];
@@ -145,6 +160,7 @@ export function recordOf(row: RecordRow): PrintRecord {
     estimated_time_s: row.estimated_time_s,
     weight_grams: row.weight_grams,
     filaments: filamentsOf(row.filaments_json),
+    segments: segmentsOf(row.segments_json),
     energy_wh: row.energy_wh,
     energy_method: row.energy_method,
     energy_power_wh: row.energy_power_wh,
@@ -170,6 +186,16 @@ export function createRecordStore(db: Database) {
       db.run(
         'UPDATE print_records SET usage_json = ?, updated_at = ? WHERE id = ?',
         JSON.stringify(usage),
+        at,
+        id,
+      );
+    },
+
+    /** Keeps the segments of a print (segments.ts); `segments_json` is changed by this alone. */
+    setSegments(id: number, segments: RecordSegment[], at: string): void {
+      db.run(
+        'UPDATE print_records SET segments_json = ?, updated_at = ? WHERE id = ?',
+        segments.length > 0 ? JSON.stringify(segments) : null,
         at,
         id,
       );
@@ -211,8 +237,8 @@ export function createRecordStore(db: Database) {
       const { lastInsertRowid } = db.run(
         `INSERT INTO print_records (job_id, request_id, file_name, plate, print_ref, sent_at, started_at,
                                     finished_at, result, failure_reason, estimated_time_s, weight_grams,
-                                    filaments_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                    filaments_json, segments_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         record.job_id,
         record.request_id,
         record.file_name,
@@ -226,6 +252,7 @@ export function createRecordStore(db: Database) {
         record.estimated_time_s,
         record.weight_grams,
         record.filaments.length > 0 ? JSON.stringify(record.filaments) : null,
+        record.segments && record.segments.length > 0 ? JSON.stringify(record.segments) : null,
         now,
         now,
       );

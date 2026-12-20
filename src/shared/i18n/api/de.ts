@@ -52,6 +52,8 @@ export const de = {
       'Dieser Auftrag wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
     runoutUnacknowledged:
       'Während dieses Auftrags geht wahrscheinlich eine Spule aus. Bestätige die Freigabe, um ihn trotzdem zu starten: Die Spule lässt sich während des Drucks wechseln.',
+    runoutTightUnacknowledged:
+      'Bei diesem Auftrag wird eine Spule wahrscheinlich knapp: Sie hat weniger als 20 g Reserve. Bestätige die Freigabe, um ihn trotzdem zu starten: Die Spule lässt sich während des Drucks wechseln.',
     optionsChanged:
       'Die Druckoptionen dieses Auftrags wurden geändert, seit er angezeigt wurde. Prüfe den Auftrag und gib ihn erneut frei.',
     editNeedsHold:
@@ -226,6 +228,10 @@ export const de = {
     bambuSpoolElsewhere:
       'Das ist eine Original-Bambu-Spule: Das AMS liest sie selbst, sie kommt also nur durch Einschieben in ein Fach. Von Hand geht sie nur auf den externen Spulenhalter.',
     slotInUse: 'Der Drucker zieht gerade Filament aus diesem Fach. Entlade es zuerst.',
+    printFeedsMismatch: (slotSetting: string, spoolSetting: string) =>
+      `Aus diesem Fach läuft gerade ein Druck, deshalb schreibt die Bridge jetzt nichts hinein. Während des Drucks nimmt es nur eine Spule mit dem Material und der Filament-ID, auf die das Fach eingestellt ist (${slotSetting}); diese Spule hat ${spoolSetting}. Nimm eine passende Spule oder weise diese nach dem Druck zu.`,
+    printFeedsUnknown:
+      'Aus diesem Fach läuft gerade ein Druck, deshalb schreibt die Bridge jetzt nichts hinein, und der Drucker meldet für das Fach kein Material und keine Filament-ID, mit denen sich die Spule vergleichen ließe. Weise die Spule nach dem Druck zu.',
     slotEmpty: 'In diesem Fach steckt keine Spule.',
     slotNotReady: 'Das AMS liest dieses Fach noch. Warte einen Moment und versuch es noch einmal.',
     spoolWithoutMaterial: (name: string) =>
@@ -349,6 +355,8 @@ export const de = {
         `Filament ${filamentId} verlangt ${expected}, die Farbe im gewählten Slot ist aber unbekannt.`,
       low_filament: (required: string, remaining: string) =>
         `Dieser Druck braucht etwa ${comma(required)} g, auf der Spule sind aber nur noch ${comma(remaining)} g.`,
+      low_filament_tight: (required: string, remaining: string) =>
+        `Dieser Druck braucht etwa ${comma(required)} g, auf der Spule sind noch ${comma(remaining)} g: Das wird knapp (weniger als 20 g Reserve).`,
       external_spool_unverified:
         'Der externe Spulenhalter hat keinen Sensor. Prüfe vor dem Start, ob die Spule geladen ist.',
       external_spool_loaded:

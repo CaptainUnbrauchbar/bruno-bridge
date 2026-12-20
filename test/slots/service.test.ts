@@ -44,6 +44,8 @@ const SLOTS: SlotDetail[] = [
 
 function fakeSource(initial: SlotObservation | null) {
   let current = initial;
+  /** Whether the reports to come are of a printer that works on a print. */
+  let printActive = initial?.printActive ?? false;
   const listeners = new Set<(observation: SlotObservation) => void>();
   const source: SlotSource = {
     current: () => current,
@@ -57,12 +59,17 @@ function fakeSource(initial: SlotObservation | null) {
     listeners,
     /** A report: `fresh` unless said otherwise. */
     report(slots: SlotDetail[], fresh = true) {
-      current = { slots, fresh };
+      current = { slots, fresh, printActive };
       for (const listener of [...listeners]) listener(current);
+    },
+    /** The printer begins or ends a print: said by the reports from now on. */
+    printing(active: boolean) {
+      printActive = active;
+      if (current) current = { ...current, printActive };
     },
     /** A report the watcher misses (the simulation is polled once a second). */
     replace(slots: SlotDetail[]) {
-      current = { slots, fresh: true };
+      current = { slots, fresh: true, printActive };
     },
   };
 }
@@ -109,6 +116,10 @@ async function setup(
     answer?: (input: WriteSlotInput) => Promise<SlotWriteResult>;
     appOff?: boolean;
     log?: typeof silentLogger;
+    /** The printer works on a print (`SlotObservation.printActive`). */
+    printActive?: boolean;
+    /** The slots the running print's record maps a filament to (`PrintHistory.printsFrom`). */
+    printsFrom?: (amsId: number, trayId: number) => boolean;
   } = {},
 ) {
   const db = options.db ?? openDatabase(':memory:');
@@ -125,7 +136,11 @@ async function setup(
     freshMaxAgeMs: 0,
   });
   if (!options.appOff) await spools.refresh();
-  const feed = fakeSource(options.slots === null ? null : { slots: options.slots ?? SLOTS, fresh: true });
+  const feed = fakeSource(
+    options.slots === null
+      ? null
+      : { slots: options.slots ?? SLOTS, fresh: true, printActive: options.printActive ?? false },
+  );
   const { control, calls } = fakeControl(options.answer ?? (() => Promise.resolve(written)));
   const service = createSlotService({
     db,
@@ -135,6 +150,7 @@ async function setup(
     log: options.log ?? silentLogger,
     now: () => new Date('2026-12-18T12:00:02Z'),
     readOnly: options.readOnly,
+    printsFrom: options.printsFrom,
   });
   const events: SlotEvent[] = [];
   /** The lists sent because only the copy changed (event `null`). */
@@ -336,6 +352,233 @@ describe('assigning a slot with an original Bambu spool', () => {
     const result = await service.assign(at(255, 254), WHITE);
     expect(result.slot.assignment).toMatchObject({ spool_id: WHITE, source: 'manual' });
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('assigning during a print (to-do print-multi-spool-runout, decision 3)', () => {
+  /** The slot the printer feeds from: third-party PLA with the filament ID `GFL99`, as the fake app's Grey has it. */
+  const feeding = (change: Partial<SlotDetail> = {}) => slot(0, 0, { state: 27, in_use: true, ...change });
+
+  it('takes a spool with the slot’s material and filament ID into the slot the print feeds from, and writes nothing', async () => {
+    const { service, calls, events } = await setup({ slots: [feeding(), slot(255, 254)], printActive: true });
+    expect(service.feedsPrint(at(0, 0))).toBe(true);
+    expect(() => service.requireFitsPrint(at(0, 0), GREY)).not.toThrow();
+
+    const result = await service.assign(at(0, 0), GREY);
+
+    expect(calls).toEqual([]);
+    expect(result.k_profile).toBeNull();
+    expect(result.slot).toMatchObject({
+      in_use: true,
+      assignment: { spool_id: GREY, source: 'manual', assigned_at: '2026-12-18T12:00:02Z', cali_idx: null },
+      spool: { id: GREY },
+    });
+    expect(events).toEqual([
+      { kind: 'assigned', ams_id: 0, tray_id: 0, spool_id: GREY, source: 'manual', reason: null },
+    ]);
+    // After a scan it is kept as such.
+    const scanned = await setup({ slots: [feeding()], printActive: true });
+    const viaScan = await scanned.service.assign(at(0, 0), GREY, { source: 'scan' });
+    expect(viaScan.slot.assignment?.source).toBe('scan');
+    expect(scanned.calls).toEqual([]);
+  });
+
+  it('compares material and filament ID only, whatever the case and the colour', async () => {
+    const lower = feeding({ tray_type: 'pla ', tray_info_idx: ' gfl99', tray_color: '000000FF' });
+    const { service, calls } = await setup({ slots: [lower], printActive: true });
+    expect((await service.assign(at(0, 0), GREY)).slot.assignment?.spool_id).toBe(GREY);
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses any other spool with what the slot is set to, in English and German, and assigns nothing', async () => {
+    const { service, calls, events } = await setup({ slots: [feeding(), slot(255, 254)], printActive: true });
+
+    const refused = await rejection(service.assign(at(0, 0), PETG));
+    expect(refused.status).toBe(409);
+    expect(text(refused)).toBe(
+      'A print is running from this slot, so the bridge writes nothing to it now. During the print it takes only a ' +
+        'spool with the material and filament ID the slot is set to (PLA, GFL99); this spool has PETG, GFG99. Use ' +
+        'a matching spool, or assign this one after the print.',
+    );
+    expect(refused.text(API_MESSAGES.de)).toContain(
+      'Während des Drucks nimmt es nur eine Spule mit dem Material und der Filament-ID, auf die das Fach ' +
+        'eingestellt ist (PLA, GFL99); diese Spule hat PETG, GFG99.',
+    );
+    // The same material with another filament ID is another setting.
+    const white = await rejection(service.assign(at(0, 0), WHITE));
+    expect(text(white)).toContain('(PLA, GFL99); this spool has PLA, GFA00');
+    // The same words before a slot is set by hand (the load window).
+    const early = await rejection(() => service.requireFitsPrint(at(0, 0), PETG));
+    expect(text(early)).toBe(text(refused));
+    expect(calls).toEqual([]);
+    expect(events).toEqual([]);
+    expect(service.list().slots[0]?.assignment).toBeNull();
+  });
+
+  it('refuses when the printer names no material or filament ID for the slot, or the spool has none', async () => {
+    const unset = feeding({ tray_type: null, tray_info_idx: null });
+    const { service, calls, fake, spools } = await setup({ slots: [unset], printActive: true });
+    const refused = await rejection(service.assign(at(0, 0), GREY));
+    expect(refused.status).toBe(409);
+    expect(text(refused)).toContain('reports no material and filament ID for the slot');
+    expect(refused.text(API_MESSAGES.de)).toContain('kein Material und keine Filament-ID');
+
+    fake.controls.edit(GREY, {
+      attributes: { ...fake.controls.items()[GREY - 1]?.attributes, material: '' },
+    });
+    await spools.refresh();
+    expect(text(await rejection(service.assign(at(0, 0), GREY)))).toContain('has no material');
+    expect(calls).toEqual([]);
+  });
+
+  it('takes no spool into a slot of the print that is reported empty: the spool is pushed in first', async () => {
+    // The slot that ran out, before the refill; it may still name the values it was set to.
+    const ranOut = slot(0, 0, { state: 10, present: false });
+    const { service, events } = await setup({ slots: [ranOut], printsFrom: () => true });
+    const refused = await rejection(service.assign(at(0, 0), GREY));
+    expect(refused.status).toBe(409);
+    expect(text(refused)).toBe('There is no spool in this slot.');
+    expect(events).toEqual([]);
+  });
+
+  it('writes as ever: a slot the print does not feed from, and the loaded slot of a printer that does not print', async () => {
+    const other = await setup({ slots: [feeding(), slot(0, 1)], printActive: true });
+    expect(other.service.feedsPrint(at(0, 1))).toBe(false);
+    await other.service.assign(at(0, 1), PETG);
+    expect(other.calls).toHaveLength(1);
+
+    // Loaded but idle: the control decides, as before (it refuses the loaded slot).
+    const idle = await setup({ slots: [feeding()], printActive: false });
+    expect(idle.service.feedsPrint(at(0, 0))).toBe(false);
+    expect(() => idle.service.requireFitsPrint(at(0, 0), PETG)).not.toThrow();
+    await idle.service.assign(at(0, 0), PETG);
+    expect(idle.calls).toHaveLength(1);
+  });
+
+  it('counts every slot the running print maps a filament to, loaded right now or not', async () => {
+    // A two-colour print: slot 1 waits for its turn, and the printer reports no print state yet.
+    const { service, calls } = await setup({
+      slots: [feeding(), slot(0, 1)],
+      printsFrom: (amsId, trayId) => amsId === 0 && trayId === 1,
+    });
+    expect(service.feedsPrint(at(0, 1))).toBe(true);
+    expect(service.feedsPrint(at(0, 0))).toBe(false);
+
+    expect((await rejection(service.assign(at(0, 1), PETG))).status).toBe(409);
+    expect((await service.assign(at(0, 1), GREY)).k_profile).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('the external holder: the same rule, and no write', async () => {
+    const holder = slot(255, 254, { present: true, in_use: true });
+    const { service, calls } = await setup({ slots: [slot(0, 0), holder], printActive: true });
+    expect(service.feedsPrint(at(255, 254))).toBe(true);
+    expect((await rejection(service.assign(at(255, 254), PETG))).status).toBe(409);
+    expect((await service.assign(at(255, 254), GREY)).slot.assignment).toMatchObject({
+      spool_id: GREY,
+      source: 'manual',
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('a slot whose original Bambu spool the AMS has read goes by its spool ID during a print too', async () => {
+    const read = slot(0, 1, {
+      state: 27,
+      in_use: true,
+      bambu: true,
+      tray_uuid: WHITE_UUID,
+      tray_info_idx: 'GFL99',
+    });
+    const { service, calls } = await setup({ slots: [read], printActive: true });
+    expect(service.feedsPrint(at(0, 1))).toBe(false);
+    expect(text(await rejection(service.assign(at(0, 1), GREY)))).toContain('not this spool');
+    expect((await service.assign(at(0, 1), WHITE)).slot.assignment?.source).toBe('bambu');
+    expect(calls).toEqual([]);
+  });
+
+  it('keeps such an assignment while the slot still shows the Bambu spool before it, until the AMS reads the slot', async () => {
+    const { service, feed, events, calls } = await setup({ slots: [slot(0, 1)], printActive: true });
+    service.start();
+    // The spool before: an original Bambu spool the copy does not know, set to the generic PLA ID for the test.
+    const before = { bambu: true, tray_uuid: OTHER_UUID, tray_info_idx: 'GFL99' };
+    const report = (state: number, change: Partial<SlotDetail> = {}) =>
+      feed.report([slot(0, 1, { state, ...change })]);
+
+    // It ran out during the print: emptied, filled again and fed, without a read – the values of the spool before.
+    report(10, { present: false, tray_type: null, bambu: null });
+    report(27, { ...before, in_use: true });
+    expect(service.list().slots[0]).toMatchObject({ unverified: true, assignment: null });
+    expect(service.feedsPrint(at(0, 1))).toBe(true);
+
+    // The third-party spool pushed in fits what the slot is set to: assigned, nothing written.
+    await service.assign(at(0, 1), GREY);
+    expect(calls).toEqual([]);
+    // Ready without a read: the tag fields are still the old spool's, and end nothing.
+    report(11, { ...before });
+    report(11, { ...before });
+    expect(service.list().slots[0]?.assignment).toMatchObject({ spool_id: GREY, source: 'manual' });
+    expect(events.map((e) => e.kind)).toEqual(['assigned']);
+
+    // Pulled out, it is released as ever.
+    report(10, { present: false, tray_type: null, bambu: null });
+    expect(events.map((e) => [e.kind, e.reason])).toEqual([
+      ['assigned', null],
+      ['released', 'removed'],
+    ]);
+  });
+
+  it('an original Bambu spool swapped in keeps its own spool ID, and stays once the AMS has read it', async () => {
+    const { service, feed, events } = await setup({ slots: [slot(0, 1)], printActive: true });
+    service.start();
+    const before = { bambu: true, tray_uuid: OTHER_UUID, tray_info_idx: 'GFA00' };
+    const report = (state: number, change: Partial<SlotDetail> = {}) =>
+      feed.report([slot(0, 1, { state, ...change })]);
+    report(10, { present: false, tray_type: null, bambu: null });
+    report(27, { ...before, in_use: true });
+
+    // By hand an original Bambu spool goes into no AMS slot – but this one is in it, and the print feeds from it.
+    await service.assign(at(0, 1), WHITE);
+    expect(service.list().slots[0]?.assignment).toMatchObject({ spool_id: WHITE, source: 'bambu' });
+    report(11, { ...before });
+    expect(service.list().slots[0]?.assignment?.spool_id).toBe(WHITE);
+
+    // The print is over and the AMS reads the tag: the spool ID it shows is the one kept.
+    feed.printing(false);
+    report(5, { tray_type: null, bambu: null });
+    report(11, { bambu: true, tray_uuid: WHITE_UUID, tray_info_idx: 'GFA00' });
+    expect(service.list().slots[0]).toMatchObject({ unverified: false, assignment: { spool_id: WHITE } });
+    expect(events.map((e) => [e.kind, e.reason])).toEqual([['assigned', null]]);
+  });
+
+  it('a third-party spool assigned so gives way once the AMS reads an original Bambu spool there', async () => {
+    const { service, feed, events } = await setup({ slots: [slot(0, 1)], printActive: true });
+    service.start();
+    const before = { bambu: true, tray_uuid: WHITE_UUID, tray_info_idx: 'GFL99' };
+    const report = (state: number, change: Partial<SlotDetail> = {}) =>
+      feed.report([slot(0, 1, { state, ...change })]);
+    report(10, { present: false, tray_type: null, bambu: null });
+    report(27, { ...before, in_use: true });
+    await service.assign(at(0, 1), GREY);
+
+    feed.printing(false);
+    report(5, { tray_type: null, bambu: null });
+    report(11, { ...before });
+    expect(events.map((e) => [e.kind, e.spool_id, e.reason])).toEqual([
+      ['assigned', GREY, null],
+      ['released', GREY, 'bambu_spool'],
+      ['assigned', WHITE, null],
+    ]);
+  });
+
+  it('says of no slot that a print feeds from it without a fresh report, and never in the replay', async () => {
+    const stale = await setup({ slots: [feeding()], printActive: true });
+    stale.feed.report([feeding()], false);
+    expect(stale.service.feedsPrint(at(0, 0))).toBe(false);
+    expect(stale.service.feedsPrint(at(0, 3))).toBe(false);
+
+    const replay = await setup({ slots: [feeding()], printActive: true, readOnly: true });
+    expect(replay.service.feedsPrint(at(0, 0))).toBe(false);
+    expect(() => replay.service.requireFitsPrint(at(0, 0), PETG)).not.toThrow();
   });
 });
 

@@ -6,9 +6,12 @@ import {
   normalizeMaterial,
   rgbKey,
 } from '../../src/services/preflight/index.ts';
+import { formatPreflightWarning } from '../../src/services/preflight/check.ts';
 import { CLEAR_ALPHA_MAX } from '../../src/services/preflight/color.ts';
+import { warningKey } from '../../src/services/preflight/fingerprint.ts';
 import { CLEARLY_NEARER_GAP, CLEARLY_NEARER_RATIO } from '../../src/services/preflight/mapping.ts';
 import type { AmsTray, AmsUnit, ExternalSpool } from '../../src/shared/printer.ts';
+import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import type { ParsedFilament } from '../../src/shared/threemf.ts';
 
 function tray(slot: number, overrides: Partial<AmsTray> = {}): AmsTray {
@@ -697,6 +700,41 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
         estimated: false,
       },
     ]);
+  });
+
+  it('keeps a reserve of 20 g: a spool that just fits is warned about as tight, not short (owner, 2026-12-19)', () => {
+    const ams = [amsUnit(0, [tray(0, { material: 'PLA', color_hex: '#FFFFFF', bambu_spool: false })])];
+    const target = { kind: 'ams', unit: 0, slot: 0 } as const;
+    const lowWith = (remaining: number) =>
+      mapFilaments({
+        filaments: [filament(1, { type: 'PLA', color_hex: '#FFFFFF', used_grams: 180 })],
+        ams,
+        external_spool: null,
+        spools: [{ target, remaining_grams: remaining }],
+      }).warnings.filter((w) => w.code === 'low_filament');
+    const warning = { code: 'low_filament', scope: 'job', target, required_grams: 180, estimated: false };
+
+    // Short of the print itself: as ever, and never marked tight.
+    expect(lowWith(170)).toEqual([{ ...warning, remaining_grams: 170 }]);
+    // Enough by the numbers, less than 20 g to spare: tight.
+    expect(lowWith(180)).toEqual([{ ...warning, remaining_grams: 180, tight: true }]);
+    expect(lowWith(199.5)).toEqual([{ ...warning, remaining_grams: 199.5, tight: true }]);
+    // The reserve on top: nothing.
+    expect(lowWith(200)).toEqual([]);
+
+    const [short] = lowWith(170);
+    const [tight] = lowWith(190);
+    expect(formatPreflightWarning(short!, API_MESSAGES.en)).toBe(
+      'This print needs about 180 g, but only 170 g remain on the spool.',
+    );
+    expect(formatPreflightWarning(tight!, API_MESSAGES.en)).toBe(
+      'This print needs about 180 g and 190 g remain on the spool: that will be tight (less than 20 g to spare).',
+    );
+    expect(formatPreflightWarning(tight!, API_MESSAGES.de)).toBe(
+      'Dieser Druck braucht etwa 180 g, auf der Spule sind noch 190 g: Das wird knapp (weniger als 20 g Reserve).',
+    );
+    // Tight or short, it is the same warning for a release: its key names no grams.
+    expect(warningKey(tight!)).toBe(warningKey(short!));
   });
 
   it('gives no low-filament warning when the weight is unknown (to-do preflight-spool-remaining)', () => {

@@ -43,6 +43,8 @@ export const en = {
     notChecked: 'This job has not been checked yet. Look at its pre-flight check first, then release it.',
     runoutUnacknowledged:
       'A spool will probably run out during this job. Confirm the release to start it anyway: the spool can be swapped during the print.',
+    runoutTightUnacknowledged:
+      'A spool will probably get tight during this job: it has less than 20 g to spare. Confirm the release to start it anyway: the spool can be swapped during the print.',
     optionsChanged:
       'The print options of this job were changed since it was shown. Check the job and release it again.',
     editNeedsHold:
@@ -211,6 +213,10 @@ export const en = {
     bambuSpoolElsewhere:
       'This is an original Bambu spool: the AMS reads it by itself, so it goes into a slot only by being pushed in. By hand it can go only onto the external spool holder.',
     slotInUse: 'The printer is feeding filament from this slot right now. Unload it first.',
+    printFeedsMismatch: (slotSetting: string, spoolSetting: string) =>
+      `A print is running from this slot, so the bridge writes nothing to it now. During the print it takes only a spool with the material and filament ID the slot is set to (${slotSetting}); this spool has ${spoolSetting}. Use a matching spool, or assign this one after the print.`,
+    printFeedsUnknown:
+      'A print is running from this slot, so the bridge writes nothing to it now, and the printer reports no material and filament ID for the slot to compare the spool with. Assign the spool after the print.',
     slotEmpty: 'There is no spool in this slot.',
     slotNotReady: 'The AMS is still reading this slot. Wait a moment and try again.',
     spoolWithoutMaterial: (name: string) => `The spool “${name}” has no material. Set it in the app first.`,
@@ -326,6 +332,8 @@ export const en = {
         `Filament ${filamentId} asks for ${expected}, but the colour of the chosen slot is unknown.`,
       low_filament: (required: string, remaining: string) =>
         `This print needs about ${required} g, but only ${remaining} g remain on the spool.`,
+      low_filament_tight: (required: string, remaining: string) =>
+        `This print needs about ${required} g and ${remaining} g remain on the spool: that will be tight (less than 20 g to spare).`,
       external_spool_unverified:
         'The external spool holder has no sensor. Make sure the spool is loaded before starting.',
       external_spool_loaded:

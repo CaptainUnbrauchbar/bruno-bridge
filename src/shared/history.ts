@@ -52,7 +52,50 @@ export const RecordFilamentSchema = z
   .meta({ id: 'RecordFilament' });
 export type RecordFilament = z.infer<typeof RecordFilamentSchema>;
 
-/** One booking of a print: what it took of one filament, for the spool in its slot at the start (AP-34). */
+/** Why a segment closed before the print ended. */
+export const SEGMENT_ENDS = ['spool_change', 'runout'] as const;
+export type SegmentEnd = (typeof SEGMENT_ENDS)[number];
+
+const percent = () => z.number().min(0).max(100);
+
+/**
+ * One segment of a print (to-do `print-multi-spool-runout`): one spool – or none – in one slot the print feeds from,
+ * over a span of the print's progress. The segments of a slot follow each other without a gap from 0 %; the last one
+ * is open and lasts until the print ends.
+ */
+export const RecordSegmentSchema = z
+  .object({
+    slot: z.object({
+      ams_id: z.number().int().min(0).max(255),
+      tray_id: z.number().int().min(0).max(254),
+    }),
+    spool_id: z.number().int().positive().nullable().meta({
+      description: 'The spool of the app assigned to the slot over this span; `null`: none was',
+    }),
+    spool_name: z.string().nullable().meta({ description: 'Its name in the copy when the segment began' }),
+    from_percent: percent().meta({
+      description:
+        "The print's progress (the highest reported) when the segment began; 0 for the first of a slot",
+    }),
+    to_percent: percent().nullable().meta({
+      description: "The print's progress when it closed; `null`: open – it lasts until the print ends",
+    }),
+    opened_at: timestamp(),
+    closed_at: timestamp().nullable(),
+    ended_by: z
+      .enum(SEGMENT_ENDS)
+      .nullable()
+      .meta({
+        description:
+          '`spool_change`: the assignment of the slot changed (another spool, or none any more); `runout`: the ' +
+          'printer paused because the filament of this slot ran out (also set on a segment the change of the ' +
+          'spool had closed at that very progress). `null`: not closed – it ended with the print',
+      }),
+  })
+  .meta({ id: 'RecordSegment' });
+export type RecordSegment = z.infer<typeof RecordSegmentSchema>;
+
+/** One booking of a print: what it took of one filament from one spool (AP-34). */
 export const RecordBookingSchema = z
   .object({
     id: z.string().nullable().meta({
@@ -64,11 +107,38 @@ export const RecordBookingSchema = z
     slot: z
       .object({ ams_id: z.number().int().min(0).max(255), tray_id: z.number().int().min(0).max(254) })
       .nullable(),
-    spool_id: z.number().int().positive().nullable().meta({
-      description: 'The spool assigned to the slot at the start; `null`: none was – the usage has no spool',
-    }),
+    spool_id: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .meta({
+        description:
+          'The spool assigned to the slot over the span booked – at the start for a print without a spool change; ' +
+          '`null`: none was – the usage has no spool',
+      }),
     spool_name: z.string().nullable(),
-    grams: z.number().positive().meta({ description: 'What the print took, in g', example: 23.4 }),
+    grams: z.number().positive().meta({
+      description: "What the print took of this spool, in g: the span's part of the filament's usage",
+      example: 23.4,
+    }),
+    segment: z
+      .object({
+        from_percent: percent(),
+        to_percent: percent(),
+        runout: z.boolean().meta({
+          description:
+            'The span ended because the filament of the slot ran out (`ended_by` `runout` of its last segment), ' +
+            'and what followed in the slot was another spool or none: this spool may be empty',
+        }),
+      })
+      .optional()
+      .meta({
+        description:
+          "The span of the print's progress this booking covers: one segment of the slot, or several in a row " +
+          'with the same spool. Left out on a record from before the segments were kept (one booking per ' +
+          'filament, for the spool at the start)',
+      }),
     result: z
       .enum(BOOKING_RESULTS)
       .nullable()
@@ -104,9 +174,11 @@ export const RecordUsageSchema = z
         'was, when the print ended – the usage is only kept here and is never sent later',
     }),
     computed_at: timestamp(),
-    bookings: z
-      .array(RecordBookingSchema)
-      .meta({ description: 'One per filament the print used; empty when it used none' }),
+    bookings: z.array(RecordBookingSchema).meta({
+      description:
+        'One per filament the print used and spool it came from: one per filament for a print without a spool ' +
+        'change, one more for every further spool in its slot; empty when it used none',
+    }),
   })
   .meta({ id: 'RecordUsage' });
 export type RecordUsage = z.infer<typeof RecordUsageSchema>;
@@ -167,6 +239,13 @@ export const PrintRecordSchema = z
     filaments: z.array(RecordFilamentSchema).meta({
       description:
         'Per filament of the file its estimate and the slot and spool at the start; empty from the screen',
+    }),
+    segments: z.array(RecordSegmentSchema).meta({
+      description:
+        'Per slot the print feeds from, which spool was in it over which span of the progress: one open segment ' +
+        'per slot for a print without a spool change, one more for every change of the assignment or run-out ' +
+        'while it ran. Empty from the screen, for a job that never got its start command, and for a record ' +
+        'from before the segments were kept',
     }),
     energy_wh: z
       .number()

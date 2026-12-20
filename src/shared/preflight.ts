@@ -222,6 +222,15 @@ export const PreflightWarningSchema = z
     required_grams: z.number().min(0).optional(),
     remaining_grams: z.number().min(0).optional(),
     estimated: z.boolean().optional(),
+    tight: z
+      .literal(true)
+      .optional()
+      .meta({
+        description:
+          'With `low_filament`: the spool has enough for the job by the numbers (`remaining_grams` is not below ' +
+          '`required_grams`), but less than the reserve of 20 g beyond it – tight, not short. Left out when the ' +
+          'spool is short of the job itself',
+      }),
   })
   .meta({ id: 'PreflightWarning' });
 export type PreflightWarning = z.infer<typeof PreflightWarningSchema>;

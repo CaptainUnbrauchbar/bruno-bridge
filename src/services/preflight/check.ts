@@ -315,7 +315,10 @@ export function formatPreflightWarning(warning: PreflightWarning, m: ApiMessages
     case 'color_unknown':
       return t.color_unknown(String(warning.filament_id ?? '?'), warning.expected ?? '?');
     case 'low_filament':
-      return t.low_filament(String(warning.required_grams ?? '?'), String(warning.remaining_grams ?? '?'));
+      return (warning.tight === true ? t.low_filament_tight : t.low_filament)(
+        String(warning.required_grams ?? '?'),
+        String(warning.remaining_grams ?? '?'),
+      );
     case 'external_spool_unverified':
       return t.external_spool_unverified;
     case 'external_spool_loaded':

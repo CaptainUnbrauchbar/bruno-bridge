@@ -377,9 +377,19 @@ export function gramsByTarget(
 }
 
 /**
- * Warns (`low_filament`, never a blocker) about a slot whose spool has less left than the job takes from it, all its
- * filaments mapped there together: from the copy's weight (`spools`, exact as far as the app knows) when there is
- * one, else from a Bambu spool's own estimate (`estimated: true`). An unknown weight gives no warning.
+ * The reserve a spool should keep beyond what a job takes from it, in grams (owner, 2026-12-19, decision 5 of to-do
+ * `print-multi-spool-runout`): the slicer's grams and the weight the app knows are both estimates, so a spool with
+ * less than this to spare is warned about as tight – by the pre-flight's `low_filament` and by the run-out forecast
+ * of a release (`forecastRunout`) alike.
+ */
+export const LOW_FILAMENT_BUFFER_GRAMS = 20;
+
+/**
+ * Warns (`low_filament`, never a blocker) about a slot whose spool has less left than the job takes from it plus the
+ * reserve (`LOW_FILAMENT_BUFFER_GRAMS`), all its filaments mapped there together: from the copy's weight (`spools`,
+ * exact as far as the app knows) when there is one, else from a Bambu spool's own estimate (`estimated: true`).
+ * `tight: true` marks the spool that has enough by the numbers and only the reserve is short; without it the spool is
+ * short of the job itself. An unknown weight gives no warning.
  */
 function checkRemainingWarnings(
   entries: readonly FilamentMappingEntry[],
@@ -389,13 +399,14 @@ function checkRemainingWarnings(
 ): void {
   for (const [, { target, grams }] of gramsByTarget(entries)) {
     const known = knownRemainingGrams(target, ams, spools);
-    if (known !== null && grams > known.grams) {
+    if (known !== null && grams + LOW_FILAMENT_BUFFER_GRAMS > known.grams) {
       warnings.push({
         code: 'low_filament',
         target,
         required_grams: Math.round(grams * 100) / 100,
         remaining_grams: Math.round(known.grams * 100) / 100,
         estimated: known.estimated,
+        ...(grams <= known.grams ? { tight: true } : {}),
       });
     }
   }

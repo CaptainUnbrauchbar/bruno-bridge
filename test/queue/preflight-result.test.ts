@@ -205,6 +205,7 @@ describe('preflight_result on jobs', () => {
       [17, 'job_print_error'],
       [18, 'slot_cali_nozzle'],
       [19, 'job_queue_indexes'],
+      [20, 'print_record_segments'],
     ]);
     openApp();
 

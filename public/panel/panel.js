@@ -127,6 +127,7 @@ import {
   refusedReleaseJob,
   runoutRefusal,
   runoutLines,
+  runoutTitle,
   RELEASE_REFUSED_INERT_MS,
   releaseInert,
   jobRetry,
@@ -3267,7 +3268,7 @@ function renderJobWork(job, name) {
     // What will likely run out, one line per spool (slot, material, what is left, what the queue needs), in the
     // warning tone; that it can be swapped during the print; "Release anyway" on the left, "Cancel" on the right.
     setLed(led, '', '');
-    $('mj-work-title').textContent = t.runoutTitle;
+    $('mj-work-title').textContent = runoutTitle(work.runout, t);
     error.hidden = false;
     error.replaceChildren(
       ...runoutLines(work.runout, work.shownJob ?? job, t, lang, latestSnapshot).map((line) => {

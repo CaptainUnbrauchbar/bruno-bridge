@@ -1,0 +1,369 @@
+// The segments of a print (to-do `print-multi-spool-runout`): which spool was in a slot over which span of the
+// progress, how a change of the assignment and a run-out close one and open the next, which slot a run-out names,
+// and the spans the bookings are split by.
+
+import { describe, expect, it } from 'vitest';
+import {
+  followAssignment,
+  markRunout,
+  runoutSlot,
+  segmentsAtStart,
+  slotOfRunoutHms,
+  usageSpans,
+  type RunoutLook,
+  type SegmentSlot,
+  type SegmentSpool,
+} from '../../src/services/history/segments.ts';
+import { emptyReading } from '../../src/services/printer/source.ts';
+import type { RecordFilament, RecordSegment } from '../../src/shared/history.ts';
+import type { AmsTray, AmsUnit, ExternalSpool } from '../../src/shared/printer.ts';
+
+const A1: SegmentSlot = { ams_id: 0, tray_id: 0 };
+const A2: SegmentSlot = { ams_id: 0, tray_id: 1 };
+const EXT: SegmentSlot = { ams_id: 255, tray_id: 254 };
+const T0 = '2026-12-20T10:00:00Z';
+const T1 = '2026-12-20T10:30:00Z';
+const T2 = '2026-12-20T10:45:00Z';
+
+const filament = (id: number, slot: SegmentSlot | null, spoolId: number | null): RecordFilament => ({
+  filament_id: id,
+  type: 'PLA',
+  color_hex: '#FFFFFF',
+  grams: 100,
+  meters: 30,
+  slot,
+  spool_id: spoolId,
+  spool_name: spoolId === null ? null : `Spool ${spoolId}`,
+});
+
+const spool = (id: number): SegmentSpool => ({ id, name: `Spool ${id}` });
+/** The assignment of the slots: A1 as given, every other slot without a spool. */
+const a1Holds = (held: SegmentSpool) => (slot: SegmentSlot) => (slot.tray_id === 0 ? held : null);
+
+/** `[spool, from, to, ended_by]` of the segments of a slot. */
+const rows = (segments: readonly RecordSegment[], slot: SegmentSlot = A1) =>
+  segments
+    .filter((s) => s.slot.ams_id === slot.ams_id && s.slot.tray_id === slot.tray_id)
+    .map((s) => [s.spool_id, s.from_percent, s.to_percent, s.ended_by]);
+
+const start = (spoolId: number | null = 7): RecordSegment[] =>
+  segmentsAtStart([filament(1, A1, spoolId)], T0);
+
+describe('the segments a record begins with', () => {
+  it('one open segment per slot of the mapping, from 0 %, with the spool at the start', () => {
+    const segments = segmentsAtStart(
+      [filament(1, A1, 7), filament(2, A2, null), filament(3, A1, 7), filament(4, null, null)],
+      T0,
+    );
+    expect(segments).toEqual([
+      {
+        slot: A1,
+        spool_id: 7,
+        spool_name: 'Spool 7',
+        from_percent: 0,
+        to_percent: null,
+        opened_at: T0,
+        closed_at: null,
+        ended_by: null,
+      },
+      {
+        slot: A2,
+        spool_id: null,
+        spool_name: null,
+        from_percent: 0,
+        to_percent: null,
+        opened_at: T0,
+        closed_at: null,
+        ended_by: null,
+      },
+    ]);
+  });
+
+  it('none for a print without a mapped filament', () => {
+    expect(segmentsAtStart([filament(1, null, null)], T0)).toEqual([]);
+    expect(segmentsAtStart([], T0)).toEqual([]);
+  });
+});
+
+describe('a change of the assignment', () => {
+  it('changes nothing while the slot holds the spool of its open segment', () => {
+    expect(followAssignment(start(), a1Holds(spool(7)), 40, T1)).toBeNull();
+    expect(followAssignment(start(null), a1Holds(null), 40, T1)).toBeNull();
+  });
+
+  it('closes the open segment at the progress and opens one for the new spool', () => {
+    const next = followAssignment(start(), a1Holds(spool(9)), 62, T1);
+    expect(next).toEqual([
+      expect.objectContaining({
+        spool_id: 7,
+        from_percent: 0,
+        to_percent: 62,
+        closed_at: T1,
+        ended_by: 'spool_change',
+      }),
+      {
+        slot: A1,
+        spool_id: 9,
+        spool_name: 'Spool 9',
+        from_percent: 62,
+        to_percent: null,
+        opened_at: T1,
+        closed_at: null,
+        ended_by: null,
+      },
+    ]);
+  });
+
+  it('never changes the list it was given', () => {
+    const before = start();
+    const copy = structuredClone(before);
+    followAssignment(before, a1Holds(spool(9)), 62, T1);
+    markRunout(before, A1, 62, T1);
+    expect(before).toEqual(copy);
+  });
+
+  it('at 0 %, before the print began: the open segment takes the new spool in place', () => {
+    const next = followAssignment(start(), a1Holds(spool(9)), 0, T1);
+    expect(rows(next ?? [])).toEqual([[9, 0, null, null]]);
+    expect(next?.[0]).toMatchObject({ spool_name: 'Spool 9', opened_at: T1 });
+  });
+
+  it('at 100 %: the first spool keeps the whole print, the new one opens with nothing to book', () => {
+    const next = followAssignment(start(), a1Holds(spool(9)), 100, T1) ?? [];
+    expect(rows(next)).toEqual([
+      [7, 0, 100, 'spool_change'],
+      [9, 100, null, null],
+    ]);
+    expect(usageSpans(next, A1, 100)).toEqual([
+      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 100, runout: false },
+    ]);
+  });
+
+  it('two changes in one slot: three segments without a gap', () => {
+    const second = followAssignment(start(), a1Holds(spool(9)), 30, T1) ?? [];
+    const third = followAssignment(second, a1Holds(spool(11)), 75, T2) ?? [];
+    expect(rows(third)).toEqual([
+      [7, 0, 30, 'spool_change'],
+      [9, 30, 75, 'spool_change'],
+      [11, 75, null, null],
+    ]);
+  });
+
+  it('a slot left empty: a segment without a spool, until the print ends', () => {
+    const next = followAssignment(start(), a1Holds(null), 40, T1) ?? [];
+    expect(rows(next)).toEqual([
+      [7, 0, 40, 'spool_change'],
+      [null, 40, null, null],
+    ]);
+  });
+
+  it('taken out and another pushed in during one pause: the empty moment leaves no segment', () => {
+    const emptied = followAssignment(start(), a1Holds(null), 40, T1) ?? [];
+    const filled = followAssignment(emptied, a1Holds(spool(9)), 40, T2) ?? [];
+    expect(rows(filled)).toEqual([
+      [7, 0, 40, 'spool_change'],
+      [9, 40, null, null],
+    ]);
+  });
+
+  it('follows each slot of the print on its own, and no other slot', () => {
+    const segments = segmentsAtStart([filament(1, A1, 7), filament(2, A2, 8)], T0);
+    const holds = (slot: SegmentSlot) => (slot.tray_id === 0 ? spool(7) : spool(12));
+    const next = followAssignment(segments, holds, 50, T1) ?? [];
+    expect(rows(next, A1)).toEqual([[7, 0, null, null]]);
+    expect(rows(next, A2)).toEqual([
+      [8, 0, 50, 'spool_change'],
+      [12, 50, null, null],
+    ]);
+  });
+
+  it('keeps the progress within 0 to 100 and takes one that is not a number as 0', () => {
+    expect(rows(followAssignment(start(), a1Holds(spool(9)), 140, T1) ?? [])).toEqual([
+      [7, 0, 100, 'spool_change'],
+      [9, 100, null, null],
+    ]);
+    expect(rows(followAssignment(start(), a1Holds(spool(9)), Number.NaN, T1) ?? [])).toEqual([
+      [9, 0, null, null],
+    ]);
+  });
+});
+
+describe('a run-out', () => {
+  it('closes the open segment as run out and goes on with the same spool, which is still assigned', () => {
+    const next = markRunout(start(), A1, 62, T1) ?? [];
+    expect(rows(next)).toEqual([
+      [7, 0, 62, 'runout'],
+      [7, 62, null, null],
+    ]);
+    expect(next[0]).toMatchObject({ closed_at: T1 });
+  });
+
+  it('is marked once while the printer keeps reporting it during the pause', () => {
+    const once = markRunout(start(), A1, 62, T1) ?? [];
+    expect(markRunout(once, A1, 62, T2)).toBeNull();
+  });
+
+  it('then another spool: the old one ends in the run-out, the new one begins there', () => {
+    const marked = markRunout(start(), A1, 62, T1) ?? [];
+    const emptied = followAssignment(marked, a1Holds(null), 62, T1) ?? [];
+    const swapped = followAssignment(emptied, a1Holds(spool(9)), 62, T2) ?? [];
+    expect(rows(swapped)).toEqual([
+      [7, 0, 62, 'runout'],
+      [9, 62, null, null],
+    ]);
+    // The printer still shows the code until the print goes on: nothing is marked onto the new spool.
+    expect(markRunout(swapped, A1, 62, T2)).toBeNull();
+  });
+
+  it('seen after the AMS reported the slot empty: the mark goes onto the segment the change closed', () => {
+    const emptied = followAssignment(start(), a1Holds(null), 62, T1) ?? [];
+    expect(rows(emptied)[0]).toEqual([7, 0, 62, 'spool_change']);
+    const marked = markRunout(emptied, A1, 62, T2) ?? [];
+    expect(rows(marked)).toEqual([
+      [7, 0, 62, 'runout'],
+      [null, 62, null, null],
+    ]);
+    // And when the new spool was assigned before the code was seen at all.
+    const swapped = followAssignment(emptied, a1Holds(spool(9)), 62, T2) ?? [];
+    expect(rows(markRunout(swapped, A1, 62, T2) ?? [])).toEqual([
+      [7, 0, 62, 'runout'],
+      [9, 62, null, null],
+    ]);
+  });
+
+  it('followed by the same spool pushed in again: its segments stay one span for the booking', () => {
+    const marked = markRunout(start(), A1, 62, T1) ?? [];
+    const emptied = followAssignment(marked, a1Holds(null), 62, T1) ?? [];
+    const again = followAssignment(emptied, a1Holds(spool(7)), 62, T2) ?? [];
+    expect(rows(again)).toEqual([
+      [7, 0, 62, 'runout'],
+      [7, 62, null, null],
+    ]);
+    expect(usageSpans(again, A1, 100)).toEqual([
+      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 100, runout: false },
+    ]);
+  });
+
+  it('a second one later in the print is marked again', () => {
+    const first = markRunout(start(), A1, 30, T1) ?? [];
+    const second = markRunout(first, A1, 80, T2) ?? [];
+    expect(rows(second)).toEqual([
+      [7, 0, 30, 'runout'],
+      [7, 30, 80, 'runout'],
+      [7, 80, null, null],
+    ]);
+  });
+
+  it('at 0 %, before anything was printed: marked once all the same', () => {
+    const marked = markRunout(start(), A1, 0, T1) ?? [];
+    expect(rows(marked)).toEqual([
+      [7, 0, 0, 'runout'],
+      [7, 0, null, null],
+    ]);
+    expect(markRunout(marked, A1, 0, T2)).toBeNull();
+  });
+
+  it('marks nothing in a slot that held no spool, or that the print does not feed from', () => {
+    expect(markRunout(start(null), A1, 40, T1)).toBeNull();
+    expect(markRunout(start(), A2, 40, T1)).toBeNull();
+    const emptied = followAssignment(start(), a1Holds(null), 40, T1) ?? [];
+    // The slot was empty over a span already: this is no run-out of the spool before it.
+    expect(markRunout(emptied, A1, 55, T2)).toBeNull();
+  });
+});
+
+describe('the slot of a run-out', () => {
+  const tray = (slot: number, inUse: boolean): AmsTray =>
+    ({ slot, present: true, in_use: inUse }) as unknown as AmsTray;
+  const unit = (id: number, feeding: number | null): AmsUnit =>
+    ({ id, trays: [0, 1, 2, 3].map((slot) => tray(slot, slot === feeding)) }) as unknown as AmsUnit;
+  const look = (values: Partial<RunoutLook>): RunoutLook => ({
+    ...emptyReading(null),
+    state: 'paused',
+    print_error: null,
+    hms: [],
+    ams: [unit(0, null)],
+    external_spool: null,
+    ...values,
+  });
+  const hms = (code: string) => [{ code, severity: 'serious' }] as RunoutLook['hms'];
+  /** `0700-8011`: a run-out as `print_error` names it. */
+  const RUNOUT = 0x0700_8011;
+
+  it('reads the unit and the slot of an HMS run-out entry', () => {
+    expect(slotOfRunoutHms('0700-2000-0002-0001')).toEqual({ ams_id: 0, tray_id: 0 });
+    expect(slotOfRunoutHms('0701-2300-0002-0001')).toEqual({ ams_id: 1, tray_id: 3 });
+    expect(slotOfRunoutHms('07FF-2000-0002-0001')).toEqual(EXT);
+    expect(slotOfRunoutHms('1800-2000-0002-0001')).toEqual({ ams_id: 128, tray_id: 0 });
+    expect(slotOfRunoutHms('0700-2000-0002-0002')).toBeNull();
+    expect(slotOfRunoutHms('0300-9600-0003-0001')).toBeNull();
+  });
+
+  it('names the slot of the HMS entry, when the print feeds from it', () => {
+    expect(runoutSlot(look({ hms: hms('0700-2100-0002-0001') }), [A1, A2])).toEqual(A2);
+    expect(runoutSlot(look({ hms: hms('07FF-2000-0002-0001') }), [EXT])).toEqual(EXT);
+  });
+
+  it('else the slot the printer feeds from, else the only slot of the print', () => {
+    expect(runoutSlot(look({ print_error: RUNOUT, ams: [unit(0, 1)] }), [A1, A2])).toEqual(A2);
+    const external = { in_use: true } as unknown as ExternalSpool;
+    expect(runoutSlot(look({ print_error: RUNOUT, external_spool: external }), [A1, EXT])).toEqual(EXT);
+    expect(runoutSlot(look({ print_error: RUNOUT }), [A1])).toEqual(A1);
+    // Two slots and nothing that tells them apart: none is marked.
+    expect(runoutSlot(look({ print_error: RUNOUT }), [A1, A2])).toBeNull();
+    // The entry names a slot the print does not use, and nothing feeds: the only slot of the print.
+    expect(runoutSlot(look({ hms: hms('0700-2300-0002-0001') }), [A1])).toEqual(A1);
+  });
+
+  it('names none unless the printer is paused for a run-out', () => {
+    expect(runoutSlot(look({ state: 'printing', print_error: RUNOUT }), [A1])).toBeNull();
+    expect(runoutSlot(look({}), [A1])).toBeNull();
+    // A pause for another reason: a plate warning, a filament prompt of the external holder.
+    expect(runoutSlot(look({ print_error: 0x0500_8051 }), [A1])).toBeNull();
+    expect(runoutSlot(look({ print_error: 0x07ff_c006 }), [A1])).toBeNull();
+    expect(runoutSlot(look({ print_error: RUNOUT }), [])).toBeNull();
+  });
+});
+
+describe('the spans of a slot for the bookings', () => {
+  it('one span for a print without a change, cut at how far it got', () => {
+    expect(usageSpans(start(), A1, 100)).toEqual([
+      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 100, runout: false },
+    ]);
+    expect(usageSpans(start(), A1, 40)[0]).toMatchObject({ from_percent: 0, to_percent: 40 });
+  });
+
+  it('none when nothing was printed, and for a slot without segments', () => {
+    expect(usageSpans(start(), A1, 0)).toEqual([]);
+    expect(usageSpans(start(), A2, 100)).toEqual([]);
+    expect(usageSpans([], A1, 100)).toEqual([]);
+  });
+
+  it('one per spool, the run-out marked on the span it ended', () => {
+    const marked = markRunout(start(), A1, 62, T1) ?? [];
+    const swapped = followAssignment(marked, a1Holds(spool(9)), 62, T2) ?? [];
+    expect(usageSpans(swapped, A1, 100)).toEqual([
+      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 62, runout: true },
+      { spool_id: 9, spool_name: 'Spool 9', from_percent: 62, to_percent: 100, runout: false },
+    ]);
+  });
+
+  it('a print that ended before a later segment began leaves that one out', () => {
+    const swapped = followAssignment(start(), a1Holds(spool(9)), 62, T1) ?? [];
+    // The stop reported less than the highest progress: the record keeps the highest, so this cannot be below 62 –
+    // and if it ever were, the first spool gets what there is.
+    expect(usageSpans(swapped, A1, 50)).toEqual([
+      { spool_id: 7, spool_name: 'Spool 7', from_percent: 0, to_percent: 50, runout: false },
+    ]);
+  });
+
+  it('a span without a spool stays between two spools', () => {
+    const emptied = followAssignment(start(), a1Holds(null), 20, T1) ?? [];
+    const filled = followAssignment(emptied, a1Holds(spool(9)), 50, T2) ?? [];
+    expect(usageSpans(filled, A1, 100).map((s) => [s.spool_id, s.from_percent, s.to_percent])).toEqual([
+      [7, 0, 20],
+      [null, 20, 50],
+      [9, 50, 100],
+    ]);
+  });
+});

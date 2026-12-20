@@ -465,6 +465,380 @@ describe('the record of a queue job', () => {
   });
 });
 
+describe('the segments of a print (to-do print-multi-spool-runout)', () => {
+  /** `[tray, spool, from, to, ended_by]` of a job's segments. */
+  const segments = (id: number) =>
+    history
+      .byJob(id)
+      ?.segments.map((s) => [s.slot.tray_id, s.spool_id, s.from_percent, s.to_percent, s.ended_by]);
+  /** The spool in a slot changes and the slot assignment tells of it, as `src/index.ts` wires it. */
+  function swap(amsId: number, trayId: number, spoolId: number, name: string): void {
+    putSpool(amsId, trayId, spoolId, name);
+    history.slotsChanged();
+  }
+  function empty(amsId: number, trayId: number): void {
+    createSlotAssignmentStore(db).remove(amsId, trayId);
+    history.slotsChanged();
+  }
+  /** `0700-8011`: the AMS's run-out as `print_error`. */
+  const RUNOUT = 0x0700_8011;
+  /** The printer pauses for a run-out at the progress it has reached. */
+  function runout(percent: number): void {
+    reading = { ...reading, state: 'paused', print_error: RUNOUT };
+    report('PAUSE', 'ref', { progress_percent: percent });
+  }
+  function resume(percent: number): void {
+    reading = { ...reading, state: 'printing', print_error: null };
+    report('RUNNING', 'ref', { progress_percent: percent });
+  }
+
+  it('begins with one open segment per slot of the mapping, with the spool at the start', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+
+    const begun = history.byJob(id);
+    expect(begun?.segments).toEqual([
+      {
+        slot: { ams_id: 0, tray_id: 2 },
+        spool_id: 7,
+        spool_name: 'PLA Basic White',
+        from_percent: 0,
+        to_percent: null,
+        opened_at: begun?.sent_at,
+        closed_at: null,
+        ended_by: null,
+      },
+      expect.objectContaining({ slot: { ams_id: 0, tray_id: 0 }, spool_id: null, from_percent: 0 }),
+    ]);
+    expect(history.printsFrom(0, 2)).toBe(true);
+    expect(history.printsFrom(0, 0)).toBe(true);
+    expect(history.printsFrom(0, 1)).toBe(false);
+    expect(history.printsFrom(255, 254)).toBe(false);
+  });
+
+  it('a print without a change keeps its one segment per slot to the end', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 50 });
+    history.slotsChanged();
+    report('FINISH');
+
+    expect(segments(id)).toEqual([
+      [2, 7, 0, null, null],
+      [0, null, 0, null, null],
+    ]);
+    // The print is over: no slot is a print's any more.
+    expect(history.printsFrom(0, 2)).toBe(false);
+  });
+
+  it('closes a segment at the progress of the moment when the spool of a slot changes', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 40 });
+    // The printer has gone on since the queue last looked: the progress is read at the change.
+    reading = { ...reading, job: { ...jobReading(), ...reading.job, progress_percent: 62 } };
+    swap(0, 2, 9, 'PLA Matte Grey');
+
+    expect(segments(id)).toEqual([
+      [2, 7, 0, 62, 'spool_change'],
+      [0, null, 0, null, null],
+      [2, 9, 62, null, null],
+    ]);
+    expect(history.byJob(id)).toMatchObject({ progress_percent: 62 });
+    expect(history.byJob(id)?.segments.at(-1)).toMatchObject({ spool_name: 'PLA Matte Grey' });
+    // The spool at the start stays what it was.
+    expect(history.byJob(id)?.filaments[0]).toMatchObject({ spool_id: 7 });
+    // Told again without a change: nothing new.
+    history.slotsChanged();
+    expect(segments(id)).toHaveLength(3);
+  });
+
+  it('a change before the printer shows the print counts from 0 %, whatever the last print left at 100 %', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    report('FINISH', 'old', { progress_percent: 100 });
+    report('IDLE', null);
+    const id = sendStart();
+    // The start command is out, the printer still shows the print before it.
+    swap(0, 2, 9, 'PLA Matte Grey');
+
+    expect(segments(id)).toEqual([
+      [2, 9, 0, null, null],
+      [0, null, 0, null, null],
+    ]);
+  });
+
+  it('two changes in one slot, and a slot left empty', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    putSpool(0, 0, 8, 'PETG Black');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 30 });
+    swap(0, 2, 9, 'PLA Matte Grey');
+    report('RUNNING', 'ref', { progress_percent: 70 });
+    swap(0, 2, 11, 'PLA Silk Gold');
+    empty(0, 0);
+    report('FINISH');
+
+    expect(segments(id)).toEqual([
+      [2, 7, 0, 30, 'spool_change'],
+      [0, 8, 0, 70, 'spool_change'],
+      [2, 9, 30, 70, 'spool_change'],
+      [2, 11, 70, null, null],
+      [0, null, 70, null, null],
+    ]);
+  });
+
+  it('a spool moved to another slot of the print ends there and begins here', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 25 });
+    // The slot assignment moves the spool: it leaves slot 2.
+    swap(0, 0, 7, 'PLA Basic White');
+
+    expect(segments(id)).toEqual([
+      [2, 7, 0, 25, 'spool_change'],
+      [0, null, 0, 25, 'spool_change'],
+      [2, null, 25, null, null],
+      [0, 7, 25, null, null],
+    ]);
+  });
+
+  it('a run-out closes the segment of the slot that ran out, once; another spool begins the next', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    report('IDLE', null);
+    queue.confirmPlate();
+    const job = queue.add({
+      filename: 'one.gcode.3mf',
+      filePath: 'files/one.gcode.3mf',
+      plate: 1,
+      metadata: { filaments: [FILAMENTS[0] as ParsedFilament] },
+    });
+    queue.setPreflight(job.id, 'passed', {
+      use_ams: true,
+      ams_mapping: [2],
+      ams_mapping2: [{ ams_id: 0, slot_id: 2 }],
+    });
+    queue.release(job.id);
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 61 });
+    runout(62);
+    expect(segments(id)).toEqual([
+      [2, 7, 0, 62, 'runout'],
+      [2, 7, 62, null, null],
+    ]);
+    // The printer keeps saying so while it waits.
+    runout(62);
+    runout(62);
+    expect(segments(id)).toHaveLength(2);
+
+    // The AMS reports the slot empty, then a person assigns the new spool; the code still shows.
+    empty(0, 2);
+    swap(0, 2, 9, 'PLA Matte Grey');
+    runout(62);
+    expect(segments(id)).toEqual([
+      [2, 7, 0, 62, 'runout'],
+      [2, 9, 62, null, null],
+    ]);
+    resume(63);
+    report('FINISH');
+    expect(segments(id)).toEqual([
+      [2, 7, 0, 62, 'runout'],
+      [2, 9, 62, null, null],
+    ]);
+  });
+
+  it('a run-out seen only after the AMS emptied the slot marks the segment that ended there', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 62 });
+    // The slot goes empty first (the printer names its code a few seconds after the state).
+    empty(0, 2);
+    reading = {
+      ...reading,
+      state: 'paused',
+      hms: [{ code: '0700-2200-0002-0001', severity: 'serious' }] as PrinterReading['hms'],
+    };
+    report('PAUSE', 'ref', { progress_percent: 62 });
+
+    expect(segments(id)).toEqual([
+      [2, 7, 0, 62, 'runout'],
+      [0, null, 0, null, null],
+      [2, null, 62, null, null],
+    ]);
+  });
+
+  it('a pause for anything else, and a run-out of a slot it cannot tell, mark nothing', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    putSpool(0, 0, 8, 'PETG Black');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 30 });
+    reading = { ...reading, state: 'paused', print_error: 0x0500_8051 };
+    report('PAUSE', 'ref', { progress_percent: 30 });
+    // Two slots, a code that names none, nothing that feeds: not marked.
+    reading = { ...reading, print_error: RUNOUT };
+    report('PAUSE', 'ref', { progress_percent: 30 });
+
+    expect(segments(id)).toEqual([
+      [2, 7, 0, null, null],
+      [0, 8, 0, null, null],
+    ]);
+  });
+
+  it('keeps the segments through a restart of the bridge in the middle of a print', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 30 });
+    swap(0, 2, 9, 'PLA Matte Grey');
+    const before = history.byJob(id)?.segments;
+
+    open();
+    expect(history.byJob(id)?.segments).toEqual(before);
+    expect(history.printsFrom(0, 2)).toBe(true);
+
+    report('RUNNING', 'ref', { progress_percent: 80 });
+    swap(0, 2, 11, 'PLA Silk Gold');
+    report('FINISH');
+    expect(segments(id)).toEqual([
+      [2, 7, 0, 30, 'spool_change'],
+      [0, null, 0, null, null],
+      [2, 9, 30, 80, 'spool_change'],
+      [2, 11, 80, null, null],
+    ]);
+  });
+
+  it('a change the bridge did not see – it was down – is found at its start, at the progress it knew', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 30 });
+
+    // The bridge is down: the slot's assignment changes without a word to the print records.
+    unwatch?.();
+    unwatch = null;
+    putSpool(0, 2, 9, 'PLA Matte Grey');
+    reading = emptyReading(null);
+    open();
+
+    expect(segments(id)).toEqual([
+      [2, 7, 0, 30, 'spool_change'],
+      [0, null, 0, null, null],
+      [2, 9, 30, null, null],
+    ]);
+  });
+
+  it('a cancelled print keeps its segments as they were; nothing changes them once it ended', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 40 });
+    swap(0, 2, 9, 'PLA Matte Grey');
+    report('RUNNING', 'ref', { progress_percent: 55 });
+    queue.cancel(id);
+    report('FAILED', 'ref', { progress_percent: 0 });
+    const ended = history.byJob(id)?.segments;
+
+    swap(0, 2, 11, 'PLA Silk Gold');
+    expect(history.byJob(id)).toMatchObject({ result: 'cancelled', progress_percent: 55 });
+    expect(history.byJob(id)?.segments).toEqual(ended);
+    expect(segments(id)).toEqual([
+      [2, 7, 0, 40, 'spool_change'],
+      [0, null, 0, null, null],
+      [2, 9, 40, null, null],
+    ]);
+  });
+
+  it('the external holder: its spool is followed like any other slot', () => {
+    putSpool(255, 254, 5, 'TPU Red');
+    report('IDLE', null);
+    queue.confirmPlate();
+    const job = queue.add({
+      filename: 'tpu.gcode.3mf',
+      filePath: 'files/tpu.gcode.3mf',
+      plate: 1,
+      metadata: { filaments: [FILAMENTS[0] as ParsedFilament] },
+    });
+    queue.setPreflight(job.id, 'passed', {
+      use_ams: false,
+      ams_mapping: [-1],
+      ams_mapping2: [{ ams_id: 255, slot_id: 0 }],
+    });
+    queue.release(job.id);
+    const id = sendStart();
+    expect(history.printsFrom(255, 254)).toBe(true);
+    report('RUNNING', 'ref', { progress_percent: 50 });
+    // No report empties the holder: the run-out is marked, the same spool goes on until another is assigned.
+    reading = {
+      ...reading,
+      state: 'paused',
+      hms: [{ code: '07FF-2000-0002-0001', severity: 'serious' }] as PrinterReading['hms'],
+    };
+    report('PAUSE', 'ref', { progress_percent: 50 });
+    swap(255, 254, 6, 'TPU Blue');
+    reading = { ...reading, state: 'printing', hms: [] };
+    report('RUNNING', 'ref', { progress_percent: 51 });
+    report('FINISH');
+
+    expect(history.byJob(id)?.segments.map((s) => [s.slot, s.spool_id, s.from_percent, s.ended_by])).toEqual([
+      [{ ams_id: 255, tray_id: 254 }, 5, 0, 'runout'],
+      [{ ams_id: 255, tray_id: 254 }, 6, 50, null],
+    ]);
+  });
+
+  it('a record from before the segments were kept is left alone', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    db.run('UPDATE print_records SET segments_json = NULL WHERE job_id = ?', id);
+    report('RUNNING', 'ref', { progress_percent: 40 });
+    swap(0, 2, 9, 'PLA Matte Grey');
+    report('FINISH');
+
+    expect(history.byJob(id)?.segments).toEqual([]);
+    expect(history.printsFrom(0, 2)).toBe(false);
+  });
+
+  it('a job that never got its start command and a print from the screen keep none', () => {
+    readyJob();
+    const id = beginStart();
+    queue.cancel(id);
+    expect(history.byJob(id)?.segments).toEqual([]);
+
+    report('RUNNING', 'screen', { name: 'benchy', progress_percent: 10 });
+    history.slotsChanged();
+    expect(records()[0]).toMatchObject({ source: 'printer', segments: [] });
+  });
+
+  it('never stands in the way: segments that cannot be written are logged, and the print goes on', () => {
+    const { log, lines } = capturingLogger();
+    open(log);
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 40 });
+    db.exec(`CREATE TRIGGER no_segments BEFORE UPDATE OF segments_json ON print_records
+             BEGIN SELECT RAISE(ABORT, 'no segments'); END`);
+    swap(0, 2, 9, 'PLA Matte Grey');
+    report('FINISH');
+
+    expect(lines.filter((line) => line.level === 'error')).toEqual([
+      expect.objectContaining({ msg: 'A print record could not be written', what: 'segments' }),
+    ]);
+    expect(history.byJob(id)).toMatchObject({ result: 'completed' });
+    expect(segments(id)).toEqual([
+      [2, 7, 0, null, null],
+      [0, null, 0, null, null],
+    ]);
+  });
+});
+
 describe('a start that timed out', () => {
   const printer = { started_at: '2026-12-18T10:05:00Z' };
 
@@ -503,6 +877,8 @@ describe('a start that timed out', () => {
       progress_percent: 20,
     });
     expect(history.byJob(id)?.filaments[0]).toMatchObject({ spool_id: 7, grams: 12.5 });
+    // Its segments go on with it, from 0 %.
+    expect(history.byJob(id)?.segments[0]).toMatchObject({ spool_id: 7, from_percent: 0, to_percent: null });
 
     open();
     report('RUNNING', 'ref', { progress_percent: 80, layer_current: 85 });
@@ -518,6 +894,25 @@ describe('a start that timed out', () => {
     });
     // The queue's rules stand: the job stays as the time limit ended it.
     expect(queue.job(id)).toMatchObject({ status: 'FAILED', failureReason: 'start_timeout' });
+  });
+
+  it('and then printed with another spool in the slot than at the timed-out start: that one counts from 0 %', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    queue.startTimedOut(id);
+    // Nobody follows the slots of a record that has ended.
+    putSpool(0, 2, 9, 'PLA Matte Grey');
+    history.slotsChanged();
+    expect(history.byJob(id)?.segments[0]).toMatchObject({ spool_id: 7 });
+
+    report('RUNNING', 'ref', { ...printer, progress_percent: 20 });
+    expect(
+      history.byJob(id)?.segments.map((s) => [s.slot.tray_id, s.spool_id, s.from_percent, s.to_percent]),
+    ).toEqual([
+      [2, 9, 0, null],
+      [0, null, 0, null],
+    ]);
   });
 
   it('and then printed and failed', () => {

@@ -95,11 +95,30 @@ describe('the run-out prompt of a release', () => {
     left = inA1(20);
     const first = await slicerUpload();
     const second = await slicerUpload();
-    // Each alone fits (15 g of 20 g): no low_filament warning.
-    expect(second.preflight_result?.warnings).toEqual([]);
+    // Each alone fits (15 g of 20 g), without the reserve of 20 g: a low_filament warning that says tight.
+    expect(second.preflight_result?.warnings).toEqual([
+      expect.objectContaining({
+        code: 'low_filament',
+        required_grams: 15,
+        remaining_grams: 20,
+        tight: true,
+        message: expect.stringContaining('tight'),
+      }),
+    ]);
 
-    // The first: nothing ahead, nothing to say.
-    expect((await release(first, false)).status).toBe(200);
+    // The first: nothing ahead, but tight – the prompt says so in its own words, and names no run-out.
+    const tight = await release(first, false, 'de');
+    expect(tight.status).toBe(409);
+    const tightBody = ReleaseConflictSchema.parse(await tight.json());
+    expect(tightBody.error.details).toEqual([
+      { path: 'queue.runout_unacknowledged', message: expect.stringContaining('knapp') },
+    ]);
+    expect(tightBody.error.message).not.toContain('geht wahrscheinlich eine Spule aus');
+    expect(tightBody.runout).toEqual([
+      { target: A1, remaining_grams: 20, needed_grams: 15, ahead_grams: 0, estimated: false, tight: true },
+    ]);
+    expect((await release(first, true)).status).toBe(200);
+    logged.lines.length = 0;
 
     // The second: 15 g + 15 g of the first, released ahead of it, > 20 g.
     const refused = await release(second, false, 'de');
@@ -107,7 +126,10 @@ describe('the run-out prompt of a release', () => {
     const body = ReleaseConflictSchema.parse(await refused.json());
     expect(body.error.code).toBe('conflict');
     expect(body.error.details).toEqual([
-      { path: 'queue.runout_unacknowledged', message: expect.stringContaining('Spule') },
+      {
+        path: 'queue.runout_unacknowledged',
+        message: expect.stringContaining('geht wahrscheinlich eine Spule aus'),
+      },
     ]);
     expect(body.runout).toEqual([
       { target: A1, remaining_grams: 20, needed_grams: 15, ahead_grams: 15, estimated: false },
@@ -134,13 +156,15 @@ describe('the run-out prompt of a release', () => {
         ahead_grams: 15,
         remaining_grams: 20,
         estimated: false,
+        tight: false,
         acknowledged: true,
       }),
     ]);
   });
 
   it('does not count a job on hold ahead of it, only a released one', async () => {
-    left = inA1(20);
+    // Each alone fits with the reserve (15 g + 20 g of 35 g); two of them do not.
+    left = inA1(35);
     const first = await slicerUpload();
     const second = await slicerUpload();
     // The first waits on hold: it is not confirmed to take filament before the second.
@@ -157,12 +181,14 @@ describe('the run-out prompt of a release', () => {
   });
 
   it('releases as before for a client before the prompt, and logs the forecast', async () => {
-    left = inA1(20);
+    left = inA1(35);
     const first = await slicerUpload();
     const second = await slicerUpload();
     expect((await release(first)).status).toBe(200);
     expect((await release(second)).status).toBe(200);
-    expect(runoutLines()).toEqual([expect.objectContaining({ job: second.id, acknowledged: null })]);
+    expect(runoutLines()).toEqual([
+      expect.objectContaining({ job: second.id, tight: true, acknowledged: null }),
+    ]);
     // Without any body it is refused for the missing value (to-do `release-seen-required`), never for the prompt.
     const third = await slicerUpload();
     const res = await app.request(`/api/jobs/${third.id}/release`, { method: 'POST', headers: as('admin') });

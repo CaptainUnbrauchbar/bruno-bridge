@@ -309,7 +309,10 @@ export class RunoutUnacknowledgedError extends AppError {
   readonly runout: RunoutForecast[];
 
   constructor(runout: RunoutForecast[]) {
-    const text = (m: ApiMessages) => m.queue.runoutUnacknowledged;
+    // Every spool named is only tight (enough by the numbers, the reserve is short): its own words.
+    const tight = runout.length > 0 && runout.every((forecast) => forecast.tight === true);
+    const text = (m: ApiMessages) =>
+      tight ? m.queue.runoutTightUnacknowledged : m.queue.runoutUnacknowledged;
     super('conflict', 409, text, [{ path: 'queue.runout_unacknowledged', message: text }]);
     this.name = 'RunoutUnacknowledgedError';
     this.runout = runout;
@@ -664,6 +667,7 @@ export function createQueueService({
           ahead_grams: forecast.ahead_grams,
           remaining_grams: forecast.remaining_grams,
           estimated: forecast.estimated,
+          tight: forecast.tight === true,
           acknowledged: options.runout?.acknowledged ?? null,
         });
       }
