@@ -8,17 +8,24 @@
 //     the start, from 0 %.
 //   - The segments of a slot follow each other without a gap: one closes at the print's progress (the highest
 //     reported, as the record keeps it) and the next opens there. The last one is always open; it ends with the print.
-//   - A change of the slot's assignment while the record is open – another spool, or none any more – closes the open
-//     segment (`spool_change`) and opens one for what the slot holds now. An open segment that has no span yet (the
-//     progress has not moved since it opened: a change before the print began, a spool taken out and another pushed
-//     in during one pause) is changed in place instead: an empty span says nothing.
-//   - A pause for a run-out closes the slot's open segment as `runout` and opens one for the same spool, which is
-//     still assigned: it goes on when the same spool is pushed in again, and is changed in place when another one is
-//     assigned. When the change of the spool closed the segment first (the AMS reported the slot empty before the
-//     printer named its code), the mark goes onto that segment. A run-out the printer keeps reporting during one
-//     pause is marked once.
-//   - The spool of a segment may be none (`spool_id` `null`): the slot was left without an assignment. What the print
-//     took over that span is booked without a spool.
+//   - Another spool assigned to the slot while the record is open closes the open segment (`spool_change`) and
+//     opens one for the new spool.
+//   - A slot that merely loses its assignment keeps its segment: the AMS reports a slot empty when the end of the
+//     filament has left it, while the printer goes on printing what is in the feed path – often to the end of the
+//     print –, and an assignment forgotten by hand proves no swap either. Only a spool that was assigned to another
+//     slot has left: its segment closes and one without a spool opens.
+//   - An open segment that has no span yet (the progress has not moved since it opened: a change before the print
+//     began, a spool taken out and another pushed in during one pause) is changed in place instead – also to "no
+//     spool": an empty span says nothing.
+//   - A pause for a run-out closes the slot's open segment as `runout` and opens one for what is assigned to the
+//     slot at that moment: the same spool (it goes on when that spool is pushed in again, and is changed in place
+//     when another one is assigned or the AMS reports the slot empty), or none when the slot's assignment has ended
+//     already. When a change of the spool closed the segment first, at that very progress, the mark goes onto that
+//     segment. A run-out the printer keeps reporting during one pause is marked once.
+//   - The spool of a segment may be none (`spool_id` `null`): what is in the slot is not known – it had no
+//     assignment at the start, or nothing was assigned after a run-out. Such a segment is always the slot's open
+//     one, and a spool assigned later takes it whole: it is the spool that was pushed in when the segment began.
+//     Left as it is, what the print took over that span is booked without a spool.
 
 import type { PrinterReading } from '../../shared/printer.ts';
 import type { RecordFilament, RecordSegment } from '../../shared/history.ts';
@@ -88,15 +95,17 @@ const clampPercent = (percent: number): number =>
   Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
 
 /**
- * The segments after a look at the slots' assignment: every slot whose spool is no longer the one of its open
- * segment gets a new segment from `percent` (or its open segment changed in place while that has no span). `null`
- * when nothing changed.
+ * The segments after a look at the slots' assignment (see the header): another spool in a slot opens a new segment
+ * from `percent`; a slot without an assignment keeps its segment unless that has no span yet or its spool sits in
+ * another slot now (`elsewhere`); an open segment without a spool takes the spool assigned now. `null` when nothing
+ * changed.
  */
 export function followAssignment(
   segments: readonly RecordSegment[],
   spoolIn: (slot: SegmentSlot) => SegmentSpool,
   percent: number,
   at: string,
+  elsewhere: (spoolId: number) => boolean = () => false,
 ): RecordSegment[] | null {
   const progress = clampPercent(percent);
   let next: RecordSegment[] | null = null;
@@ -107,9 +116,17 @@ export function followAssignment(
     const open = list[index] as RecordSegment;
     const spool = spoolIn(slot);
     if ((spool?.id ?? null) === open.spool_id) continue;
+    const spanless = open.from_percent >= progress;
+    // No assignment any more: the spool keeps feeding, unless nothing was printed from it here or it sits elsewhere.
+    if (spool === null && !spanless && !(open.spool_id !== null && elsewhere(open.spool_id))) continue;
     next ??= segments.map((segment) => ({ ...segment, slot: { ...segment.slot } }));
-    const changed = { spool_id: spool?.id ?? null, spool_name: spool?.name ?? null, opened_at: at };
-    if (open.from_percent >= progress) {
+    const changed = { spool_id: spool?.id ?? null, spool_name: spool?.name ?? null };
+    if (spanless) {
+      next[index] = { ...open, ...changed, opened_at: at };
+      continue;
+    }
+    if (open.spool_id === null) {
+      // What was in the slot all along is known now.
       next[index] = { ...open, ...changed };
       continue;
     }
@@ -119,6 +136,7 @@ export function followAssignment(
       ...changed,
       from_percent: progress,
       to_percent: null,
+      opened_at: at,
       closed_at: null,
       ended_by: null,
     });
@@ -127,15 +145,17 @@ export function followAssignment(
 }
 
 /**
- * The segments after the printer paused at `percent` because the filament of `slot` ran out (see the header).
- * `null` when nothing changed: the slot is not one of the print's, this run-out is marked already, or the slot held
- * no spool that could have run out.
+ * The segments after the printer paused at `percent` because the filament of `slot` ran out (see the header);
+ * `assigned`: the spool assigned to the slot now, which the next segment begins with. `null` when nothing changed:
+ * the slot is not one of the print's, this run-out is marked already, or the slot held no spool that could have run
+ * out.
  */
 export function markRunout(
   segments: readonly RecordSegment[],
   slot: SegmentSlot,
   percent: number,
   at: string,
+  assigned: SegmentSpool,
 ): RecordSegment[] | null {
   const progress = clampPercent(percent);
   const index = openIndex(segments, slot);
@@ -161,8 +181,8 @@ export function markRunout(
   next[index] = { ...open, to_percent: progress, closed_at: at, ended_by: 'runout' };
   next.push({
     slot: { ...slot },
-    spool_id: open.spool_id,
-    spool_name: open.spool_name,
+    spool_id: assigned?.id ?? null,
+    spool_name: assigned?.name ?? null,
     from_percent: progress,
     to_percent: null,
     opened_at: at,

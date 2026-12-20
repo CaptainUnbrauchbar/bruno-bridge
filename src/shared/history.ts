@@ -69,9 +69,16 @@ export const RecordSegmentSchema = z
       ams_id: z.number().int().min(0).max(255),
       tray_id: z.number().int().min(0).max(254),
     }),
-    spool_id: z.number().int().positive().nullable().meta({
-      description: 'The spool of the app assigned to the slot over this span; `null`: none was',
-    }),
+    spool_id: z
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .meta({
+        description:
+          'The spool of the app in the slot over this span; `null`: not known – none was assigned at the start, or ' +
+          'after a run-out (a spool assigned later takes such a segment whole)',
+      }),
     spool_name: z.string().nullable().meta({ description: 'Its name in the copy when the segment began' }),
     from_percent: percent().meta({
       description:
@@ -87,7 +94,7 @@ export const RecordSegmentSchema = z
       .nullable()
       .meta({
         description:
-          '`spool_change`: the assignment of the slot changed (another spool, or none any more); `runout`: the ' +
+          '`spool_change`: another spool was assigned to the slot, or this one to another slot; `runout`: the ' +
           'printer paused because the filament of this slot ran out (also set on a segment the change of the ' +
           'spool had closed at that very progress). `null`: not closed – it ended with the print',
       }),
@@ -243,8 +250,8 @@ export const PrintRecordSchema = z
     segments: z.array(RecordSegmentSchema).meta({
       description:
         'Per slot the print feeds from, which spool was in it over which span of the progress: one open segment ' +
-        'per slot for a print without a spool change, one more for every change of the assignment or run-out ' +
-        'while it ran. Empty from the screen, for a job that never got its start command, and for a record ' +
+        'per slot for a print without a spool change, one more for every other spool assigned and every run-out ' +
+        'while it ran (a slot that merely loses its assignment keeps its segment: its spool feeds on). Empty from the screen, for a job that never got its start command, and for a record ' +
         'from before the segments were kept',
     }),
     energy_wh: z

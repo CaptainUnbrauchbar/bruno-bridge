@@ -25,9 +25,10 @@
 // spool at the start. With a change in the filament's slot (owner, 2026-12-19, decision 1) the amount – the same
 // total, by the same share – is split by the spans of the progress: a filament printed to 100 % whose spool was
 // changed at 62 % books 62 % of its grams to the first spool and the rest to the second. Segments in a row with the
-// same spool are one booking (the same spool pushed in again after a run-out), a span without a spool books without
-// one, and the parts always add up to the total to the hundredth of a gram (the last one takes the rest of the
-// rounding). The progress is the printer's, which follows time and not filament: the split is an estimate, like the
+// same spool are one booking (the same spool pushed in again after a run-out), a span without a spool (nothing was
+// assigned after a run-out) books without one, and the parts always add up to the total to the hundredth of a gram
+// (the last one takes the rest of the rounding). A slot that merely loses its assignment splits nothing: its spool
+// feeds on from the path (../history/segments.ts). The progress is the printer's, which follows time and not filament: the split is an estimate, like the
 // amount of a cancelled print. A booking whose span ended in a run-out is marked (`segment.runout`) on the record;
 // the question whether that spool was empty is not asked yet.
 //
@@ -90,7 +91,9 @@ export function planUsage(record: PrintRecord): UsagePlan | null {
   if (record.job_id === null || record.result === null || record.finished_at === null) return null;
   if (record.started_at === null) return null;
   const cause = record.result;
-  const share = cause === 'completed' ? 1 : Math.min(1, Math.max(0, (record.progress_percent ?? 0) / 100));
+  // How far the print got, in percent: the spans of a print with a spool change are cut there.
+  const end = cause === 'completed' ? 100 : Math.min(100, Math.max(0, record.progress_percent ?? 0));
+  const share = end / 100;
   const bookings: UsagePlan['bookings'] = [];
   for (const filament of [...record.filaments].sort((a, b) => a.filament_id - b.filament_id)) {
     if (filament.grams === null || filament.grams <= 0) continue;
@@ -105,7 +108,7 @@ export function planUsage(record: PrintRecord): UsagePlan | null {
     };
     // Which spool gave which span of the printed share; none for a record without segments (an unmapped filament,
     // a record from before they were kept): the spool at the start then, as ever.
-    const spans = filament.slot ? usageSpans(record.segments, filament.slot, share * 100) : [];
+    const spans = filament.slot ? usageSpans(record.segments, filament.slot, end) : [];
     if (spans.length === 0) {
       bookings.push({ ...entry, spool_id: filament.spool_id, spool_name: filament.spool_name, grams });
       continue;
@@ -116,7 +119,7 @@ export function planUsage(record: PrintRecord): UsagePlan | null {
       const part =
         index === spans.length - 1
           ? left
-          : Math.min(left, round2((grams * (span.to_percent - span.from_percent)) / (share * 100)));
+          : Math.min(left, round2((grams * (span.to_percent - span.from_percent)) / end));
       left = round2(left - part);
       if (part <= 0) continue;
       bookings.push({

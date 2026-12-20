@@ -21,7 +21,7 @@
 // savepoint, so that what the print took (AP-34) is booked in the transaction of the end, or not at all.
 //
 // The segments of a print (./segments.ts, to-do `print-multi-spool-runout`): a job's record begins with one open
-// segment per slot its filaments are mapped to, and while it is open every change of such a slot's assignment
+// segment per slot its filaments are mapped to, and while it is open another spool assigned to such a slot
 // (`slotsChanged`, told by the slot assignment at once) and every pause for a run-out (the watch) closes one and
 // opens the next, at the progress the record keeps. They are written to the record each time, so a restart in the
 // middle of a print keeps them; the first look after a restart compares them with the slots once more, for a change
@@ -58,6 +58,8 @@ export type PrintHistoryDeps = {
   now?: () => string;
   /** Default: the slot assignment and the spool copy in the same database. */
   spoolInSlot?: SpoolInSlot;
+  /** Whether a spool is assigned to any slot right now. Default: the slot assignment in the same database. */
+  spoolAssigned?: (spoolId: number) => boolean;
   /**
    * Told inside the savepoint of a record's end, with the record as it ended (the usage bookings). A record that
    * ends before anything was sent is not told. It must not throw for a failure of its own: one that does undoes the
@@ -120,6 +122,7 @@ export function createPrintHistory({
   log,
   now = isoNow,
   spoolInSlot,
+  spoolAssigned,
   onRecordEnded,
   onRecordBegun,
 }: PrintHistoryDeps): PrintHistory {
@@ -132,6 +135,10 @@ export function createPrintHistory({
       const row = slots.get(amsId, trayId);
       return row ? { id: row.spool_id, name: copy.byId(row.spool_id)?.name ?? null } : null;
     });
+
+  /** A spool that left its slot of the running print sits in another slot now: it was moved, not used up. */
+  const assignedNow =
+    spoolAssigned ?? ((spoolId: number) => slots.all().some((row) => row.spool_id === spoolId));
 
   /** The kinds of write (`job`, `watch`) whose last attempt failed: the next failure of a run is not logged again. */
   const failing = new Set<string>();
@@ -203,10 +210,16 @@ export function createPrintHistory({
   function followSlots(record: RecordRow, at: string, percent = percentOf(record)): void {
     const segments = segmentsOf(record.segments_json);
     if (segments.length === 0) return;
-    const next = followAssignment(segments, (slot) => spoolAt(slot.ams_id, slot.tray_id), percent, at);
+    const next = followAssignment(
+      segments,
+      (slot) => spoolAt(slot.ams_id, slot.tray_id),
+      percent,
+      at,
+      assignedNow,
+    );
     if (!next) return;
     store.setSegments(record.id, next, at);
-    log.info('The spool in a slot of the running print changed: a new segment', {
+    log.info('The spool in a slot of the running print changed: its segments follow', {
       record: record.id,
       job: record.job_id,
       percent,
@@ -220,7 +233,7 @@ export function createPrintHistory({
     if (segments.length === 0) return;
     const slot: SegmentSlot | null = runoutSlot(reading, segmentSlots(segments));
     if (!slot) return;
-    const next = markRunout(segments, slot, percentOf(record), at);
+    const next = markRunout(segments, slot, percentOf(record), at, spoolAt(slot.ams_id, slot.tray_id));
     if (!next) return;
     store.setSegments(record.id, next, at);
     log.info('The filament of a slot ran out during the print: its segment is closed', {

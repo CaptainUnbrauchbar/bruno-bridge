@@ -213,13 +213,18 @@ describe('what a print books', () => {
     const SLOT = { ams_id: 0, tray_id: 2 };
     const T = '2026-12-18T13:00:00Z';
     const holds = (id: number | null) => () => (id === null ? null : { id, name: `Spool ${id}` });
-    /** The segments of the filament's slot after the given changes: `[percent, spool]`, or `[percent, 'runout']`. */
+    /**
+     * The segments of the filament's slot after the given changes: `[percent, spool]` – the slot's assignment
+     * becomes that spool, or ends (`null`) –, or `[percent, 'runout']`.
+     */
     function segments(...changes: [number, number | null | 'runout'][]): RecordSegment[] {
       let list = segmentsAtStart([filament()], T);
+      let held: number | null = 12;
       for (const [percent, change] of changes) {
+        if (change !== 'runout') held = change;
         list =
           (change === 'runout'
-            ? markRunout(list, SLOT, percent, T)
+            ? markRunout(list, SLOT, percent, T, holds(held)())
             : followAssignment(list, holds(change), percent, T)) ?? list;
       }
       return list;
@@ -288,16 +293,58 @@ describe('what a print books', () => {
       expect(total(values)).toBe(23.4);
     });
 
-    it('a slot left empty: the rest is booked without a spool', () => {
-      expect(split({ segments: segments([40, null]) })).toEqual([
-        [12, 9.36, 0, 40, false],
+    it('cuts the spans at the progress as the printer said it: whole percents, also where the share is no round number', () => {
+      // 57 % as a share is 0.57, and 0.57 × 100 is not 57 in floating point: the span ends at 57 all the same.
+      for (const progress of [7, 29, 57, 58]) {
+        const values = {
+          result: 'cancelled' as const,
+          progress_percent: progress,
+          segments: segments([3, 15]),
+        };
+        expect(split(values)?.map(([spool, , from, to]) => [spool, from, to])).toEqual([
+          [12, 0, 3],
+          [15, 3, progress],
+        ]);
+        expect(planUsage(record(values))?.share).toBe(progress / 100);
+      }
+      // A change at the very progress the print ended at: nothing for the new spool.
+      expect(
+        split({ result: 'cancelled', progress_percent: 57, segments: segments([57, 15]) })?.map(
+          (row) => row[0],
+        ),
+      ).toEqual([12]);
+    });
+
+    it('a slot that only loses its assignment (the AMS reports it empty): its spool keeps the whole print', () => {
+      // The end of the filament left the slot at 97 %, the print finished with what was in the feed path.
+      expect(split({ segments: segments([97, null]) })).toEqual([[12, 23.4, 0, 100, false]]);
+    });
+
+    it('a run-out and nothing assigned afterwards: the rest is booked without a spool', () => {
+      expect(split({ segments: segments([40, 'runout'], [40, null]) })).toEqual([
+        [12, 9.36, 0, 40, true],
         [null, 14.04, 40, 100, false],
       ]);
-      // Empty for a while, then another spool.
-      expect(split({ segments: segments([40, null], [50, 15]) })).toEqual([
-        [12, 9.36, 0, 40, false],
-        [null, 2.34, 40, 50, false],
-        [15, 11.7, 50, 100, false],
+      // The slot emptied before the pause: the same.
+      expect(split({ segments: segments([38, null], [40, 'runout']) })).toEqual([
+        [12, 9.36, 0, 40, true],
+        [null, 14.04, 40, 100, false],
+      ]);
+      // The new spool scanned only at 50 %: it has fed since the run-out.
+      expect(split({ segments: segments([40, 'runout'], [40, null], [50, 15]) })).toEqual([
+        [12, 9.36, 0, 40, true],
+        [15, 14.04, 40, 100, false],
+      ]);
+    });
+
+    it('a slot without a spool at the start takes the spool assigned during the print for all of it', () => {
+      const unassigned = [filament({ spool_id: null, spool_name: null })];
+      const named =
+        followAssignment(segmentsAtStart(unassigned, T), holds(15), 70, T) ?? segmentsAtStart(unassigned, T);
+      expect(split({ filaments: unassigned, segments: named })).toEqual([[15, 23.4, 0, 100, false]]);
+      // Never assigned: without a spool, as ever.
+      expect(split({ filaments: unassigned, segments: segmentsAtStart(unassigned, T) })).toEqual([
+        [null, 23.4, 0, 100, false],
       ]);
     });
 

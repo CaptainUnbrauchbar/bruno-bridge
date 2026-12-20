@@ -571,7 +571,7 @@ describe('the segments of a print (to-do print-multi-spool-runout)', () => {
     ]);
   });
 
-  it('two changes in one slot, and a slot left empty', () => {
+  it('two changes in one slot; a slot that only loses its assignment keeps its segment', () => {
     putSpool(0, 2, 7, 'PLA Basic White');
     putSpool(0, 0, 8, 'PETG Black');
     readyJob();
@@ -583,16 +583,16 @@ describe('the segments of a print (to-do print-multi-spool-runout)', () => {
     empty(0, 0);
     report('FINISH');
 
+    // Slot 0 was reported empty at 70 %: its spool fed on from the path, nothing says another one came.
     expect(segments(id)).toEqual([
       [2, 7, 0, 30, 'spool_change'],
-      [0, 8, 0, 70, 'spool_change'],
+      [0, 8, 0, null, null],
       [2, 9, 30, 70, 'spool_change'],
       [2, 11, 70, null, null],
-      [0, null, 70, null, null],
     ]);
   });
 
-  it('a spool moved to another slot of the print ends there and begins here', () => {
+  it('a spool moved to another slot has left the first; the slot it is named for now had it all along', () => {
     putSpool(0, 2, 7, 'PLA Basic White');
     readyJob();
     const id = sendStart();
@@ -602,9 +602,8 @@ describe('the segments of a print (to-do print-multi-spool-runout)', () => {
 
     expect(segments(id)).toEqual([
       [2, 7, 0, 25, 'spool_change'],
-      [0, null, 0, 25, 'spool_change'],
+      [0, 7, 0, null, null],
       [2, null, 25, null, null],
-      [0, 7, 25, null, null],
     ]);
   });
 

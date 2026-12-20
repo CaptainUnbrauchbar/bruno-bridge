@@ -2346,23 +2346,34 @@ when they need it. Read the section of the area you change; keep it current in t
     (`null`: the slot had no assignment), `from_percent`, `to_percent` (`null`: open, until the print ends),
     `opened_at`, `closed_at`, `ended_by` (`spool_change`, `runout`, `null`). A job's record **begins with one open
     segment per slot of its mapping**, the spool at the start, from 0 %. While the record is open:
-    - **A change of a slot's assignment** closes that slot's open segment at the progress the record keeps and opens
-      one for what the slot holds now – another spool or none. The slot assignment tells of every change at once
-      (`SlotService.subscribe` → `PrintHistory.slotsChanged`, wired in `src/index.ts` before the watcher starts):
-      an assignment by hand or after a scan, a release, a spool moved to another slot, the watcher's own releases
-      (the AMS reports the slot empty, another Bambu spool). The record's progress is brought up to the reading of
-      that moment first, by the watch's own rule (only a job the printer prints has one: while the start is out and
-      the printer still shows the print before it, a change counts from 0 %).
-    - **A segment without a span is changed in place** (nothing was printed since it opened): a change before the
-      print began, or a spool taken out and another pushed in during one pause, leaves no empty segment.
+    - **Another spool assigned to a slot** closes that slot's open segment at the progress the record keeps and
+      opens one for the new spool. The slot assignment tells of every change at once (`SlotService.subscribe` →
+      `PrintHistory.slotsChanged`, wired in `src/index.ts` before the watcher starts): an assignment by hand or
+      after a scan, a release, a spool moved to another slot, the watcher's own releases. The record's progress is
+      brought up to the reading of that moment first, by the watch's own rule (only a job the printer prints has
+      one: while the start is out and the printer still shows the print before it, a change counts from 0 %).
+    - **A slot that merely loses its assignment keeps its segment.** The AMS reports a slot empty when the end of
+      the filament has left it, while the printer goes on with what is in the feed path – often to the end of the
+      print –, and an assignment forgotten by hand proves no swap either: the spool keeps the span until another
+      spool is assigned or the printer pauses for the run-out. Only a spool that was **assigned to another slot**
+      has left: its segment closes, and one without a spool opens.
+    - **A segment without a span is changed in place** (nothing was printed since it opened), also to "no spool":
+      a change before the print began, or a spool taken out and another pushed in during one pause, leaves no
+      empty segment – and a spool the AMS reports gone before the print began was not in the slot.
+    - **A segment without a spool** (`spool_id` `null`) is always the slot's open one: nothing was assigned at the
+      start, or after a run-out. **A spool assigned later takes it whole** – it is the spool that was in the slot
+      since the segment began (pushed in at the run-out and scanned later, or there from the start).
     - **A pause for a run-out** (the watch, at every report: the printer is `paused` and names a run-out by
       `print_error` or an HMS run-out entry – the notices' rule) closes the open segment of the slot that ran out as
-      `runout` and opens one for the same spool, which is still assigned; it goes on if that spool is pushed in
-      again and is changed in place when another is assigned. If the AMS reported the slot empty first, the mark
-      goes onto the segment that change closed. Marked once per run-out, however long the printer reports it. The
+      `runout` and opens one for what is assigned to the slot then: the same spool (it goes on if that spool is
+      pushed in again, and is changed in place when another is assigned or the AMS reports the slot empty), or none
+      when the assignment has ended already. If another spool was assigned at that very progress first, the mark
+      goes onto the segment that closed. Marked once per run-out, however long the printer reports it. The
       slot: the one the HMS entry names (`07xx-2s00-0002-0001`, `FF` the external holder), else the one the printer
       feeds from, else the print's only slot; a run-out it cannot place marks nothing. **Not seen at the printer
       yet:** the codes are those of Bambu Lab's lists, and whether a paused slot still counts as feeding is open.
+      A run-out the bridge does not recognise costs nothing but the mark: the new spool's assignment closes the
+      old one's segment all the same.
     - **Kept through a restart:** every change is written to the record at once, in the savepoint of that write.
       The first look after a start compares the segments with the slots once more: a change the bridge did not see
       (it was down) is put at the progress it knew.
@@ -2708,8 +2719,8 @@ when they need it. Read the section of the area you change; keep it current in t
     far the print got, spans without a length left out, segments in a row with the same spool taken together (the
     same spool pushed in again after a run-out is one booking). Each span's part is `total × span ÷ printed share`,
     rounded to 0.01 g; the last one takes what the rounding left, so **the parts always add up to the amount an
-    unsplit print would book**. A span without a spool is a booking with `spool_id: null` (the app keeps it as
-    `unassigned`, for an admin to assign). Two filaments from one slot share its spans. `share` and `cause` stay
+    unsplit print would book**. A span without a spool – after a run-out nothing was assigned – is a booking with
+    `spool_id: null` (the app keeps it as `unassigned`, for an admin to assign). Two filaments from one slot share its spans. `share` and `cause` stay
     the print's: every booking of a print says how far the print got, not how long its span was. The split follows
     the printer's progress, which counts time, not filament: an estimate, like the amount of a cancelled print.
 
@@ -2719,7 +2730,11 @@ when they need it. Read the section of the area you change; keep it current in t
     | A, changed at 0 % (before the print began) | everything to B |
     | A, changed at 100 % | everything to A |
     | A to 33 %, B to 66 %, then C | three bookings |
-    | A to 40 %, then left without an assignment | 40 % to A, the rest without a spool |
+    | A, its slot reported empty at 97 % (or released by hand), nothing else | everything to A: it fed on from the path |
+    | a run-out of A at 40 %, nothing assigned afterwards | 40 % to A (`segment.runout`), the rest without a spool |
+    | a run-out of A at 40 %, B scanned only at 50 % | 40 % to A, the rest to B: it fed since the run-out |
+    | no spool assigned at the start, B assigned at 70 % | everything to B: it was in the slot all along |
+    | A moved to another slot at 20 % | 20 % to A, the rest without a spool |
     | a run-out of A at 62 %, A pushed in again | one booking for A, the whole amount |
     | a run-out of A at 62 %, then B; cancelled at 80 % | 62/80 of the cancelled amount to A (`segment.runout`), 18/80 to B |
     | the bridge restarts between the change and the end | the same: the segments are on the record |
