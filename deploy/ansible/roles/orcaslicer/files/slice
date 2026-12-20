@@ -316,6 +316,11 @@ def systemd_run_argv(job_id, workdir, outdir, datadir, inner, limits):
         "Environment=PATH=/usr/bin:/bin",
         "Environment=LANG=C.UTF-8",
         f"MemoryMax={limits['memory_max']}",
+        # Without it the limit only pushes OrcaSlicer into the server's swap: a model that is too large then runs
+        # many times slower and takes the server along, instead of ending (tried on the server with 48M: 13.5 s
+        # instead of 1.5 s, and no kill). With no swap of its own, memory beyond MemoryMax ends the run: systemd
+        # says "oom-kill", and the bridge reads that as "too complex". A constant: nothing sets it from outside.
+        "MemorySwapMax=0",
         f"CPUWeight={limits['cpu_weight']}",
         "IOWeight=20",
         f"Nice={limits['nice']}",

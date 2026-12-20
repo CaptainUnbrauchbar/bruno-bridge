@@ -153,12 +153,25 @@ class CommandLines(unittest.TestCase):
                                        ["/o/AppRun"], limits)
         props = [argv[i + 1] for i, a in enumerate(argv) if a == "-p"]
         for wanted in ("PrivateNetwork=yes", "ProtectSystem=strict", "ProtectHome=yes", "NoNewPrivileges=yes",
-                       "ReadWritePaths=/w/abcdefgh", "MemoryMax=3G", "RuntimeMaxSec=900", "Nice=10",
+                       "ReadWritePaths=/w/abcdefgh", "MemoryMax=3G", "MemorySwapMax=0", "RuntimeMaxSec=900", "Nice=10",
                        "CPUWeight=20", "WorkingDirectory=/w/abcdefgh/out"):
             self.assertIn(wanted, props)
         self.assertEqual([p for p in props if p.startswith("ReadWritePaths")], ["ReadWritePaths=/w/abcdefgh"])
         self.assertIn("--uid=orca", argv)
         self.assertEqual(argv[argv.index("--") + 1:][-1], "/o/AppRun")
+
+    def test_memory_limit_allows_no_swap(self):
+        # MemoryMax alone only moves OrcaSlicer into swap; MemorySwapMax=0 makes the limit end the run.
+        for env in ({}, {"SLICER_MEMORY_MAX": "48M"}, {"SLICER_MEMORY_SWAP_MAX": "16G", "MemorySwapMax": "infinity"}):
+            with self.subTest(env):
+                argv = slice_.systemd_run_argv("abcdefgh", "/w/abcdefgh", "/w/abcdefgh/out", "/w/abcdefgh/datadir",
+                                               ["/o/AppRun"], slice_.limits_from_env(env))
+                props = [argv[i + 1] for i, a in enumerate(argv) if a == "-p"]
+                self.assertEqual([p for p in props if p.startswith("MemorySwapMax")], ["MemorySwapMax=0"])
+                self.assertEqual([p for p in props if p.startswith("MemoryMax")],
+                                 [f"MemoryMax={env.get('SLICER_MEMORY_MAX', '3G')}"])
+                # Each property is one argument after its own -p: none can carry a second one.
+                self.assertTrue(all(argv[i - 1] == "-p" for i, a in enumerate(argv) if a.startswith("Memory")))
 
     def test_limits_refuse_injection(self):
         self.assertEqual(slice_.limits_from_env({"SLICER_MEMORY_MAX": "2G"})["memory_max"], "2G")
@@ -171,6 +184,10 @@ class CommandLines(unittest.TestCase):
         text = "Running as unit: x.service\nFinished with result: timeout\nMain processes terminated with: ..."
         self.assertEqual(slice_.summary_result(text), "timeout")
         self.assertIsNone(slice_.summary_result(""))
+        # What systemd-run prints when the memory limit ended the run; the bridge reads the same line from run.log.
+        killed = ("Running as unit: bruno-slicer-orca-x.service\nFinished with result: oom-kill\n"
+                  "Main processes terminated with: code=killed, status=9/KILL\nMemory peak: 48.0M")
+        self.assertEqual(slice_.summary_result(killed), "oom-kill")
 
     def test_id_pattern(self):
         for good in ("abcdefgh", "0123-4567-89ab", "a" * 64):

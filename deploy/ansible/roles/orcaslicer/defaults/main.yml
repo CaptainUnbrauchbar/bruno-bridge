@@ -65,6 +65,8 @@ orcaslicer_profiles_user: "{{ lookup('ansible.builtin.env', 'SUDO_USER') or look
 
 # The sandbox of one slicing (handed to the wrapper by the unit). The bridge keeps priority: a low CPU and I/O
 # weight and a nice value. bigball.stl (808,212 triangles) took 13 s and 0.76 GB on the N150 (spike D).
+# The memory limit is one of memory alone: the wrapper sets MemorySwapMax=0 beside it, so a slicing that needs more
+# ends ("too complex" in the app) instead of swapping.
 orcaslicer_memory_max: 3G
 orcaslicer_runtime_max_sec: 900
 orcaslicer_cpu_weight: 20
