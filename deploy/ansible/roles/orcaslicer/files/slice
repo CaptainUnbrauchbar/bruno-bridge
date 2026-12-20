@@ -223,6 +223,22 @@ def check_preset(raw, kind, name):
         raise Refused(f"{kind} preset {name!r} is of type {preset['type']!r}")
 
 
+def sanitize_preset(raw):
+    """The copy of a preset for the data folder, or None to leave it out. A process preset of the desktop may name
+    post-processing scripts (`post_process`, local paths there); OrcaSlicer must never run one on the server, so the
+    key is emptied in every copy (the originals stay as they are). A file that is no JSON object is left out."""
+    try:
+        preset = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(preset, dict):
+        return None
+    if "post_process" not in preset:
+        return raw
+    preset["post_process"] = []
+    return (json.dumps(preset, indent=4, ensure_ascii=False) + "\n").encode("utf-8")
+
+
 # --- the command -----------------------------------------------------------------------------------------------
 
 
@@ -610,7 +626,9 @@ def compose(job, run, in_fd, orca_uid, slicer_gid):
                     os.close(type_fd)
             files[job[kind]] = selected[kind]
             for path, data in files.items():
-                write_path(kind_fd, path, data, orca_uid, slicer_gid)
+                data = sanitize_preset(data)
+                if data is not None:
+                    write_path(kind_fd, path, data, orca_uid, slicer_gid)
         input_fd = make_dir(data_fd, "input", orca_uid, slicer_gid)
         fds.append(input_fd)
         write_new(input_fd, job["model"], model, orca_uid, slicer_gid)

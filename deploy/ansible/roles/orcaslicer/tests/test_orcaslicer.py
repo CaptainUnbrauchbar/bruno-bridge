@@ -101,6 +101,19 @@ class CheckPreset(unittest.TestCase):
                 slice_.check_preset(raw, "process", "a.json")
 
 
+class SanitizePreset(unittest.TestCase):
+    def test_post_process_is_emptied(self):
+        raw = b'{"name": "p", "version": "1", "post_process": ["C:\\\\tools\\\\script.py --x"]}'
+        self.assertEqual(json.loads(slice_.sanitize_preset(raw))["post_process"], [])
+        self.assertEqual(json.loads(slice_.sanitize_preset(raw))["name"], "p")
+
+    def test_others_unchanged_or_left_out(self):
+        raw = b'{"name": "p", "version": "1"}'
+        self.assertIs(slice_.sanitize_preset(raw), raw)
+        self.assertIsNone(slice_.sanitize_preset(b"["))
+        self.assertIsNone(slice_.sanitize_preset(b"[]"))
+
+
 class CommandLines(unittest.TestCase):
     presets = {"machine": "/d/m.json", "process": "/d/p.json", "filament": "/d/f.json"}
 
@@ -196,7 +209,8 @@ class Files(unittest.TestCase):
         (self.root / "base/machine/m.json").write_bytes(self.preset("base machine", "machine"))
         (self.root / "profiles/machine/m.json").write_bytes(self.preset("desktop machine", "machine"))
         (self.root / "profiles/machine/other.json").write_bytes(self.preset("other", "machine"))
-        (self.root / "profiles/process/p.json").write_bytes(self.preset("desktop process", "process"))
+        (self.root / "profiles/process/p.json").write_bytes(
+            json.dumps({"name": "desktop process", "version": "1", "post_process": ["/x.sh"]}).encode())
         (self.root / "base/process/.hidden.json").write_bytes(b"x")
         (self.work / "in/filament.json").write_bytes(self.preset("spool", "filament"))
         (self.root / "profiles/filament/base").mkdir()
@@ -209,6 +223,8 @@ class Files(unittest.TestCase):
         self.assertEqual(json.loads((user / "machine/m.json").read_text())["name"], "base machine")
         self.assertTrue((user / "machine/other.json").exists())
         self.assertEqual(json.loads((user / "process/p.json").read_text())["name"], "desktop process")
+        self.assertEqual(json.loads((user / "process/p.json").read_text())["post_process"], [])
+        self.assertEqual(json.loads((self.root / "profiles/process/p.json").read_text())["post_process"], ["/x.sh"])
         self.assertFalse((user / "process/.hidden.json").exists())
         self.assertEqual(json.loads((user / "filament/filament.json").read_text())["name"], "spool")
         self.assertEqual(json.loads((user / "filament/base/made.json").read_text())["name"], "made")
