@@ -153,6 +153,8 @@ export function testApp(
     plug?: AppDeps['plug'];
     /** The HMS texts; none unless given. */
     hms?: AppDeps['hms'];
+    /** Slicing on the server; none unless given (its routes answer 503). */
+    slicing?: AppDeps['slicing'];
     /** `null`: NFC off. Default: the mock reader (with its routes). */
     nfc?: { nfc: NfcService; mock: MockNfcControls | null } | null;
   } = {},
@@ -198,6 +200,7 @@ export function testApp(
     outbox: extra.outbox,
     plug: extra.plug,
     hms: extra.hms,
+    slicing: extra.slicing,
   });
 }
 

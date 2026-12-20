@@ -1,0 +1,764 @@
+// Slicing on the server (AP-60): one STL of a request in the app becomes an ordinary job of the queue. No Hono.
+//
+// A slicing is a row of `slicings` that moves through these states, each change told to the listeners (the live
+// feed):
+//
+//   fetching   the bridge asks the app for the request's model files and fetches the chosen one
+//   slicing    the slicer runs on the work folder
+//   importing  the sliced file is stored like an upload, parsed and queued; the filament is given to the chosen
+//              slot and the release pre-flight runs; the figures are taken and the preview (`preview.ts`) is built
+//   done       `job_id` names the job
+//   failed     with a code (`SLICING_ERROR_CODES`)
+//   cancelled  a person cancelled it, while `fetching` or `slicing`
+//
+// What must hold whatever is added here:
+//   - The result goes the way of every upload: `queueSavedThreeMf` adds it on hold with its pre-flight pending,
+//     `queue.edit` gives the filament its slot and runs the pre-flight. Nothing here releases or starts a job, and
+//     nothing touches the plate. A slicing ends at a job a person still has to release.
+//   - One slicing at a time (also a rule of the schema): the server has one slicer.
+//   - The model belongs to the app and the presets to the server and the desktop: the bridge fetches a copy of the
+//     one and reads the others, writes only into its own work folder and removes that folder when it is done.
+//   - What cannot be sliced is refused before a slicing begins when the bridge can tell (no plate set, an empty
+//     slot, an unknown profile): an answer to the person, no row. Everything later is a `failed` slicing.
+
+import { randomUUID } from 'node:crypto';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
+import { AppDownloadTooLargeError, AppRequestError, type AppModels } from '../../adapters/app/client.ts';
+import type { SlicerRunner } from '../../adapters/slicer/command.ts';
+import type { SlicerConfig } from '../../config.ts';
+import type { Database } from '../../db/database.ts';
+import { AppError, conflict, notFound, unavailable, validationError } from '../../lib/errors.ts';
+import type { Logger } from '../../lib/log.ts';
+import { isoNow } from '../../lib/time.ts';
+import type { FilamentTarget } from '../../shared/preflight.ts';
+import {
+  isActiveSlicing,
+  SLICING_MAX_MODEL_BYTES,
+  SLICING_MODEL_FORMATS,
+  type SlicingProfileList,
+  type SlicingStatus,
+  type StartSlicingBody,
+} from '../../shared/slicing.ts';
+import type { Slot, SlotList } from '../../shared/slots.ts';
+import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID } from '../printer/model.ts';
+import { isFilamentUsed } from '../preflight/mapping.ts';
+import type { JobFileStore } from '../queue/files.ts';
+import { queueSavedThreeMf } from '../queue/intake.ts';
+import type { PreflightCheck, QueueService } from '../queue/service.ts';
+import type { JobRecord } from '../queue/store.ts';
+import { readThreeMfText, withPlateGcode } from '../threemf/index.ts';
+import {
+  chooseFilamentPreset,
+  filamentIdOfPreset,
+  genericPreset,
+  readFilamentIds,
+  slotFilament,
+  spoolPreset,
+  type FilamentIds,
+  type SlotFilament,
+} from './filament.ts';
+import { failureOf, parseSlicerResult, type SlicerResult, type SlicingFailure } from './outcome.ts';
+import {
+  findProfile,
+  machineNames,
+  machinePreset,
+  processProfiles,
+  readPresetLibrary,
+  type PresetFile,
+} from './presets.ts';
+import { buildPreview, PreviewAbortedError, type PreviewBuilder } from './preview.ts';
+import { stlKindOfFile } from './stl.ts';
+import { createSlicingStore, type SlicingRecord, type StoredResult, type StoredWarning } from './store.ts';
+import {
+  clearOutput,
+  createWorkFolder,
+  FILAMENT_FILE,
+  findSlicedFile,
+  JOB_FILE,
+  MODEL_FILE,
+  openSlicedFile,
+  ORCA_BED_TYPES,
+  readOutputText,
+  readRunNotes,
+  removeWorkFolder,
+  RESULT_FILE,
+  workFolderIds,
+  writeInput,
+  type SlicerJob,
+  type WorkFolder,
+} from './workdir.ts';
+
+/** The ended slicings that keep their row and their preview; older ones go. */
+export const SLICINGS_KEPT = 20;
+/** At most this many slicings in a list. */
+const LIST_LIMIT = 50;
+/** The folder of the previews, below the data folder. */
+export const PREVIEW_DIR = 'previews';
+/** At most one change of the fetched bytes per this time is stored and told. */
+const PROGRESS_INTERVAL_MS = 1000;
+/** The statistics of a plate are a few hundred kilobytes for a large print. */
+const MAX_STATISTICS_BYTES = 16 * 1024 * 1024;
+/** OrcaSlicer's `result.json` is a few hundred bytes; a larger one is none the bridge reads. */
+const MAX_RESULT_BYTES = 1024 * 1024;
+
+/** Off the event loop: a preview is a megabyte or two. */
+const gzipAsync = promisify(gzip);
+
+export interface SlicingService {
+  /** The process profiles that fit the printer preset, and what a slicing takes. */
+  profiles(): Promise<SlicingProfileList>;
+  /**
+   * Begins a slicing and answers at once with its row (`fetching`); the rest happens in the background. Refused with
+   * an `AppError` while another one runs (409), without a printer preset (503), for a profile that is not there
+   * (400), a plate type that is not set, or a slot without a known filament (409).
+   */
+  start(input: StartSlicingBody): Promise<SlicingRecord>;
+  /** Throws `notFound`. */
+  get(id: string): SlicingRecord;
+  /** The newest first, with the id of the one under way. */
+  list(options?: { requestId?: number }): { slicings: SlicingRecord[]; activeId: string | null };
+  /** The slicing under way, if there is one. */
+  active(): SlicingRecord | null;
+  /** Cancels a slicing that fetches or slices. Refused (409) for one that is importing or has ended. */
+  cancel(id: string): Promise<SlicingRecord>;
+  /** The preview of a finished slicing: its BLP file, gzipped. Throws `notFound` without one. */
+  preview(id: string): Promise<Buffer>;
+  /** Whether a job a slicing became is still in the queue. */
+  jobExists(id: number): boolean;
+  /** Every change of a slicing, with its row afterwards. */
+  subscribe(listener: (slicing: SlicingRecord) => void): () => void;
+  /**
+   * What a start of the bridge owes: a slicing a restart cut off has failed (`interrupted`), what may still run for
+   * it is stopped, and every work folder left behind is removed. `start` waits for it.
+   */
+  recover(): Promise<void>;
+  /** Stops the slicing under way (it fails as `interrupted`) and resolves when nothing runs any more. */
+  close(): Promise<void>;
+}
+
+export type SlicingServiceOptions = {
+  db: Database;
+  log: Logger;
+  slicer: SlicerConfig;
+  runner: SlicerRunner;
+  /** The app's model files; `null`: the bridge has no access to the app, so nothing can be fetched. */
+  models: AppModels | null;
+  queue: QueueService;
+  files: JobFileStore;
+  /** The data folder: the previews lie in `previews/` below it. */
+  dataDir: string;
+  /** The release pre-flight as every intake runs it (`releasePreflightCheck`). */
+  check: PreflightCheck;
+  /** The slots with what the printer reports and the spools assigned; `null`: the bridge knows no slots. */
+  slots: () => SlotList | null;
+  /** Brings the spools' copy up to the app's state before a slot is read (`SpoolService.fresh`). */
+  freshSpools?: () => Promise<unknown>;
+  /** Builds the preview from a plate's G-code; `buildPreview` unless given. */
+  preview?: PreviewBuilder;
+  now?: () => Date;
+  newId?: () => string;
+};
+
+/** A slicing that cannot go on: becomes its `error`. */
+class Failed extends Error {
+  readonly failure: SlicingFailure;
+
+  constructor(failure: SlicingFailure | SlicingFailure['code'], detail: string | null = null) {
+    super(typeof failure === 'string' ? failure : failure.code);
+    this.name = 'Failed';
+    this.failure = typeof failure === 'string' ? { code: failure, detail, exitCode: null } : failure;
+  }
+}
+
+/** Why a slicing under way is stopped from outside. */
+type StopReason = 'cancel' | 'closing';
+
+const sameTarget = (slot: Slot, target: FilamentTarget) =>
+  target.kind === 'external'
+    ? slot.ams_id === EXTERNAL_AMS_ID && slot.tray_id === EXTERNAL_TRAY_ID
+    : slot.ams_id === target.unit && slot.tray_id === target.slot;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const amount = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+
+/** The sum of the values that are there; `null` when none is. */
+const sum = (values: (number | null)[]) =>
+  values.some((value) => value !== null)
+    ? values.reduce<number>((total, value) => total + (value ?? 0), 0)
+    : null;
+
+export type PlateStatistics = {
+  seconds: number | null;
+  grams: number | null;
+  supportGrams: number | null;
+  meters: number | null;
+  layers: number | null;
+};
+
+/**
+ * What the bridge reads of OrcaSlicer's statistics of a plate (`plate_N.statistics.json`, version 1): the whole
+ * time in s, the grams, the layers, and per filament its length in mm and the supports' grams. Anything it cannot
+ * read is `null`.
+ */
+export function parseStatistics(text: string): PlateStatistics {
+  const none = { seconds: null, grams: null, supportGrams: null, meters: null, layers: null };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return none;
+  }
+  const summary = isRecord(parsed) && isRecord(parsed.summary) ? parsed.summary : null;
+  if (!summary) return none;
+  const filaments = Array.isArray(summary.filaments) ? summary.filaments.filter(isRecord) : [];
+  const support = sum(
+    filaments.map((entry) => (isRecord(entry.support) ? amount(entry.support.weight) : null)),
+  );
+  const length = sum(filaments.map((entry) => amount(entry.length)));
+  const layers = amount(summary.layer_count);
+  return {
+    seconds: amount(summary.time),
+    grams: amount(summary.weight),
+    supportGrams: support === null ? null : Math.round(support * 100) / 100,
+    meters: length === null ? null : Math.round(length / 10) / 100,
+    layers: layers === null ? null : Math.round(layers),
+  };
+}
+
+/** The name of the job's file: the model's, with the ending of a sliced file. */
+function slicedName(model: string | null): string {
+  const base = (model ?? '').replace(/\.stl$/i, '').trim();
+  return `${base === '' ? 'model' : base}.gcode.3mf`;
+}
+
+export function createSlicingService(options: SlicingServiceOptions): SlicingService {
+  const { db, log, slicer, runner, models, queue, files, dataDir, check } = options;
+  const now = options.now ?? (() => new Date());
+  const newId = options.newId ?? randomUUID;
+  const preview: PreviewBuilder = options.preview ?? ((gcode, build) => buildPreview(gcode, build));
+  const store = createSlicingStore(db);
+  const listeners = new Set<(slicing: SlicingRecord) => void>();
+  const dirs = { baseDir: slicer.baseDir, profilesDir: slicer.profilesDir };
+  const previewFile = (relative: string) => join(dataDir, relative);
+
+  /** The slicing that runs in this process: its row is the truth, this is how to stop it and wait for it. */
+  let current: { id: string; abort: AbortController; done: Promise<void> } | null = null;
+  /** Every run that has not finished tidying up: a slicing has ended before its folder is gone. */
+  const unfinished = new Set<Promise<void>>();
+  /** Between the checks of `start` and the row it inserts, so that two starts cannot both pass. */
+  let starting = false;
+  let closing = false;
+  let recovered: Promise<void> | null = null;
+
+  function emit(record: SlicingRecord) {
+    for (const listener of listeners) {
+      try {
+        listener(record);
+      } catch (err) {
+        log.error('A listener of the slicings failed', { err });
+      }
+    }
+  }
+
+  /** Stores a change of a slicing and tells of it. */
+  function save(record: SlicingRecord, change: Partial<SlicingRecord>): SlicingRecord {
+    const next = { ...record, ...change };
+    store.save(next);
+    emit(next);
+    return next;
+  }
+
+  const moved = (status: SlicingStatus): Partial<SlicingRecord> => {
+    const at = isoNow(now());
+    return { status, statusSince: at, endedAt: isActiveSlicing(status) ? null : at };
+  };
+
+  function jobExists(id: number): boolean {
+    try {
+      queue.job(id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Removes the rows and previews of the ended slicings beyond the newest few. */
+  async function prune(): Promise<void> {
+    for (const old of store.endedBeyond(SLICINGS_KEPT)) {
+      if (old.previewPath) await rm(previewFile(old.previewPath), { force: true }).catch(() => undefined);
+      store.remove(old.id);
+    }
+  }
+
+  /** Removes a work folder; one that cannot be removed is said once and tried again at the next start. */
+  async function discard(id: string): Promise<void> {
+    if (!(await removeWorkFolder(slicer.workDir, id))) {
+      log.warn('The work folder of a slicing could not be removed', { slicing: id });
+    }
+  }
+
+  async function readResult(folder: WorkFolder): Promise<SlicerResult | null> {
+    const text = await readOutputText(folder, RESULT_FILE, MAX_RESULT_BYTES);
+    return text === null ? null : parseSlicerResult(text);
+  }
+
+  /** What the app said of a request that did not go through, as the failure of a slicing. */
+  function appFailure(error: AppRequestError): Failed {
+    // No such request or file, or an app from before the endpoints: the app has no model for the bridge.
+    if (error.failure === 'not_found') return new Failed('model_not_found');
+    return new Failed('app_unreachable', error.appError?.message ?? null);
+  }
+
+  type Plan = {
+    machine: PresetFile;
+    machines: string[];
+    process: PresetFile;
+    filament: SlotFilament;
+    ids: FilamentIds;
+    /** The generic preset of the material, tried when the first choice cannot be loaded. */
+    generic: string;
+  };
+
+  /** Runs the slicer once and says how it ended; a stop from outside throws. */
+  async function slice(
+    id: string,
+    folder: WorkFolder,
+    signal: AbortSignal,
+  ): Promise<{ failure: SlicingFailure | null; result: SlicerResult | null }> {
+    const exit = await runner.run(id, { signal });
+    if (signal.aborted) throw new Failed('interrupted');
+    const result = await readResult(folder);
+    const notes = await readRunNotes(folder);
+    const failure = failureOf(exit, result, notes.ended);
+    // Where OrcaSlicer said nothing, the server's wrapper may have: why it refused the job.
+    if (failure && failure.detail === null) failure.detail = notes.wrapper;
+    return { failure, result };
+  }
+
+  /** The whole of a slicing after its row exists; never rejects. */
+  async function run(first: SlicingRecord, plan: Plan, abort: AbortController): Promise<void> {
+    const { signal } = abort;
+    let record = first;
+    const stopped = () => {
+      if (signal.aborted) throw new Failed('interrupted');
+    };
+    try {
+      // --- fetching -------------------------------------------------------------------------------------------
+      if (!models) throw new Failed('app_unreachable');
+      const listed = await models.listRequestFiles(record.requestId, { signal });
+      const file = listed.find((entry) => entry.id === record.fileId);
+      if (!file) throw new Failed('model_not_found');
+      record = save(record, { filename: file.filename, totalBytes: file.size, fetchedBytes: 0 });
+      const extension = file.filename.split('.').pop()?.toLowerCase() ?? '';
+      if (!(SLICING_MODEL_FORMATS as readonly string[]).includes(extension))
+        throw new Failed('model_not_stl');
+      if (file.size > SLICING_MAX_MODEL_BYTES) throw new Failed('model_too_large');
+
+      const folder = await createWorkFolder(slicer.workDir, record.id);
+      const model = join(folder.in, MODEL_FILE);
+      let told = 0;
+      const { bytes } = await models.downloadRequestFile(record.requestId, record.fileId, model, {
+        maxBytes: SLICING_MAX_MODEL_BYTES,
+        signal,
+        onProgress: (fetched) => {
+          const at = now().getTime();
+          if (at - told < PROGRESS_INTERVAL_MS) return;
+          told = at;
+          record = save(record, { fetchedBytes: fetched });
+        },
+      });
+      stopped();
+      record = save(record, { fetchedBytes: bytes, totalBytes: bytes });
+      if ((await stlKindOfFile(model)) === null) throw new Failed('model_invalid');
+
+      // --- what to slice with -----------------------------------------------------------------------------------
+      const version = typeof plan.machine.values.version === 'string' ? plan.machine.values.version : null;
+      const writeFilament = (inherits: string) => {
+        // A slot that names no filament ID takes the one of the preset, so that the file's filament has one.
+        const filamentId = plan.filament.filamentId ?? filamentIdOfPreset(inherits, plan.ids);
+        const filament = { ...plan.filament, filamentId };
+        return writeInput(
+          folder,
+          FILAMENT_FILE,
+          spoolPreset({ inherits, filament, machines: plan.machines, version }),
+        );
+      };
+      const chosen = record.params.filament?.preset ?? plan.generic;
+      await writeFilament(chosen);
+      const job: SlicerJob = {
+        model: MODEL_FILE,
+        machine: plan.machine.file,
+        process: plan.process.file,
+        filament: FILAMENT_FILE,
+        rotate: record.params.rotate,
+        orient: record.params.orient,
+        bed_type: ORCA_BED_TYPES[record.params.plateType],
+        thumbnails: true,
+        ...(plan.filament.colorHex ? { filament_colour: plan.filament.colorHex } : {}),
+      };
+      await writeInput(folder, JOB_FILE, job);
+
+      // --- slicing ----------------------------------------------------------------------------------------------
+      stopped();
+      record = save(record, moved('slicing'));
+      const warnings: StoredWarning[] = [];
+      let { failure, result } = await slice(record.id, folder, signal);
+      if (failure?.code === 'preset_invalid' && chosen !== plan.generic) {
+        // The first choice may be a name OrcaSlicer does not have: once more with the generic preset of the material.
+        log.info('Slicing again with the generic filament preset', {
+          slicing: record.id,
+          exit_code: failure.exitCode,
+        });
+        await writeFilament(plan.generic);
+        await clearOutput(folder);
+        // A cancel may have come while the folder was made ready: the slicer is not started for nothing.
+        stopped();
+        const again = await slice(record.id, folder, signal);
+        if (again.failure === null) {
+          // What the first run said stands when the second fails as well: it is no better known.
+          failure = null;
+          result = again.result;
+          warnings.push({ code: 'filament_preset_fallback', detail: `${chosen} → ${plan.generic}` });
+          const filament = record.params.filament;
+          record = save(record, {
+            params: {
+              ...record.params,
+              filament: filament ? { ...filament, preset: plan.generic, preset_source: 'material' } : null,
+            },
+          });
+        }
+      }
+      if (failure) throw new Failed(failure);
+      for (const text of result?.warnings ?? []) warnings.push({ code: 'slicer_warning', detail: text });
+
+      // --- importing: from here on there is a job, and no way back ----------------------------------------------
+      const sliced = await findSlicedFile(folder);
+      // Never through a link, and a plain file only: OrcaSlicer wrote it.
+      const source = sliced === null ? null : await openSlicedFile(sliced).catch(() => null);
+      if (!source) throw new Failed('result_invalid');
+      if (signal.aborted) {
+        source.destroy();
+        throw new Failed('interrupted');
+      }
+      record = save(record, { ...moved('importing'), warnings });
+      let queued: JobRecord;
+      try {
+        const saved = await files.saveNodeUpload(source, slicedName(record.filename));
+        queued = await queueSavedThreeMf({ queue, files, saved, requestId: record.requestId });
+      } catch (error) {
+        // A file the bridge's own parser refuses, or one over the upload limit: the result is no job.
+        if (error instanceof AppError) throw new Failed('result_invalid', error.message);
+        throw error;
+      }
+      const filament = queued.filaments.filter(isFilamentUsed)[0] ?? queued.filaments[0];
+      if (filament) {
+        try {
+          const overrides = [{ filament_id: filament.id, target: record.params.target }];
+          queued = queue.edit(queued.id, { filamentOverrides: overrides }, check);
+        } catch (err) {
+          // The job exists: it keeps its pre-flight pending, and a person or the re-check runs it.
+          log.warn('The filament of a sliced job could not be given its slot', {
+            slicing: record.id,
+            job_id: queued.id,
+            err,
+          });
+        }
+      }
+
+      const path = files.resolvePath(queued.filePath);
+      const statistics = await readThreeMfText(
+        path,
+        `Metadata/plate_${queued.plate}.statistics.json`,
+        MAX_STATISTICS_BYTES,
+      )
+        .then((text) => (text === null ? null : parseStatistics(text)))
+        .catch(() => null);
+      // The job's own figures first (they are what the queue shows), the statistics for what the job does not say.
+      const figures: StoredResult = {
+        print_time_seconds:
+          queued.estimatedTimeSeconds ??
+          (statistics?.seconds == null ? null : Math.round(statistics.seconds)),
+        filament_grams: queued.weightGrams ?? statistics?.grams ?? null,
+        support_grams: statistics?.supportGrams ?? null,
+        filament_meters:
+          sum(queued.filaments.map((entry) => entry.used_meters)) ?? statistics?.meters ?? null,
+        layer_count: statistics?.layers ?? null,
+      };
+
+      // The job is in the queue: a bridge that is stopping does not wait for the preview, and the slicing still
+      // ends `done` with its job (a row left `importing` would fail as interrupted at the next start).
+      let previewPath: string | null = null;
+      try {
+        if (signal.aborted) throw new PreviewAbortedError();
+        const built = await withPlateGcode(path, queued.plate, (gcode) => preview(gcode, { signal }));
+        if (built) {
+          if (signal.aborted) throw new PreviewAbortedError();
+          const relative = `${PREVIEW_DIR}/${record.id}.blp.gz`;
+          await mkdir(join(dataDir, PREVIEW_DIR), { recursive: true });
+          await writeFile(previewFile(relative), await gzipAsync(built.file));
+          previewPath = relative;
+          if (built.unknownFeatures.length > 0) {
+            // Drawn as "other": a name of a newer OrcaSlicer that the preview's list of features lacks.
+            log.warn('The G-code of a slicing names features the preview does not know', {
+              slicing: record.id,
+              features: built.unknownFeatures,
+            });
+          }
+        }
+      } catch (err) {
+        if (err instanceof PreviewAbortedError || signal.aborted) {
+          log.info('The preview of a slicing was left out: the bridge is stopping', { slicing: record.id });
+        } else {
+          log.warn('The preview of a slicing could not be built', { slicing: record.id, err });
+        }
+      }
+      if (previewPath === null) warnings.push({ code: 'no_preview', detail: null });
+
+      record = save(record, { ...moved('done'), jobId: queued.id, result: figures, previewPath, warnings });
+      log.info('Sliced a model into a job', {
+        slicing: record.id,
+        job_id: queued.id,
+        request_id: record.requestId,
+        preflight: queued.preflight,
+      });
+    } catch (error) {
+      // Once the result is being imported nothing stops it any more: what fails then failed for its own reason.
+      const reason = signal.aborted && record.status !== 'importing' ? (signal.reason as StopReason) : null;
+      if (reason === 'cancel') {
+        record = save(record, moved('cancelled'));
+        log.info('A slicing was cancelled', { slicing: record.id });
+      } else {
+        const failed =
+          reason !== null
+            ? new Failed('interrupted')
+            : error instanceof Failed
+              ? error
+              : error instanceof AppRequestError
+                ? appFailure(error)
+                : error instanceof AppDownloadTooLargeError
+                  ? new Failed('model_too_large')
+                  : null;
+        const failure = failed?.failure ?? { code: 'internal' as const, detail: null, exitCode: null };
+        if (failed) {
+          log.warn('A slicing failed', {
+            slicing: record.id,
+            code: failure.code,
+            exit_code: failure.exitCode,
+            detail: failure.detail,
+          });
+        } else {
+          log.error('A slicing failed unexpectedly', { slicing: record.id, err: error });
+        }
+        try {
+          record = save(record, { ...moved('failed'), error: failure });
+        } catch (err) {
+          log.error('The failure of a slicing could not be stored', { slicing: record.id, err });
+        }
+      }
+    } finally {
+      await discard(record.id);
+      await prune().catch((err: unknown) => log.error('Old slicings could not be removed', { err }));
+    }
+  }
+
+  async function recover(): Promise<void> {
+    const cut = store.allActive();
+    for (const record of cut) {
+      save(record, { ...moved('failed'), error: { code: 'interrupted', detail: null, exitCode: null } });
+    }
+    if (cut.length > 0) log.warn('Slicings cut off by a restart have failed', { slicings: cut.length });
+    // What may still run for them is stopped before its folder goes; a folder without a row is a leftover as well.
+    const left = new Set([...cut.map((record) => record.id), ...(await workFolderIds(slicer.workDir))]);
+    for (const id of left) {
+      await runner.stop(id);
+      await discard(id);
+    }
+    // Previews no row names any more.
+    const known = new Set(store.previewPaths());
+    for (const entry of await readdir(join(dataDir, PREVIEW_DIR)).catch(() => [] as string[])) {
+      if (!known.has(`${PREVIEW_DIR}/${entry}`)) {
+        await rm(join(dataDir, PREVIEW_DIR, entry), { force: true }).catch(() => undefined);
+      }
+    }
+    await prune();
+  }
+
+  return {
+    jobExists,
+
+    async profiles() {
+      const library = await readPresetLibrary(dirs);
+      const machine = machinePreset(library);
+      return {
+        profiles: machine ? processProfiles(library, machine) : [],
+        machine: machine?.name ?? null,
+        max_model_bytes: SLICING_MAX_MODEL_BYTES,
+        formats: [...SLICING_MODEL_FORMATS],
+        mock: slicer.kind === 'mock',
+      };
+    },
+
+    async start(input) {
+      if (closing) throw unavailable((m) => m.slicing.stopping);
+      if (starting || store.active()) throw conflict((m) => m.slicing.busy);
+      starting = true;
+      try {
+        await recovered;
+        const library = await readPresetLibrary(dirs);
+        const machine = machinePreset(library);
+        if (!machine) throw unavailable((m) => m.slicing.noMachinePreset);
+        const process = findProfile(library, machine, input.profile_id);
+        if (!process) {
+          throw validationError(
+            (m) => m.slicing.unknownProfile,
+            [{ path: 'profile_id', message: (m) => m.slicing.unknownProfile }],
+          );
+        }
+        const plateType = queue.plate().type;
+        if (!plateType) throw conflict((m) => m.slicing.plateTypeUnknown);
+        await options.freshSpools?.();
+        const slot = options.slots()?.slots.find((entry) => sameTarget(entry, input.target));
+        if (!slot) throw conflict((m) => m.slicing.slotUnknown);
+        const filament = slotFilament(slot);
+        if (filament === 'empty') throw conflict((m) => m.slicing.slotEmpty);
+        if (filament === 'material_unknown') throw conflict((m) => m.slicing.slotMaterialUnknown);
+        const ids = await readFilamentIds(slicer.filamentIdsFile);
+        const choice = chooseFilamentPreset(filament, ids, library);
+        // The checks above waited for files and the app: another start or the stop may have come meanwhile.
+        if (closing) throw unavailable((m) => m.slicing.stopping);
+        if (store.active()) throw conflict((m) => m.slicing.busy);
+
+        const at = isoNow(now());
+        const record: SlicingRecord = {
+          id: newId(),
+          requestId: input.request_id,
+          fileId: input.file_id,
+          filename: null,
+          status: 'fetching',
+          statusSince: at,
+          createdAt: at,
+          endedAt: null,
+          params: {
+            profile: { id: input.profile_id, name: process.name },
+            target: input.target,
+            spoolId: filament.spoolId,
+            filament: {
+              ...choice,
+              filament_id: filament.filamentId,
+              material: filament.material,
+              color_hex: filament.colorHex,
+            },
+            // OrcaSlicer's own orientation takes the place of a turn.
+            rotate: input.orient ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0, z: 0, ...input.rotate },
+            orient: input.orient,
+            plateType,
+          },
+          fetchedBytes: null,
+          totalBytes: null,
+          error: null,
+          warnings: [],
+          result: null,
+          jobId: null,
+          previewPath: null,
+        };
+        store.insert(record);
+        emit(record);
+        log.info('Slicing a model', {
+          slicing: record.id,
+          request_id: record.requestId,
+          file_id: record.fileId,
+          profile: process.name,
+          filament_preset: choice.preset,
+          preset_source: choice.preset_source,
+        });
+        const abort = new AbortController();
+        const plan: Plan = {
+          machine,
+          machines: machineNames(library, machine),
+          process,
+          filament,
+          ids,
+          generic: genericPreset(filament.material, ids),
+        };
+        const done = run(record, plan, abort).finally(() => {
+          if (current?.id === record.id) current = null;
+          unfinished.delete(done);
+        });
+        unfinished.add(done);
+        current = { id: record.id, abort, done };
+        // A slicing without access to the app has failed by now.
+        return store.find(record.id) ?? record;
+      } finally {
+        starting = false;
+      }
+    },
+
+    get(id) {
+      const record = store.find(id);
+      if (!record) throw notFound((m) => m.slicing.notFound);
+      return record;
+    },
+
+    list({ requestId } = {}) {
+      return {
+        slicings: store.list({ requestId, limit: LIST_LIMIT }),
+        activeId: store.active()?.id ?? null,
+      };
+    },
+
+    active: () => store.active(),
+
+    async cancel(id) {
+      const record = store.find(id);
+      if (!record) throw notFound((m) => m.slicing.notFound);
+      if (!isActiveSlicing(record.status)) throw conflict((m) => m.slicing.notCancellable);
+      if (record.status === 'importing') throw conflict((m) => m.slicing.importing);
+      const running = current?.id === id ? current : null;
+      if (!running) {
+        // A row without a run behind it: only a restart leaves one, and `recover` has not ended it yet.
+        return save(record, moved('cancelled'));
+      }
+      running.abort.abort('cancel' satisfies StopReason);
+      await running.done;
+      return store.find(id) ?? record;
+    },
+
+    async preview(id) {
+      const record = store.find(id);
+      if (!record) throw notFound((m) => m.slicing.notFound);
+      if (!record.previewPath) throw notFound((m) => m.slicing.noPreview);
+      try {
+        return await readFile(previewFile(record.previewPath));
+      } catch {
+        throw notFound((m) => m.slicing.noPreview);
+      }
+    },
+
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    recover() {
+      recovered ??= recover().catch((err: unknown) => {
+        log.error('Cleaning up after slicings of before the start failed', { err });
+      });
+      return recovered;
+    },
+
+    async close() {
+      closing = true;
+      await recovered;
+      current?.abort.abort('closing' satisfies StopReason);
+      await Promise.all(unfinished);
+    },
+  };
+}

@@ -1,0 +1,1164 @@
+// Slicing from end to end, without OrcaSlicer and without the app: the mock slicer, the fake app, the real queue
+// with its pre-flight against a printer that has white PLA in slot A1.
+
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AppDownloadTooLargeError, type AppModels } from '../../src/adapters/app/client.ts';
+import { createFakeApp, type FakeAppControls } from '../../src/adapters/app/fake.ts';
+import type { SlicerRunner } from '../../src/adapters/slicer/command.ts';
+import { createMockSlicer, type MockSlicer } from '../../src/adapters/slicer/mock.ts';
+import { openDatabase, type Database } from '../../src/db/database.ts';
+import { migrate } from '../../src/db/migrate.ts';
+import { AppError } from '../../src/lib/errors.ts';
+import { createPrinterService } from '../../src/services/printer/snapshot.ts';
+import { createJobFileStore, type JobFileStore } from '../../src/services/queue/files.ts';
+import { releasePreflightCheck } from '../../src/services/queue/intake.ts';
+import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
+import type { SlicerExit } from '../../src/services/slicing/outcome.ts';
+import {
+  buildPreview,
+  decodePreview,
+  PreviewAbortedError,
+  type PreviewBuilder,
+} from '../../src/services/slicing/preview.ts';
+import {
+  createSlicingService,
+  parseStatistics,
+  SLICINGS_KEPT,
+  type SlicingService,
+  type SlicingServiceOptions,
+} from '../../src/services/slicing/service.ts';
+import { boxStl } from '../../src/services/slicing/stl.ts';
+import type { SlicingRecord } from '../../src/services/slicing/store.ts';
+import { SLICING_MAX_MODEL_BYTES, type StartSlicingBody } from '../../src/shared/slicing.ts';
+import type { Slot, SlotList } from '../../src/shared/slots.ts';
+import { capturingLogger } from '../helpers.ts';
+import { readyP2sSource } from '../upload-fixtures.ts';
+import {
+  SERVER_MACHINE,
+  slicingDirs,
+  slot,
+  spool,
+  SYSTEM_MACHINE,
+  writeFilamentIds,
+  writePreset,
+  writeServerPresets,
+  type SlicingDirs,
+} from './fixtures.ts';
+
+const PROFILE = 'server:0.20mm Standard - Standard speed';
+const START: StartSlicingBody = {
+  request_id: 12,
+  file_id: 1,
+  profile_id: PROFILE,
+  target: { kind: 'ams', unit: 0, slot: 0 },
+  orient: false,
+};
+
+let dirs: SlicingDirs;
+let db: Database;
+let queue: QueueService;
+let files: JobFileStore;
+let app: FakeAppControls;
+let models: AppModels;
+let mock: MockSlicer;
+let slots: Slot[];
+let logs: ReturnType<typeof capturingLogger>;
+let service: SlicingService;
+/** Every change the service told of, as its status. */
+let events: string[];
+
+function listOf(): SlotList {
+  return {
+    slots,
+    fresh: true,
+    stale_since: null,
+    stale_reason: null,
+    spools_stale: false,
+    spools_synced_at: '2026-12-20T10:00:00Z',
+  };
+}
+
+function create(overrides: Partial<SlicingServiceOptions> = {}): SlicingService {
+  const printer = createPrinterService({
+    source: readyP2sSource(),
+    plate: () => {
+      const { state, since, type } = queue.plate();
+      return { state, since, type };
+    },
+    now: () => '2026-12-20T10:05:00Z',
+  });
+  const created = createSlicingService({
+    db,
+    log: logs.log,
+    slicer: dirs.slicer,
+    runner: mock,
+    models,
+    queue,
+    files,
+    dataDir: dirs.dataDir,
+    check: releasePreflightCheck(printer),
+    slots: listOf,
+    ...overrides,
+  });
+  events = [];
+  created.subscribe((record) => events.push(record.status));
+  return created;
+}
+
+beforeEach(() => {
+  dirs = slicingDirs();
+  writeServerPresets(dirs.slicer.baseDir);
+  writeFilamentIds(dirs.slicer.filamentIdsFile);
+  db = openDatabase(':memory:');
+  migrate(db);
+  logs = capturingLogger();
+  queue = createQueueService({ db, log: logs.log });
+  queue.setPlateType('textured_plate');
+  files = createJobFileStore(dirs.dataDir);
+  const fake = createFakeApp();
+  app = fake.controls;
+  models = fake.models;
+  mock = createMockSlicer({ ...dirs.slicer, delayMs: 0 });
+  slots = [slot()];
+  service = create();
+});
+
+afterEach(async () => {
+  await service.close();
+  db.close();
+  dirs.remove();
+});
+
+const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+/** Waits until a slicing has ended, and answers it. */
+async function ended(id: string, from: SlicingService = service): Promise<SlicingRecord> {
+  for (let tries = 0; tries < 2000; tries += 1) {
+    const record = from.get(id);
+    if (record.endedAt !== null) return record;
+    await pause();
+  }
+  throw new Error(`The slicing ${id} did not end`);
+}
+
+/** Waits until a slicing has reached a status. */
+async function reached(id: string, status: SlicingRecord['status']): Promise<void> {
+  for (let tries = 0; tries < 2000; tries += 1) {
+    if (service.get(id).status === status) return;
+    await pause();
+  }
+  throw new Error(`The slicing ${id} did not reach ${status}`);
+}
+
+/** Waits until nothing of a slicing runs any more: its work folder is removed after its last state. */
+async function settled(): Promise<void> {
+  for (let tries = 0; tries < 2000 && workFolders().length > 0; tries += 1) await pause();
+}
+
+async function sliced(
+  input: Partial<StartSlicingBody> = {},
+  from: SlicingService = service,
+): Promise<SlicingRecord> {
+  const record = await ended((await from.start({ ...START, ...input })).id, from);
+  await settled();
+  return record;
+}
+
+async function refusal(input: Partial<StartSlicingBody> = {}): Promise<AppError> {
+  const error = await service.start({ ...START, ...input }).catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(AppError);
+  return error as AppError;
+}
+
+function workFolders(): string[] {
+  if (!existsSync(dirs.slicer.workDir)) return [];
+  return readdirSync(dirs.slicer.workDir).filter((name) => /^[0-9a-f-]{36}$/.test(name));
+}
+
+type Seen = { job: Record<string, unknown>; filament: Record<string, unknown>; files: string[] };
+
+/**
+ * The other side of the work folder: the server's wrapper (Python, role `orcaslicer`). Its own checks of `job.json`
+ * and of a preset are run on what the bridge writes, where a Python is at hand (`python3`, `python`, or Windows'
+ * launcher `py -3`) – the wrapper loads on any system, only its run needs the server.
+ */
+const WRAPPER = join(import.meta.dirname, '../../deploy/ansible/roles/orcaslicer/files/slice');
+const PYTHON = [['python3'], ['python'], ['py', '-3']].find(
+  ([name, ...args]) =>
+    spawnSync(name!, [...args, '-I', '-c', 'import sys; sys.exit(sys.version_info < (3, 9))']).status === 0,
+);
+const WRAPPER_CHECK = `
+import importlib.machinery, importlib.util, json, sys
+loader = importlib.machinery.SourceFileLoader("bruno_slice", sys.argv[1])
+wrapper = importlib.util.module_from_spec(importlib.util.spec_from_loader("bruno_slice", loader))
+loader.exec_module(wrapper)
+job = wrapper.parse_job(open(sys.argv[2], "rb").read())
+wrapper.check_preset(open(sys.argv[3], "rb").read(), "filament", job["filament"])
+presets = {kind: "/d/" + kind + "/" + job[kind] for kind in wrapper.PRESET_TYPES}
+argv = wrapper.orca_argv(job, "AppRun", "/d", "/o", "/d/input/" + job["model"], presets)
+print(json.dumps({"job": job, "argv": argv}))
+`;
+
+/** A runner that looks into the work folder before the mock slices it. */
+function spying(seen: Seen[]): SlicerRunner {
+  return {
+    stop: (id) => mock.stop(id),
+    async run(id, options) {
+      const input = join(dirs.slicer.workDir, id, 'in');
+      seen.push({
+        job: JSON.parse(readFileSync(join(input, 'job.json'), 'utf8')) as Record<string, unknown>,
+        filament: JSON.parse(readFileSync(join(input, 'filament.json'), 'utf8')) as Record<string, unknown>,
+        files: readdirSync(join(dirs.slicer.workDir, id)).sort(),
+      });
+      return mock.run(id, options);
+    },
+  };
+}
+
+/** A runner that ends as told, and leaves what it is given in `out/`. */
+function ending(exit: SlicerExit, out: Record<string, string> = {}): SlicerRunner {
+  return {
+    stop: async () => undefined,
+    async run(id) {
+      const folder = join(dirs.slicer.workDir, id, 'out');
+      mkdirSync(folder, { recursive: true });
+      for (const [name, text] of Object.entries(out)) writeFileSync(join(folder, name), text);
+      return exit;
+    },
+  };
+}
+
+describe('a slicing', () => {
+  it('answers at once, and then goes through its states to a job', async () => {
+    const begun = await service.start(START);
+
+    expect(begun).toMatchObject({
+      requestId: 12,
+      fileId: 1,
+      status: 'fetching',
+      endedAt: null,
+      jobId: null,
+      params: {
+        profile: { id: PROFILE, name: '0.20mm Standard - Standard speed' },
+        target: { kind: 'ams', unit: 0, slot: 0 },
+        plateType: 'textured_plate',
+        rotate: { x: 0, y: 0, z: 0 },
+        orient: false,
+      },
+    });
+    expect(begun.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(service.active()?.id).toBe(begun.id);
+
+    const done = await ended(begun.id);
+    expect(done).toMatchObject({ status: 'done', filename: 'box.stl', error: null, warnings: [] });
+    expect(done.jobId).not.toBeNull();
+    expect(events.filter((status, index) => status !== events[index - 1])).toEqual([
+      'fetching',
+      'slicing',
+      'importing',
+      'done',
+    ]);
+    expect(service.active()).toBeNull();
+  });
+
+  it('becomes an ordinary job: on hold, linked to the request, its filament given to the slot, checked', async () => {
+    const done = await sliced();
+
+    const job = queue.job(done.jobId!);
+    expect(job).toMatchObject({
+      status: 'QUEUED',
+      onHold: true,
+      requestId: 12,
+      filename: 'box.gcode.3mf',
+      plate: 1,
+      plateType: 'textured_plate',
+      printerModelId: 'N7',
+      // The filament of the slot, in its colour.
+      filaments: [{ id: 1, type: 'PLA', color_hex: '#FFFFFF', tray_info_idx: 'GFA00' }],
+      // Given to the slot that was chosen, and the release pre-flight ran with that.
+      filamentOverrides: [{ filament_id: 1, target: { kind: 'ams', unit: 0, slot: 0 } }],
+      preflight: 'passed',
+    });
+    expect(job.thumbnailPath).not.toBeNull();
+    expect(existsSync(files.resolvePath(job.filePath))).toBe(true);
+    // Nothing was released or started, and the plate is as unknown as a start of the bridge leaves it.
+    expect(queue.decision().action).toBe('wait');
+    expect(queue.activeJob()).toBeNull();
+    expect(queue.plate().state).toBe('unknown');
+    expect(service.jobExists(done.jobId!)).toBe(true);
+  });
+
+  it('keeps the figures of the result and a preview of its layers', async () => {
+    const done = await sliced();
+    const job = queue.job(done.jobId!);
+
+    expect(done.result).toEqual({
+      print_time_seconds: job.estimatedTimeSeconds,
+      filament_grams: job.weightGrams,
+      support_grams: 0,
+      filament_meters: job.filaments[0]!.used_meters,
+      layer_count: 50,
+    });
+    expect(done.result!.print_time_seconds).toBeGreaterThan(300);
+    expect(done.previewPath).toBe(`previews/${done.id}.blp.gz`);
+    const { header, layers } = decodePreview(gunzipSync(await service.preview(done.id)));
+    expect(header).toMatchObject({ format: 'bruno-layer-preview', version: 1, layer_count: 50 });
+    expect(layers[0]!.paths.map((path) => path.feature)).toContain('outer_wall');
+  });
+
+  it('removes its work folder, whatever came of it', async () => {
+    await sliced();
+    await sliced({ file_id: 3 });
+
+    expect(workFolders()).toEqual([]);
+  });
+
+  it('writes the job as the slicer on the server reads it', async () => {
+    const seen: Seen[] = [];
+    service = create({ runner: spying(seen) });
+
+    await sliced({ rotate: { x: 90, y: 0, z: 45 } });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.job).toEqual({
+      model: 'model.stl',
+      machine: `${SERVER_MACHINE}.json`,
+      process: '0.20mm Standard - Standard speed.json',
+      filament: 'filament.json',
+      rotate: { x: 90, y: 0, z: 45 },
+      orient: false,
+      bed_type: 'Textured PEI Plate',
+      thumbnails: true,
+      filament_colour: '#FFFFFF',
+    });
+    expect(seen[0]!.filament).toEqual({
+      type: 'filament',
+      from: 'User',
+      name: 'bruno spool',
+      // The system preset of the slot's filament ID, from OrcaSlicer's own list.
+      inherits: 'Bambu PLA Basic @BBL P2S',
+      version: '2.5.4.0',
+      filament_id: 'GFA00',
+      default_filament_colour: ['#FFFFFF'],
+      nozzle_temperature_range_low: ['190'],
+      nozzle_temperature_range_high: ['230'],
+      compatible_printers: [SERVER_MACHINE, SYSTEM_MACHINE],
+    });
+    // The bridge makes `in/` only: `out/` is the slicer's.
+    expect(seen[0]!.files).toEqual(['in']);
+  });
+
+  it.skipIf(PYTHON === undefined)(
+    "writes what the server's wrapper takes, by the wrapper's own checks",
+    async () => {
+      writePreset(
+        dirs.slicer.profilesDir,
+        'process',
+        'My fine',
+        { inherits: '0.16mm Standard @BBL P2S' },
+        'my own',
+      );
+      const checked: { status: number | null; stdout: string; stderr: string }[] = [];
+      service = create({
+        runner: {
+          stop: (id) => mock.stop(id),
+          async run(id, options) {
+            const input = join(dirs.slicer.workDir, id, 'in');
+            const [python, ...launcher] = PYTHON!;
+            const { status, stdout, stderr } = spawnSync(
+              python!,
+              [
+                ...launcher,
+                '-I',
+                '-B',
+                '-c',
+                WRAPPER_CHECK,
+                WRAPPER,
+                join(input, 'job.json'),
+                join(input, 'filament.json'),
+              ],
+              { encoding: 'utf8' },
+            );
+            checked.push({ status, stdout, stderr });
+            return mock.run(id, options);
+          },
+        },
+      });
+
+      const done = await sliced({ profile_id: 'desktop:My fine', rotate: { x: 90, y: -45.5, z: 0 } });
+
+      expect(done.status).toBe('done');
+      expect(checked).toHaveLength(1);
+      expect(checked[0]).toMatchObject({ status: 0, stderr: '' });
+      const { job, argv } = JSON.parse(checked[0]!.stdout) as {
+        job: Record<string, unknown>;
+        argv: string[];
+      };
+      expect(job).toEqual({
+        model: 'model.stl',
+        machine: `${SERVER_MACHINE}.json`,
+        // A preset of the desktop in a sub-folder, by its path below `process/`.
+        process: 'my own/My fine.json',
+        filament: 'filament.json',
+        rotate: { x: 90, y: -45.5, z: 0 },
+        orient: false,
+        bed_type: 'Textured PEI Plate',
+        thumbnails: true,
+        filament_colour: '#FFFFFF',
+      });
+      // What OrcaSlicer is then run with: the turn in the order X, Y, Z, the colour, the plate.
+      expect(argv.join(' ')).toContain(
+        '--orient 0 --arrange 1 --ensure-on-bed --rotate-x 90 --rotate-y -45.5 --rotate 0 ' +
+          '--filament-colour #FFFFFF --curr-bed-type Textured PEI Plate --slice 0',
+      );
+      expect(argv).toContain(`/d/machine/${SERVER_MACHINE}.json;/d/process/my own/My fine.json`);
+    },
+  );
+
+  it('lets OrcaSlicer lay the model down instead of turning it, and slices for the plate on the bed', async () => {
+    const seen: Seen[] = [];
+    service = create({ runner: spying(seen) });
+    queue.setPlateType('hot_plate');
+
+    const done = await sliced({ orient: true, rotate: { x: 90, y: 0, z: 0 } });
+
+    expect(seen[0]!.job).toMatchObject({
+      orient: true,
+      rotate: { x: 0, y: 0, z: 0 },
+      bed_type: 'High Temp Plate',
+    });
+    expect(done.params).toMatchObject({ orient: true, rotate: { x: 0, y: 0, z: 0 }, plateType: 'hot_plate' });
+    expect(queue.job(done.jobId!).plateType).toBe('hot_plate');
+  });
+
+  it('slices with the preset of the spool in the slot, and for the external holder', async () => {
+    const seen: Seen[] = [];
+    service = create({ runner: spying(seen) });
+    slots = [
+      slot(),
+      slot({
+        ams_id: 255,
+        tray_id: 254,
+        external: true,
+        present: null,
+        state: null,
+        reported: null,
+        assignment: { spool_id: 9, source: 'manual', assigned_at: '2026-12-20T10:00:00Z', cali_idx: null },
+        spool: spool({
+          id: 9,
+          material: 'PETG',
+          color_hex: '#00AE42',
+          filament_id: 'GFG99',
+          nozzle_temp_min: 230,
+          nozzle_temp_max: 260,
+          slicer_preset: 'eSUN PETG @BBL P2S',
+        }),
+      }),
+    ];
+
+    const done = await sliced({ target: { kind: 'external' } });
+
+    expect(done.params).toMatchObject({
+      target: { kind: 'external' },
+      spoolId: 9,
+      filament: {
+        preset: 'eSUN PETG @BBL P2S',
+        preset_source: 'spool',
+        filament_id: 'GFG99',
+        material: 'PETG',
+        color_hex: '#00AE42',
+      },
+    });
+    expect(seen[0]!.filament).toMatchObject({
+      inherits: 'eSUN PETG @BBL P2S',
+      filament_id: 'GFG99',
+      nozzle_temperature_range_low: ['230'],
+    });
+    expect(seen[0]!.job).toMatchObject({ filament_colour: '#00AE42' });
+    const job = queue.job(done.jobId!);
+    expect(job.filaments[0]).toMatchObject({ type: 'PETG', color_hex: '#00AE42' });
+    expect(job.filamentOverrides).toEqual([{ filament_id: 1, target: { kind: 'external' } }]);
+  });
+
+  it('gives the filament the ID of its preset when the slot names none', async () => {
+    const seen: Seen[] = [];
+    service = create({ runner: spying(seen) });
+    slots = [slot({ reported: { ...slot().reported!, tray_type: 'PETG', tray_info_idx: null } })];
+
+    const done = await sliced();
+
+    expect(done.params.filament).toMatchObject({
+      preset: 'Generic PETG @BBL P2S',
+      preset_source: 'material',
+    });
+    expect(seen[0]!.filament).toMatchObject({ inherits: 'Generic PETG @BBL P2S', filament_id: 'GFG99' });
+  });
+
+  it("slices with a preset of the desktop, named by its place among the desktop's presets", async () => {
+    const seen: Seen[] = [];
+    service = create({ runner: spying(seen) });
+    writePreset(
+      dirs.slicer.profilesDir,
+      'process',
+      'My fine',
+      { inherits: '0.16mm Standard @BBL P2S' },
+      'own',
+    );
+
+    const done = await sliced({ profile_id: 'desktop:My fine' });
+
+    expect(done.status).toBe('done');
+    expect(seen[0]!.job).toMatchObject({ process: 'own/My fine.json' });
+    expect(done.result?.layer_count).toBe(63); // 10 mm in layers of 0.16 mm
+  });
+
+  it('reads the spools fresh from the app before it reads the slot', async () => {
+    const order: string[] = [];
+    service = create({
+      freshSpools: async () => void order.push('fresh'),
+      slots: () => {
+        order.push('slots');
+        return listOf();
+      },
+    });
+
+    await sliced();
+
+    expect(order).toEqual(['fresh', 'slots']);
+  });
+});
+
+describe('what is refused before a slicing begins', () => {
+  it('is a second slicing while one is under way', async () => {
+    app.setDownloadsHang(true);
+    const first = await service.start(START);
+
+    const error = await refusal({ file_id: 2 });
+
+    expect(error).toMatchObject({ status: 409, code: 'conflict' });
+    expect(error.message).toContain('Another model is being sliced');
+    expect(service.list().slicings).toHaveLength(1);
+    await service.cancel(first.id);
+  });
+
+  it('is one of two that come at the same moment: exactly one begins', async () => {
+    app.setDownloadsHang(true);
+
+    const results = await Promise.allSettled([
+      service.start(START),
+      service.start({ ...START, file_id: 2 }),
+      service.start({ ...START, request_id: 14 }),
+    ]);
+
+    const begun = results.filter((result) => result.status === 'fulfilled');
+    const refused = results.filter((result) => result.status === 'rejected');
+    expect(begun).toHaveLength(1);
+    expect(refused).toHaveLength(2);
+    for (const result of refused) expect(result.reason).toMatchObject({ status: 409, code: 'conflict' });
+    expect(service.list().slicings).toHaveLength(1);
+    expect(app.downloads().length).toBeLessThanOrEqual(1);
+    await service.cancel(begun[0]!.value.id);
+  });
+
+  it('is a profile that is not there, or does not fit the printer', async () => {
+    writePreset(dirs.slicer.profilesDir, 'process', 'Wide', {
+      inherits: '0.30mm Standard @BBL P2S 0.6 nozzle',
+    });
+
+    for (const profile of ['server:Gone', 'desktop:Wide', 'nonsense']) {
+      const error = await refusal({ profile_id: profile });
+      expect(error).toMatchObject({ status: 400, code: 'validation_error' });
+      expect(error.details?.[0]?.path).toBe('profile_id');
+    }
+    expect(service.list().slicings).toEqual([]);
+  });
+
+  it('is a slicing while the bridge does not know the plate on the bed', async () => {
+    queue.setPlateType(null);
+
+    const error = await refusal();
+
+    expect(error.status).toBe(409);
+    expect(error.message).toContain('which plate lies on the bed');
+  });
+
+  it.each([
+    ['a slot the printer does not report', { kind: 'ams', unit: 0, slot: 3 }],
+    ['the external holder while nothing is known of it', { kind: 'external' }],
+  ] as const)('is %s', async (_name, target) => {
+    const error = await refusal({ target });
+
+    expect(error.status).toBe(409);
+    expect(error.message).toContain('does not know this slot');
+  });
+
+  it('is an empty slot, and one whose material nothing says', async () => {
+    slots = [slot({ present: false }), slot({ tray_id: 1, reported: null })];
+
+    expect((await refusal()).message).toContain('no spool in this slot');
+    expect((await refusal({ target: { kind: 'ams', unit: 0, slot: 1 } })).message).toContain(
+      'which material',
+    );
+    expect(service.list().slicings).toEqual([]);
+  });
+
+  it('is everything while the server has no printer preset', async () => {
+    rmSync(join(dirs.slicer.baseDir, 'machine'), { recursive: true });
+
+    expect(await refusal()).toMatchObject({ status: 503, code: 'unavailable' });
+    expect(await service.profiles()).toMatchObject({ profiles: [], machine: null });
+  });
+});
+
+describe('a slicing that fails', () => {
+  async function failed(input: Partial<StartSlicingBody> = {}) {
+    const record = await sliced(input);
+    expect(record.status).toBe('failed');
+    expect(record.jobId).toBeNull();
+    expect(queue.jobs()).toEqual([]);
+    expect(workFolders()).toEqual([]);
+    return record.error;
+  }
+
+  it('says that the app has no such model: an unknown file, an unknown request, an older app', async () => {
+    expect(await failed({ file_id: 99 })).toEqual({ code: 'model_not_found', detail: null, exitCode: null });
+    app.setRequestFiles(13, null);
+    expect((await failed({ request_id: 13 }))?.code).toBe('model_not_found');
+    app.setModelRoutes(false);
+    expect((await failed())?.code).toBe('model_not_found');
+  });
+
+  it('takes an STL only, and tells one from its content as well', async () => {
+    expect((await failed({ file_id: 4 }))?.code).toBe('model_not_stl');
+    expect(app.downloads()).toEqual([]);
+
+    app.setRequestFiles(12, [
+      { id: 1, filename: 'fake.STL', data: Buffer.from('PK\u0003\u0004 a renamed archive') },
+    ]);
+    expect((await failed())?.code).toBe('model_invalid');
+    expect(mock.runs()).toEqual([]);
+  });
+
+  it('refuses a model that is too large, by what the app says and by what arrives', async () => {
+    const listing = (size: number): AppModels => ({
+      listRequestFiles: async () => [{ id: 1, filename: 'huge.stl', size }],
+      downloadRequestFile: async (_request, _file, _destination, { maxBytes }) => {
+        throw new AppDownloadTooLargeError(maxBytes);
+      },
+    });
+
+    service = create({ models: listing(SLICING_MAX_MODEL_BYTES + 1) });
+    expect((await failed())?.code).toBe('model_too_large');
+    // The app said a small size and sent more.
+    service = create({ models: listing(684) });
+    expect((await failed())?.code).toBe('model_too_large');
+  });
+
+  it('says that the app could not be reached, with what the app said', async () => {
+    app.setFailure('network');
+    expect(await failed()).toEqual({ code: 'app_unreachable', detail: null, exitCode: null });
+    app.setFailure('forbidden');
+    expect(await failed()).toMatchObject({
+      code: 'app_unreachable',
+      detail: 'The fake app answers forbidden.',
+    });
+  });
+
+  it('fails at once without access to the app', async () => {
+    service = create({ models: null });
+
+    const begun = await service.start(START);
+
+    expect(begun).toMatchObject({ status: 'failed', error: { code: 'app_unreachable' } });
+  });
+
+  it("carries OrcaSlicer's own word for a model it cannot place", async () => {
+    expect(await failed({ file_id: 3 })).toEqual({
+      code: 'does_not_fit',
+      detail:
+        'The plate has nothing to slice: it is empty, or no object on it is both printable and fully inside the print volume.',
+      exitCode: -50,
+    });
+  });
+
+  it("carries the server's reason when it refuses the job", async () => {
+    const log = 'OrcaSlicer said nothing\n[slice] refused: process preset not found\n';
+    service = create({ runner: ending({ kind: 'exited', code: 125 }, { 'run.log': log }) });
+
+    expect(await failed()).toEqual({
+      code: 'job_refused',
+      detail: 'refused: process preset not found',
+      exitCode: 125,
+    });
+  });
+
+  it("reads from the run's log that the memory limit ended the slicer, or a crash", async () => {
+    const log = (ended: string, line: string) =>
+      `OrcaSlicer's own output\n[systemd-run] Finished with result: ${ended}\n[slice] ${line}\n`;
+    service = create({
+      runner: ending(
+        { kind: 'exited', code: 1 },
+        { 'run.log': log('oom-kill', 'memory limit of 3G reached') },
+      ),
+    });
+    expect(await failed()).toEqual({
+      code: 'too_complex',
+      detail: 'ended at the memory limit',
+      exitCode: null,
+    });
+
+    service = create({
+      runner: ending(
+        { kind: 'exited', code: 255 },
+        { 'run.log': log('signal', 'exit code 255 after 2.0 s') },
+      ),
+    });
+    expect(await failed()).toEqual({ code: 'slicing_failed', detail: 'ended by a signal', exitCode: null });
+
+    // The wrapper's own failure: the slicer on the server is not usable, with what it said.
+    service = create({
+      runner: ending({ kind: 'exited', code: 1 }, { 'run.log': '[slice] the wrapper failed: OSError(28)\n' }),
+    });
+    expect(await failed()).toEqual({
+      code: 'slicer_unavailable',
+      detail: 'the wrapper failed: OSError(28)',
+      exitCode: null,
+    });
+  });
+
+  it.each([
+    ['the slicer could not be run', { kind: 'not_run', detail: 'Access denied' }, 'slicer_unavailable'],
+    ['its time ran out', { kind: 'timeout' }, 'timeout'],
+    ['the server is busy', { kind: 'exited', code: 126 }, 'slicer_busy'],
+    ['the slicer ran out of memory', { kind: 'exited', code: 137 }, 'too_complex'],
+    ['the slicer was stopped on the server', { kind: 'exited', code: 143 }, 'interrupted'],
+    ['the command that waited for it was ended from outside', { kind: 'interrupted' }, 'interrupted'],
+  ] as const)('says so when %s', async (_name, exit, code) => {
+    service = create({ runner: ending(exit) });
+
+    expect((await failed())?.code).toBe(code);
+  });
+
+  it('fails when the slicer says it worked and left no file, or one that is no sliced file', async () => {
+    service = create({ runner: ending({ kind: 'exited', code: 0 }) });
+    expect((await failed())?.code).toBe('result_invalid');
+
+    service = create({
+      runner: ending({ kind: 'exited', code: 0 }, { 'model.gcode.3mf': 'not an archive' }),
+    });
+    expect(await failed()).toMatchObject({ code: 'result_invalid' });
+    // The file it tried to store is gone again.
+    const stored = join(dirs.dataDir, 'files');
+    expect(existsSync(stored) ? readdirSync(stored) : []).toEqual([]);
+  });
+
+  it('never fails the bridge for a fault of its own', async () => {
+    service = create({
+      runner: {
+        stop: async () => undefined,
+        run: async () => {
+          throw new Error('a bug in the runner');
+        },
+      },
+    });
+
+    expect((await failed())?.code).toBe('internal');
+    expect(logs.lines.find((line) => line.msg === 'A slicing failed unexpectedly')?.level).toBe('error');
+  });
+});
+
+describe('a filament preset OrcaSlicer does not have', () => {
+  beforeEach(() => {
+    slots = [slot({ spool: spool({ slicer_preset: 'Sunlu PLA+ @BBL P2S' }) })];
+  });
+
+  it('is replaced by the generic preset of the material, and the slicing says so', async () => {
+    const seen: Seen[] = [];
+    mock = createMockSlicer({
+      ...dirs.slicer,
+      delayMs: 0,
+      knowsPreset: (name) => !name.startsWith('Sunlu'),
+    });
+    service = create({ runner: spying(seen) });
+
+    const done = await sliced();
+
+    expect(done.status).toBe('done');
+    expect(seen.map((entry) => entry.filament.inherits)).toEqual([
+      'Sunlu PLA+ @BBL P2S',
+      'Generic PLA @BBL P2S',
+    ]);
+    // What the first run left is gone before the second.
+    expect(seen[1]!.files).toEqual(['in']);
+    expect(done.warnings).toEqual([
+      { code: 'filament_preset_fallback', detail: 'Sunlu PLA+ @BBL P2S → Generic PLA @BBL P2S' },
+    ]);
+    expect(done.params.filament).toMatchObject({ preset: 'Generic PLA @BBL P2S', preset_source: 'material' });
+    expect(queue.job(done.jobId!).filaments[0]!.type).toBe('PLA');
+  });
+
+  it('is not sliced a second time when the cancel came while the folder was made ready for it', async () => {
+    let runs = 0;
+    service = create({
+      runner: {
+        stop: async () => undefined,
+        async run(id) {
+          runs += 1;
+          const out = join(dirs.slicer.workDir, id, 'out');
+          mkdirSync(out, { recursive: true });
+          writeFileSync(
+            join(out, 'result.json'),
+            JSON.stringify({ return_code: -5, error_string: 'no such' }),
+          );
+          writeFileSync(join(out, 'exit_code'), '251\n');
+          // The cancel arrives after this run has ended, while the bridge reads what it left.
+          setImmediate(() => void service.cancel(id).catch(() => undefined));
+          return { kind: 'exited', code: 251 };
+        },
+      },
+    });
+
+    const record = await sliced();
+
+    expect(record).toMatchObject({ status: 'cancelled', error: null, jobId: null });
+    expect(runs).toBe(1);
+    expect(workFolders()).toEqual([]);
+  });
+
+  it('fails the slicing when the generic one cannot be loaded either', async () => {
+    mock = createMockSlicer({ ...dirs.slicer, delayMs: 0, knowsPreset: () => false });
+    service = create();
+
+    const record = await sliced();
+
+    expect(record).toMatchObject({ status: 'failed', error: { code: 'preset_invalid', exitCode: -5 } });
+    expect(mock.runs()).toHaveLength(2);
+  });
+});
+
+describe('what a finished slicing has to say', () => {
+  it("passes OrcaSlicer's warnings on", async () => {
+    const real = mock;
+    service = create({
+      runner: {
+        stop: (id) => real.stop(id),
+        async run(id, options) {
+          const exit = await real.run(id, options);
+          const result = join(dirs.slicer.workDir, id, 'out', 'result.json');
+          const json = JSON.parse(readFileSync(result, 'utf8')) as {
+            sliced_plates: { warning_message: string }[];
+          };
+          json.sliced_plates[0]!.warning_message = 'Floating regions were found.';
+          writeFileSync(result, JSON.stringify(json));
+          return exit;
+        },
+      },
+    });
+
+    expect((await sliced()).warnings).toEqual([
+      { code: 'slicer_warning', detail: 'Floating regions were found.' },
+    ]);
+  });
+
+  it('is done without a preview when that cannot be built: the job is what counts', async () => {
+    const broken: PreviewBuilder = async () => {
+      throw new Error('too many segments');
+    };
+    service = create({ preview: broken });
+
+    const done = await sliced();
+
+    expect(done).toMatchObject({ status: 'done', previewPath: null });
+    expect(done.warnings).toEqual([{ code: 'no_preview', detail: null }]);
+    expect(queue.job(done.jobId!).status).toBe('QUEUED');
+    await expect(service.preview(done.id)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('names features of the G-code that the preview does not know, in the log', async () => {
+    service = create({
+      preview: async (gcode) => ({ ...(await buildPreview(gcode)), unknownFeatures: ['Fuzzy skin'] }),
+    });
+
+    await sliced();
+
+    expect(
+      logs.lines.find(
+        (line) => line.msg === 'The G-code of a slicing names features the preview does not know',
+      ),
+    ).toMatchObject({ level: 'warn', features: ['Fuzzy skin'] });
+  });
+});
+
+describe('cancelling a slicing', () => {
+  it('ends it while the model is fetched, and nothing of it stays', async () => {
+    app.setDownloadsHang(true);
+    const begun = await service.start(START);
+    await reached(begun.id, 'fetching');
+
+    const cancelled = await service.cancel(begun.id);
+
+    expect(cancelled).toMatchObject({ status: 'cancelled', error: null, jobId: null });
+    expect(cancelled.endedAt).not.toBeNull();
+    expect(workFolders()).toEqual([]);
+    expect(queue.jobs()).toEqual([]);
+    expect(service.active()).toBeNull();
+  });
+
+  it('stops the slicer while it slices', async () => {
+    app.setRequestFiles(12, [
+      { id: 1, filename: 'slow.stl', data: boxStl([20, 20, 10], 'mock:delay=30000') },
+    ]);
+    const begun = await service.start(START);
+    await reached(begun.id, 'slicing');
+
+    const cancelled = await service.cancel(begun.id);
+
+    expect(cancelled.status).toBe('cancelled');
+    expect(queue.jobs()).toEqual([]);
+    expect(workFolders()).toEqual([]);
+    // Another one may begin at once.
+    expect((await sliced({ request_id: 14 })).status).toBe('done');
+  });
+
+  it('is refused once the job is being made, and for a slicing that has ended', async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    service = create({
+      preview: async (gcode) => {
+        await held;
+        return buildPreview(gcode);
+      },
+    });
+    const begun = await service.start(START);
+    await reached(begun.id, 'importing');
+
+    const importing = await service.cancel(begun.id).catch((error: unknown) => error);
+    expect(importing).toMatchObject({ status: 409 });
+    expect((importing as AppError).message).toContain('delete the job instead');
+
+    release();
+    const done = await ended(begun.id);
+    expect(done.status).toBe('done');
+    expect(await service.cancel(begun.id).catch((error: unknown) => error)).toMatchObject({ status: 409 });
+    await expect(service.cancel('0f8fad5b-d9cb-469f-a165-70867728950e')).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+});
+
+describe('a stop of the bridge', () => {
+  it('ends the slicing under way as interrupted, and takes no new one', async () => {
+    app.setRequestFiles(12, [
+      { id: 1, filename: 'slow.stl', data: boxStl([20, 20, 10], 'mock:delay=30000') },
+    ]);
+    const begun = await service.start(START);
+    await reached(begun.id, 'slicing');
+
+    await service.close();
+
+    expect(service.get(begun.id)).toMatchObject({ status: 'failed', error: { code: 'interrupted' } });
+    expect(workFolders()).toEqual([]);
+    await expect(service.start(START)).rejects.toMatchObject({ status: 503 });
+  });
+});
+
+describe('a stop of the bridge while the result is imported', () => {
+  it('does not wait for the preview: the slicing is done with its job, and says that it has none', async () => {
+    let building = false;
+    service = create({
+      // A build that takes for ever, and ends only when it is told to.
+      preview: (_gcode, build) =>
+        new Promise((_resolve, reject) => {
+          building = true;
+          build?.signal?.addEventListener('abort', () => reject(new PreviewAbortedError()), { once: true });
+        }),
+    });
+    const begun = await service.start(START);
+    await expect.poll(() => building).toBe(true);
+    expect(service.get(begun.id).status).toBe('importing');
+
+    await service.close();
+
+    const done = service.get(begun.id);
+    expect(done).toMatchObject({ status: 'done', error: null, previewPath: null });
+    expect(done.warnings).toEqual([{ code: 'no_preview', detail: null }]);
+    expect(done.result).toMatchObject({ print_time_seconds: expect.any(Number) as number });
+    // The job is what counts: it sits in the queue, on hold, with its request.
+    expect(queue.job(done.jobId!)).toMatchObject({ status: 'QUEUED', onHold: true, requestId: 12 });
+    expect(workFolders()).toEqual([]);
+    expect(logs.lines.some((line) => line.msg.startsWith('The preview of a slicing was left out'))).toBe(
+      true,
+    );
+    expect(logs.lines.some((line) => line.msg === 'The preview of a slicing could not be built')).toBe(false);
+  });
+
+  it('builds no preview at all when the stop came before it', async () => {
+    let built = 0;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const real = files;
+    service = create({
+      // The stop comes while the result is stored, before the preview's turn.
+      files: {
+        ...real,
+        saveNodeUpload: async (stream, name) => {
+          const saved = await real.saveNodeUpload(stream, name);
+          await held;
+          return saved;
+        },
+      },
+      preview: (gcode, build) => {
+        built += 1;
+        return buildPreview(gcode, build);
+      },
+    });
+    const begun = await service.start(START);
+    await reached(begun.id, 'importing');
+
+    const closed = service.close();
+    release();
+    await closed;
+
+    expect(service.get(begun.id)).toMatchObject({ status: 'done', previewPath: null });
+    expect(built).toBe(0);
+    expect(queue.jobs()).toHaveLength(1);
+  });
+});
+
+describe('a start of the bridge', () => {
+  it('removes a link of a slicing’s name from the work folder as a link, never what it points to', async () => {
+    const target = join(dirs.root, 'precious');
+    mkdirSync(target);
+    writeFileSync(join(target, 'keep.txt'), 'keep');
+    mkdirSync(dirs.slicer.workDir, { recursive: true });
+    const linked = '33333333-4444-4555-8666-777777777777';
+    symlinkSync(target, join(dirs.slicer.workDir, linked), 'junction');
+
+    const next = create();
+    await next.recover();
+
+    expect(readdirSync(dirs.slicer.workDir)).toEqual([]);
+    expect(readFileSync(join(target, 'keep.txt'), 'utf8')).toBe('keep');
+    expect(mock.stopped()).toEqual([linked]);
+    await next.close();
+  });
+
+  it('fails what a restart cut off, stops what may still run for it and clears the work folder', async () => {
+    // What the process before left behind: a slicing under way, its folder, and one more folder without a row.
+    app.setDownloadsHang(true);
+    const cut = await service.start(START);
+    await expect.poll(() => app.downloads().length).toBe(1);
+    const orphan = '11111111-2222-4333-8444-555555555555';
+    mkdirSync(join(dirs.slicer.workDir, orphan, 'out'), { recursive: true });
+    mkdirSync(join(dirs.slicer.workDir, cut.id, 'in'), { recursive: true });
+    mkdirSync(join(dirs.slicer.workDir, 'not-a-slicing'), { recursive: true });
+    mkdirSync(join(dirs.dataDir, 'previews'), { recursive: true });
+    writeFileSync(join(dirs.dataDir, 'previews', 'stray.blp.gz'), 'x');
+
+    // The next process, on the same database and folders.
+    const first = service;
+    const next = create();
+    await next.recover();
+
+    expect(next.get(cut.id)).toMatchObject({ status: 'failed', error: { code: 'interrupted' } });
+    expect(next.active()).toBeNull();
+    expect(mock.stopped().sort()).toEqual([cut.id, orphan].sort());
+    // What is no folder of a slicing is not the bridge's to remove.
+    expect(workFolders()).toEqual([]);
+    expect(readdirSync(dirs.slicer.workDir)).toEqual(['not-a-slicing']);
+    expect(readdirSync(join(dirs.dataDir, 'previews'))).toEqual([]);
+    expect(logs.lines.some((line) => line.msg === 'Slicings cut off by a restart have failed')).toBe(true);
+
+    app.setDownloadsHang(false);
+    await first.close();
+    expect((await sliced({}, next)).status).toBe('done');
+    await next.close();
+  });
+});
+
+describe('the slicings the bridge keeps', () => {
+  it('lists the newest first, all or of one request, and names the one under way', async () => {
+    const first = await sliced();
+    const second = await sliced({ request_id: 13 });
+    app.setDownloadsHang(true);
+    const running = await service.start({ ...START, request_id: 13, file_id: 2 });
+
+    const all = service.list();
+    expect(all.slicings.map((record) => record.id)).toEqual([running.id, second.id, first.id]);
+    expect(all.activeId).toBe(running.id);
+    expect(service.list({ requestId: 12 })).toEqual({
+      slicings: [service.get(first.id)],
+      activeId: running.id,
+    });
+    await service.cancel(running.id);
+    expect(service.list({ requestId: 13 }).activeId).toBeNull();
+  });
+
+  it(`are the ${SLICINGS_KEPT} latest ended ones: older rows go with their previews, their jobs stay`, async () => {
+    const oldest = await sliced();
+    for (let count = 0; count < SLICINGS_KEPT; count += 1) await sliced({ file_id: 4 });
+
+    // The rows go once the last slicing has tidied up after itself.
+    await expect.poll(() => service.list().slicings.length).toBe(SLICINGS_KEPT);
+    expect(() => service.get(oldest.id)).toThrow(AppError);
+    expect(existsSync(join(dirs.dataDir, oldest.previewPath!))).toBe(false);
+    expect(queue.job(oldest.jobId!).status).toBe('QUEUED');
+  });
+
+  it('know when the job of a slicing was deleted', async () => {
+    const done = await sliced();
+
+    queue.remove(done.jobId!);
+
+    expect(service.jobExists(done.jobId!)).toBe(false);
+    expect(service.get(done.id).jobId).toBe(done.jobId);
+  });
+});
+
+describe('the statistics of a plate', () => {
+  it('give the time, the grams, the layers, and per filament the length and the supports', () => {
+    const text = JSON.stringify({
+      version: 1,
+      summary: {
+        time: 1783.403,
+        layer_count: 175,
+        weight: 4.5087,
+        filaments: [
+          { id: 1, length: 1487.71, weight: 4.5087, support: { volume: 1065.527, weight: 1.3426 } },
+        ],
+      },
+    });
+
+    expect(parseStatistics(text)).toEqual({
+      seconds: 1783.403,
+      grams: 4.5087,
+      supportGrams: 1.34,
+      meters: 1.49,
+      layers: 175,
+    });
+  });
+
+  it('are unknown where the file does not say', () => {
+    const none = { seconds: null, grams: null, supportGrams: null, meters: null, layers: null };
+
+    expect(parseStatistics('not json')).toEqual(none);
+    expect(parseStatistics('{"summary":{"time":"long","filaments":[{"length":-1}]}}')).toEqual(none);
+    expect(parseStatistics('{"summary":{"weight":2}}')).toEqual({ ...none, grams: 2 });
+  });
+});

@@ -42,12 +42,15 @@
       playbook as the server's admin, or set it with -e).
     quiet: true
 
-# The running bridge sees the group after its next restart (the next deploy of the bridge).
+# A running process keeps the groups it started with: the bridge is restarted when its account joins the group (a
+# fresh install, where the role bridge ran before this one), and only then. The handler is the role bridge's; the
+# play has it whichever tags are chosen.
 - name: Let the bridge's account read the presets and write the work folder
   ansible.builtin.user:
     name: '{{ bridge_user }}'
     groups: ['{{ orcaslicer_group }}']
     append: true
+  notify: Restart the bridge
 
 # OrcaSlicer, unpacked once from the AppImage (no FUSE) -----------------------------------------------------------
 
@@ -200,9 +203,6 @@
     - { path: '{{ orcaslicer_data_dir }}/base/machine', owner: root, mode: '0750' }
     - { path: '{{ orcaslicer_data_dir }}/base/process', owner: root, mode: '0750' }
     - { path: '{{ orcaslicer_data_dir }}/base/filament', owner: root, mode: '0750' }
-    # The bridge creates one folder per slicing in it; setgid, so that they belong to the group and orca reaches
-    # them.
-    - { path: '{{ slicer_work_dir }}', owner: '{{ bridge_user }}', mode: '2750' }
     # Written by the profile repository's hook as the admin; setgid for the group.
     - { path: '{{ orcaslicer_data_dir }}/profiles', owner: '{{ orcaslicer_profiles_user }}', mode: '2750' }
     - {
@@ -222,6 +222,18 @@
       }
   loop_control:
     label: '{{ item.path }}'
+
+# The bridge creates one folder per slicing in it; setgid, so that they belong to the group and orca reaches them.
+# The bridge's unit lists the folder in ReadWritePaths with '-': a bridge that started before the folder was there
+# cannot write into it, so it is restarted when this creates or changes the folder, and only then.
+- name: Create the slicing work folder
+  ansible.builtin.file:
+    path: '{{ slicer_work_dir }}'
+    state: directory
+    owner: '{{ bridge_user }}'
+    group: '{{ orcaslicer_group }}'
+    mode: '2750'
+  notify: Restart the bridge
 
 - name: Note the base presets of the role
   ansible.builtin.set_fact:

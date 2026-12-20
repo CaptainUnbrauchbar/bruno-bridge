@@ -207,6 +207,7 @@ describe('preflight_result on jobs', () => {
       [19, 'job_queue_indexes'],
       [20, 'print_record_segments'],
       [21, 'slot_unverified'],
+      [22, 'slicings'],
     ]);
     openApp();
 

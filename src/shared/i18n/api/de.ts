@@ -385,6 +385,66 @@ export const de = {
     invalidMultipart: 'Der Multipart-Upload konnte nicht gelesen werden.',
     tooManyFiles: 'Sende pro Upload genau eine .gcode.3mf-Datei.',
   },
+  slicing: {
+    off: 'Auf dieser Bridge ist kein Slicer eingerichtet (SLICER_ENABLED).',
+    notFound: 'Diesen Slicing-Vorgang gibt es nicht.',
+    noPreview: 'Zu diesem Slicing-Vorgang gibt es keine Vorschau.',
+    busy: 'Gerade wird ein anderes Modell geslict. Warte, bis es fertig ist, oder brich es ab.',
+    noMachinePreset:
+      'Auf dem Server fehlt das Druckerprofil für den P2S mit der 0,4-mm-Düse, deshalb kann nichts geslict werden.',
+    unknownProfile: 'Dieses Profil gibt es nicht mehr, oder es passt nicht zum Drucker. Wähle ein anderes.',
+    plateTypeUnknown:
+      'Die Bridge weiß nicht, welche Platte auf dem Bett liegt. Stell zuerst die Platte ein: Das Modell wird für sie geslict.',
+    slotUnknown:
+      'Die Bridge kennt dieses Fach nicht. Schalte den Drucker ein und warte, bis er seine Fächer meldet.',
+    slotEmpty: 'In diesem Fach ist keine Spule. Wähle ein Fach mit Spule.',
+    slotMaterialUnknown:
+      'Die Bridge weiß nicht, welches Material in diesem Fach ist. Weise ihm eine Spule zu oder stell das Filament am Drucker ein.',
+    notCancellable: 'Dieser Slicing-Vorgang ist schon beendet, es gibt nichts abzubrechen.',
+    importing:
+      'Das Modell ist schon geslict, der Auftrag wird gerade angelegt. Abbrechen geht nicht mehr: Lösche stattdessen den Auftrag.',
+    stopping: 'Die Bridge wird beendet.',
+    failures: {
+      app_unreachable:
+        'Die Bridge konnte das Modell nicht aus der App holen: Die App ist nicht erreichbar oder nimmt das Token der Bridge nicht an.',
+      model_not_found:
+        'Die App hat zu dieser Druckanfrage keine solche Modelldatei – oder sie ist zu alt, um der Bridge Modelldateien zu geben.',
+      model_not_stl:
+        'Auf dem Server lassen sich nur STL-Dateien slicen. Slice andere Dateien in OrcaSlicer am Desktop.',
+      model_too_large: (maxMb: string) =>
+        `Die Modelldatei ist größer als ${maxMb} MB. Slice sie in OrcaSlicer am Desktop.`,
+      model_invalid: 'Die Modelldatei ist keine lesbare STL-Datei.',
+      profile_missing:
+        'Ein Profil, das dieser Slicing-Vorgang braucht, liegt nicht mehr auf dem Server. Wähle das Profil neu.',
+      job_refused:
+        'Der Slicer auf dem Server hat diesen Slicing-Vorgang abgelehnt, bevor er begann: Ein Profil fehlt, oder die Bridge hat etwas verlangt, das er nicht annimmt.',
+      preset_invalid:
+        'OrcaSlicer konnte ein Profil nicht laden: das Druckprofil, das Druckerprofil oder das Filamentprofil der Spule. Ein Filamentprofil kommt von der Filamentart in der App (ihr OrcaSlicer-Profilname).',
+      settings_refused: 'OrcaSlicer hat diese Einstellungen abgelehnt.',
+      filament_plate_mismatch:
+        'Dieses Filament ist nicht für die Platte auf dem Bett gedacht. Leg eine andere Platte auf oder wähle eine andere Spule.',
+      does_not_fit:
+        'Das Modell passt so gedreht nicht auf die Platte: Nichts davon ließ sich slicen, oder es ragt über den Rand.',
+      too_complex:
+        'Das Modell ist für den Server zu groß oder zu fein: Speicher oder Zeit haben nicht gereicht. Slice es in OrcaSlicer am Desktop.',
+      timeout: 'Das Slicen hat zu lange gedauert und wurde gestoppt.',
+      slicer_busy:
+        'Der Slicer auf dem Server ist mit einem anderen Modell beschäftigt. Versuch es gleich noch einmal.',
+      slicer_unavailable: 'Der Server konnte den Slicer nicht starten. Details stehen in seinem Log.',
+      slicing_failed: 'OrcaSlicer konnte dieses Modell nicht slicen.',
+      result_invalid: 'Der Slicer ist fertig, aber sein Ergebnis ließ sich nicht lesen.',
+      interrupted:
+        'Dieser Slicing-Vorgang wurde unterbrochen: Die Bridge wurde neu gestartet, oder der Slicer wurde auf dem Server gestoppt. Starte ihn noch einmal.',
+      internal: 'In der Bridge ist etwas schiefgegangen. Details stehen in ihrem Log.',
+    },
+    warnings: {
+      filament_preset_fallback: (preset: string, used: string) =>
+        `Das Filamentprofil „${preset}“ ließ sich nicht laden, deshalb wurde mit „${used}“ geslict. Prüf den OrcaSlicer-Profilnamen dieser Filamentart in der App.`,
+      slicer_warning: (text: string) => `OrcaSlicer warnt: ${text}`,
+      no_preview:
+        'Die Vorschau des Ergebnisses ließ sich nicht erzeugen. Der Auftrag selbst ist davon nicht betroffen.',
+    },
+  },
   nfc: {
     off: 'NFC ist an dieser Bridge ausgeschaltet (NFC_ENABLED=false).',
     mockTagInvalid:
@@ -483,7 +543,7 @@ export const de = {
   hms: {
     printErrors: {
       '0300400C': 'Der Druck wurde beendet, bevor er fertig war.',
-      '05008051': 'Die Druckplatte auf dem Bett ist nicht die, für die die Datei gesliced wurde.',
+      '05008051': 'Die Druckplatte auf dem Bett ist nicht die, für die die Datei geslict wurde.',
       '05008062': 'Der Drucker konnte die Markierung der Druckplatte nicht lesen.',
     },
   },
@@ -553,5 +613,6 @@ export const de = {
     fanSteps: 'Muss ein Vielfaches von 10 sein: Der Drucker stellt seine Lüfter in Schritten von 10 %.',
     preflightFingerprintRequired:
       'Fehlt: der preflight_fingerprint des Auftrags, wie er angezeigt wurde. Eine App oder ein Panel, die ihn nicht mitsenden, ist veraltet: Lade sie neu.',
+    slicingId: 'Muss die ID eines Slicing-Vorgangs sein, wie die Bridge sie vergeben hat.',
   },
 } satisfies ApiMessages;

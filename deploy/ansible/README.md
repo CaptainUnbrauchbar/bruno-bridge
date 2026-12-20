@@ -72,8 +72,11 @@ roles in this order, each checked before the next:
 
 `/etc/bruno-bridge/bridge.env` (owner root, group `bruno`, mode 0640). The `bridge` role creates it once from the
 release's `.env.example` with three random tokens (43 letters and digits each) and never overwrites it. It keeps
-four lines in it: `HOST`, `PORT` and `DATA_DIR` (from `group_vars/all.yml`), because Tailscale Serve, the backup
-and the unit's write permissions depend on them, and `PLUG_MQTT_URL` (`bridge_plug_mqtt_url`, default
+six lines in it: `HOST`, `PORT` and `DATA_DIR` (from `group_vars/all.yml`), because Tailscale Serve, the backup
+and the unit's write permissions depend on them; `SLICER_ENABLED` (`bridge_slicer_enabled`, default `true`) and
+`SLICER_WORK_DIR` (`slicer_work_dir`), so that the bridge slices with the OrcaSlicer of the role `orcaslicer` (AP-60;
+the other `SLICER_*` values keep the bridge's defaults, which are that role's paths; `-e bridge_slicer_enabled=false`
+switches slicing off); and `PLUG_MQTT_URL` (`bridge_plug_mqtt_url`, default
 `mqtt://127.0.0.1:1883`): the server's local MQTT broker, through which the MQTT bridge that owns the printer's smart
 plug reports it and takes a switch (AP-44; bruno never connects to the plug itself, Home Assistant shares it). The
 plug's other settings (`PLUG_EUR_PER_KWH`, a broker login) are the owner's, in the file. `PLUG_AUTO_OFF_MINUTES`
@@ -252,7 +255,10 @@ interface with the bridge (paths, `job.json`, exit codes) is in `docs/ARCHITECTU
   `xauth` and Mesa's software OpenGL for the pictures in the 3MF, `python3`, `git`, `polkitd`. About 565 MB on the
   first install.
 - Group `bruno-slicer` (system) and account `orca` (system, no login, home `/nonexistent`) in it; the bridge's
-  account `bruno` joins the group (the running bridge sees it after its next restart).
+  account `bruno` joins the group. A running bridge keeps the groups it started with, and its unit's write access
+  to the work folder is fixed at its start, so the role **restarts the bridge** (the role `bridge`'s handler) when
+  it adds the account to the group or creates the work folder – on a fresh install, where the role `bridge` ran
+  first. A run that changes neither restarts nothing.
 - `/opt/orcaslicer/<version>/squashfs-root`: OrcaSlicer `orcaslicer_version` (2.5.4, as on the owner's desktop),
   the AppImage downloaded from the GitHub release, checked against `orcaslicer_sha256`, unpacked with its own
   `--appimage-extract` (no FUSE) in a staging folder, moved into place, made root's and readable for all (the
