@@ -423,6 +423,16 @@ export const en = {
         `The filament preset “${preset}” could not be loaded, so the model was sliced with “${used}”. Check the OrcaSlicer preset name of this filament type in the app.`,
       slicer_warning: (text: string) => `OrcaSlicer warns: ${text}`,
       no_preview: 'The preview of the result could not be built. The job itself is not affected.',
+      replaced_job_kept: {
+        released:
+          'The earlier result was not replaced: its job has been released for printing meanwhile. The new job is in the queue beside it.',
+        started:
+          'The earlier result was not replaced: its job is on its way to the printer or printing. The new job is in the queue.',
+        ended: 'The earlier result was not replaced: its job has ended. The new job is in the queue.',
+        other_request:
+          'The earlier result was not replaced: its job does not belong to this print request. The new job is in the queue beside it.',
+        unknown: 'The earlier result was not replaced. The new job is in the queue beside it.',
+      },
     },
   },
   nfc: {

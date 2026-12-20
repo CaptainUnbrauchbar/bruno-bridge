@@ -61,6 +61,64 @@ describe("OrcaSlicer's result.json", () => {
     });
   });
 
+  it('tells a warning once: OrcaSlicer reports it as the plate’s message and as an entry with a class', () => {
+    const floating =
+      'It seems object model.stl has floating regions. Please re-orient the object or enable support generation.';
+    const text = JSON.stringify({
+      return_code: 0,
+      error_string: 'Success.',
+      sliced_plates: [{ id: 1, warning_message: floating }],
+      warnings: [
+        // The same one again, with what a program wants to know of it.
+        {
+          class: 'slicing_warning_non_critical',
+          plate_id: 1,
+          text: `  ${floating.replace(' has ', '  has ')}\n`,
+        },
+        // Another one that only the list has.
+        { class: 'slicing_warning_non_critical', plate_id: 1, text: 'The bridge speed was limited.' },
+        // One without a text of its own keeps its class and values.
+        { class: 'config_value_substituted', key: 'support_type' },
+        { class: 'config_value_substituted', key: 'support_type' },
+      ],
+    });
+
+    expect(parseSlicerResult(text)?.warnings).toEqual([
+      floating,
+      'The bridge speed was limited.',
+      'config_value_substituted (key: support_type)',
+    ]);
+  });
+
+  it('keeps the fuller of two warnings that say the same, and each one of a plate’s several', () => {
+    const several = 'First thing.\nSecond thing.';
+    const result = (warnings: unknown[], plates: string[] = []) =>
+      parseSlicerResult(
+        JSON.stringify({
+          return_code: 0,
+          sliced_plates: plates.map((warning_message, index) => ({ id: index + 1, warning_message })),
+          warnings,
+        }),
+      )?.warnings;
+
+    // The plate says both in one message, the list each on its own: nothing is added.
+    expect(
+      result(
+        [
+          { class: 'w', text: 'First thing.' },
+          { class: 'w', text: 'second thing.' },
+        ],
+        [several],
+      ),
+    ).toEqual([several]);
+    // The list's text says more than the plate's: it takes its place.
+    expect(
+      result([{ class: 'w', message: 'Overhangs were found: at layer 12.' }], ['Overhangs were found']),
+    ).toEqual(['Overhangs were found: at layer 12.']);
+    // An empty text is none.
+    expect(result([{ class: 'w', text: '  ' }], ['', '  '])).toEqual(['w']);
+  });
+
   it('is null for what is no JSON object, and tolerant of what is missing', () => {
     expect(parseSlicerResult('')).toBeNull();
     expect(parseSlicerResult('[]')).toBeNull();

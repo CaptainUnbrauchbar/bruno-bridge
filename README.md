@@ -111,7 +111,8 @@ Slicing on the server, for the slicing view of the app: with `SLICER_ENABLED=tru
 request into a job. It fetches the model from the app, writes a work folder, lets the server's confined OrcaSlicer
 slice it (`systemctl start --wait bruno-slicer@<id>.service`, the role `orcaslicer`) with a process profile of the server
 or of the owner's desktop, the filament of the chosen slot and the plate on the bed, and queues the result like an
-upload: on hold, with its pre-flight. Nothing is released or started. `GET /api/slicing/profiles`,
+upload: on hold, with its pre-flight. Nothing is released or started. Slicing a model again with `replaces_job_id`
+replaces the earlier result's job while that still waits on hold. `GET /api/slicing/profiles`,
 `POST /api/slicings`, `GET /api/slicings/{id}` and its `/preview` (the layers as a BLP file), `slicing` messages on
 the live WebSocket; admin only. With mock hardware a mock slicer stands in, and the fake app has models to slice:
 `POST /api/slicings` with `{"request_id":1,"file_id":1,"profile_id":"server:0.20mm Standard - Standard speed",

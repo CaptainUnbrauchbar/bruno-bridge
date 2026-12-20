@@ -22,6 +22,8 @@ export type SlicingParams = {
   rotate: { x: number; y: number; z: number };
   orient: boolean;
   plateType: PlateType;
+  /** The job the result is to replace in the queue; not there in rows from before it could be asked for. */
+  replacesJobId?: number | null;
 };
 
 export type StoredError = { code: SlicingErrorCode; detail: string | null; exitCode: number | null };

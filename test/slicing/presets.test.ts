@@ -229,6 +229,9 @@ describe('the process profiles', () => {
       supports: true,
       support_type: 'tree(auto)',
       inherits: '0.20mm Standard @BBL P2S',
+      speed: 'standard',
+      quality: 'standard',
+      tree_supports: true,
     });
     // The layer height of the system preset it builds on, which the files do not hold.
     expect(describeProfile(read, draft)).toMatchObject({
@@ -236,8 +239,84 @@ describe('the process profiles', () => {
       supports: false,
       support_type: null,
       inherits: '0.24mm Standard @BBL P2S',
+      // Its own name says the speed: the preset it inherits is the Standard one, with the speeds set in the file.
+      speed: 'high_quality',
+      quality: 'draft',
+      tree_supports: false,
     });
   });
+
+  it("says the facets of the server's twelve presets, read from the role's own files", async () => {
+    // The presets as the role `orcaslicer` installs them: layer height × speed × tree supports, each one once.
+    const baseDir = join(import.meta.dirname, '../../deploy/ansible/roles/orcaslicer/files/presets');
+    const read = await readPresetLibrary({ baseDir, profilesDir: dirs.slicer.profilesDir });
+    const machine = machinePreset(read)!;
+
+    const profiles = processProfiles(read, machine);
+
+    expect(machine.name).toBe(SERVER_MACHINE);
+    expect(profiles).toHaveLength(12);
+    const facets = profiles.map((profile) => [
+      profile.layer_height_mm,
+      profile.quality,
+      profile.speed,
+      profile.tree_supports,
+    ]);
+    const expected = [
+      [0.16, 'fine'],
+      [0.2, 'standard'],
+      [0.24, 'draft'],
+    ].flatMap(([height, quality]) =>
+      ['high_quality', 'standard'].flatMap((speed) =>
+        [false, true].map((tree) => [height, quality, speed, tree]),
+      ),
+    );
+    expect(facets).toEqual(expect.arrayContaining(expected));
+    expect(new Set(facets.map((entry) => entry.join('|'))).size).toBe(12);
+    // Nothing is left to guess for them, and `supports` says the same as `tree_supports`.
+    for (const profile of profiles) {
+      expect(profile).toMatchObject({ source: 'server', supports: profile.tree_supports });
+      expect(profile.name).toContain(profile.tree_supports ? '- tree supports' : 'speed');
+    }
+  });
+
+  it.each([
+    // A desktop preset says its speed by the system preset it inherits.
+    ['My fine', { inherits: '0.16mm High Quality @BBL P2S' }, 'high_quality', null, false],
+    ['My own', { inherits: '0.20mm Standard @BBL P2S' }, 'standard', null, false],
+    // Its own name comes first, as for the server's.
+    ['0.12mm Fine - Standard speed', { inherits: '0.12mm High Quality @BBL P2S' }, 'standard', 'fine', false],
+    ['0.08mm Extra Fine', { compatible_printers: [SERVER_MACHINE] }, null, 'extra_fine', false],
+    ['0.28mm Extra Draft, mine', { compatible_printers: [SERVER_MACHINE] }, null, 'extra_draft', false],
+    ['0.20mm Strength', { compatible_printers: [SERVER_MACHINE] }, null, null, false],
+    // Supports of a kind the files name, of another kind, and of a kind left to the system preset.
+    [
+      'Tree',
+      { inherits: '0.20mm Standard @BBL P2S', enable_support: '1', support_type: 'tree(manual)' },
+      'standard',
+      null,
+      true,
+    ],
+    [
+      'Grid',
+      { inherits: '0.20mm Standard @BBL P2S', enable_support: '1', support_type: 'normal(auto)' },
+      'standard',
+      null,
+      false,
+    ],
+    ['Some', { inherits: '0.20mm Standard @BBL P2S', enable_support: '1' }, 'standard', null, null],
+  ] as const)(
+    'says the facets of the preset %s where its files or names say them',
+    async (name, values, speed, quality, tree) => {
+      writeServerPresets(dirs.slicer.baseDir);
+      writePreset(dirs.slicer.profilesDir, 'process', name, values);
+      const read = await library();
+
+      const profile = processProfiles(read, machinePreset(read)!).find((entry) => entry.name === name);
+
+      expect(profile).toMatchObject({ source: 'desktop', speed, quality, tree_supports: tree });
+    },
+  );
 
   it("takes a preset's own layer height before the one in a name", async () => {
     writePreset(dirs.slicer.profilesDir, 'process', 'Thick', {

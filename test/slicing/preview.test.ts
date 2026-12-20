@@ -6,6 +6,7 @@ import {
   PREVIEW_MAX_LINE_CHARS,
   PREVIEW_MAX_PATH_POINTS,
   PreviewAbortedError,
+  PreviewPathStore,
   PreviewTooLargeError,
   simplifyPath,
 } from '../../src/services/slicing/preview.ts';
@@ -401,25 +402,132 @@ describe('a G-code that is broken, or made to break the bridge', () => {
     return `${lines.join('\n')}\n`;
   };
 
-  it('has a path without an end closed in pieces, each of them counted', async () => {
+  it('reads a path without an end in pieces, counts each, and writes it as the one path it is', async () => {
     // Three full pieces and a rest: a piece of 1024 points has 1023 segments.
     const moves = (PREVIEW_MAX_PATH_POINTS - 1) * 3 + 500;
+    const gcode = zigzag(moves);
 
-    const { file, header } = await build(zigzag(moves));
+    const { file, header } = await build(gcode);
 
     const paths = decodePreview(file).layers[0]!.paths;
-    expect(paths.map((path) => path.points.length / 2)).toEqual([
-      PREVIEW_MAX_PATH_POINTS,
-      PREVIEW_MAX_PATH_POINTS,
-      PREVIEW_MAX_PATH_POINTS,
-      501,
-    ]);
-    // A piece begins where the one before it ended: the wall has no gap.
-    for (let index = 1; index < paths.length; index += 1) {
-      expect(paths[index]!.points.slice(0, 2)).toEqual(paths[index - 1]!.points.slice(-2));
-    }
+    expect(paths.map((path) => path.points.length / 2)).toEqual([moves + 1]);
     expect(segmentsIn(header)).toBe(moves);
+    expect(header).toMatchObject({ path_count: 1, point_count: moves + 1 });
+    // Nothing of a zigzag can go, so the cuts leave no trace: the file is the one of a path read in one go, and of
+    // one read in many more pieces.
+    const whole = await build(gcode, { maxPathPoints: 1_000_000 });
+    const crumbs = await build(gcode, { maxPathPoints: 7 });
+    expect(file.equals(whole.file)).toBe(true);
+    expect(file.equals(crumbs.file)).toBe(true);
   });
+
+  it('joins the pieces of a long smooth path: a cut costs the point it was made at, and no more', async () => {
+    // A line of gyroid infill, more or less: 3000 short moves along a wave, which simplifying thins a lot.
+    const lines = [...START.slice(0, -1), '; FEATURE: Sparse infill', 'G1 X20 Y100'];
+    for (let step = 1; step <= 3000; step += 1) {
+      const x = 20 + step * 0.05;
+      lines.push(`G1 X${x.toFixed(3)} Y${(100 + 4 * Math.sin(x / 3)).toFixed(3)} E.01`);
+    }
+    const gcode = `${lines.join('\n')}\n`;
+
+    const cut = await build(gcode);
+    const whole = await build(gcode, { maxPathPoints: 1_000_000 });
+
+    const paths = decodePreview(cut.file).layers[0]!.paths;
+    expect(paths).toHaveLength(1);
+    expect(paths[0]!.feature).toBe('sparse_infill');
+    // 3001 points in pieces of 1024: two cuts, each at most one point the whole path would not have kept.
+    expect(whole.header.path_count).toBe(1);
+    expect(cut.header.point_count).toBeGreaterThanOrEqual(whole.header.point_count);
+    expect(cut.header.point_count).toBeLessThanOrEqual(whole.header.point_count + 2);
+    expect(cut.file.length).toBeLessThanOrEqual(whole.file.length + 8);
+    // The same line, within the tolerance: every kept point of the one lies on the other's.
+    const [first, last] = [paths[0]!.points.slice(0, 2), paths[0]!.points.slice(-2)];
+    const other = decodePreview(whole.file).layers[0]!.paths[0]!.points;
+    expect(first).toEqual(other.slice(0, 2));
+    expect(last).toEqual(other.slice(-2));
+  });
+
+  it('keeps the pieces of a long path together when the preview is reduced around them', async () => {
+    // Four layers, each with three lines of sparse infill and then a wall of 2500 moves that is read in pieces.
+    const lines = ['M83', 'G90'];
+    for (let index = 0; index < 4; index += 1) {
+      lines.push('; CHANGE_LAYER', `; Z_HEIGHT: ${(0.2 * (index + 1)).toFixed(1)}`, '; LAYER_HEIGHT: 0.2');
+      lines.push('; FEATURE: Sparse infill');
+      for (let line = 0; line < 3; line += 1) {
+        lines.push(`G1 X0 Y${line * 5}`);
+        for (let step = 1; step <= 50; step += 1) lines.push(`G1 X${step} Y${line * 5 + (step % 2)} E.1`);
+      }
+      lines.push('; FEATURE: Outer wall', 'G1 X0 Y50');
+      for (let step = 1; step <= 2500; step += 1) lines.push(`G1 X${step / 10} Y${50 + (step % 2)} E.1`);
+    }
+    const gcode = `${lines.join('\n')}\n`;
+    const all = 4 * (3 * 50 + 2500);
+
+    // Over the budget by a little: half of the infill goes (every second layer), the walls stay whole.
+    const { file, header } = await build(gcode, { maxSegments: all - 200 });
+
+    expect(header.reduced).toBe(true);
+    expect(segmentsIn(header)).toBe(all - 2 * 3 * 50);
+    const layers = decodePreview(file).layers;
+    expect(
+      layers.map((entry) => entry.paths.filter((path) => path.feature === 'sparse_infill').length),
+    ).toEqual([3, 0, 3, 0]);
+    for (const entry of layers) {
+      const walls = entry.paths.filter((path) => path.feature === 'outer_wall');
+      expect(walls.map((path) => path.points.length / 2)).toEqual([2501]);
+      expect(walls[0]!.points.slice(0, 4)).toEqual([0, 50, 0.1, 51]);
+      expect(walls[0]!.points.slice(-2)).toEqual([250, 50]);
+    }
+    // And the same file as without any cut.
+    const whole = await build(gcode, { maxSegments: all - 200, maxPathPoints: 1_000_000 });
+    expect(file.equals(whole.file)).toBe(true);
+  });
+
+  it('does not join what only happens to begin where the path before it ended', async () => {
+    // A wall, a travel that comes back to its end, and a wall again: two strokes, and so two paths.
+    const gcode = [...START, 'G1 X0 Y0', 'G1 X10 Y0 E1', 'G1 X5 Y5', 'G1 X10 Y0', 'G1 X10 Y10 E1', ''].join(
+      '\n',
+    );
+
+    const { layers } = await decoded(gcode);
+
+    expect(layers[0]!.paths.map((path) => path.points)).toEqual([
+      [0, 0, 10, 0],
+      [10, 0, 10, 10],
+    ]);
+  });
+
+  it('keeps a million short paths in the memory of a few, whatever their number', async () => {
+    // What a print of nothing but short lines looks like: a travel and one move, a million times, in 100 layers.
+    const total = 1_000_000;
+    let heapPeak = 0;
+    const heapBefore = process.memoryUsage().heapUsed;
+    async function* lines(): AsyncIterable<Uint8Array> {
+      yield Buffer.from('M83\nG90\n');
+      for (let index = 0; index < 100; index += 1) {
+        const part = [
+          '; CHANGE_LAYER',
+          `; Z_HEIGHT: ${((index + 1) * 0.2).toFixed(1)}`,
+          '; FEATURE: Sparse infill',
+        ];
+        for (let path = 0; path < total / 100; path += 1) {
+          const y = (path % 1000) / 5;
+          part.push(`G1 X${path % 200} Y${y}`, `G1 X${(path % 200) + 1} Y${y} E.1`);
+        }
+        yield Buffer.from(`${part.join('\n')}\n`);
+        heapPeak = Math.max(heapPeak, process.memoryUsage().heapUsed);
+      }
+    }
+
+    const { header } = await buildPreview(lines());
+
+    expect(header).toMatchObject({ path_count: total, point_count: total * 2, layer_count: 100 });
+    expect(header).not.toHaveProperty('reduced');
+    // As objects the paths alone took about 250 MB of heap; packed they are 24 MB outside of it. The line strings
+    // being read come and go, so the bound is a loose one.
+    expect(heapPeak - heapBefore).toBeLessThan(200 * 1024 * 1024);
+  }, 60_000);
 
   it('lets the rest of the bridge run while it works through a long one', async () => {
     let turns = 0;
@@ -537,5 +645,35 @@ describe('a G-code that is broken, or made to break the bridge', () => {
       yield Buffer.from(squareGcode(2));
     }
     await expect(buildPreview(slow(), { signal: abort.signal })).rejects.toBeInstanceOf(PreviewAbortedError);
+  });
+});
+
+describe('the packed paths', () => {
+  it('cost 8 bytes a path and 8 a point, and are read back as they went in', () => {
+    const store = new PreviewPathStore();
+    const count = 200_000;
+    for (let index = 0; index < count; index += 1) {
+      store.add(1 + 32 * (index % 3), 42, [index, -index, index + 1, 7]);
+    }
+
+    expect(store).toMatchObject({ count, used: count * 4, segments: count });
+    // A million short paths are 24 MB then; the arrays grow by half, so at most half as much again is held.
+    expect(store.byteLength).toBeGreaterThanOrEqual(count * 24);
+    expect(store.byteLength).toBeLessThan(count * 24 * 1.6);
+    expect([store.kinds[5], store.widths[5], store.sizes[5]]).toEqual([1 + 32 * 2, 42, 2]);
+    expect([...store.points.subarray(5 * 4, 6 * 4)]).toEqual([5, -5, 6, 7]);
+  });
+
+  it('take a path of many points, a negative coordinate and a width beyond the format as what they are', () => {
+    const store = new PreviewPathStore();
+    const long = Array.from({ length: 6000 }, (_, index) => (index % 2 === 0 ? index : -index));
+    store.add(3, 99_999, long);
+    store.add(4, -1, [1, 2, 3, 4]);
+
+    expect([...store.sizes.subarray(0, 2)]).toEqual([3000, 2]);
+    expect([...store.widths.subarray(0, 2)]).toEqual([0xffff, 0]);
+    expect([...store.points.subarray(0, 4)]).toEqual([0, -1, 2, -3]);
+    expect([...store.points.subarray(6000, 6004)]).toEqual([1, 2, 3, 4]);
+    expect(store.segments).toBe(2999 + 1);
   });
 });

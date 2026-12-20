@@ -252,6 +252,9 @@ describe("the mock's own presets", () => {
       support_type: 'tree(auto)',
       // OrcaSlicer 2.5.4 has no High Quality preset of 0.24 mm for the P2S.
       inherits: '0.24mm Standard @BBL P2S',
+      speed: 'high_quality',
+      quality: 'draft',
+      tree_supports: true,
     });
     expect(profiles.filter((profile) => profile.supports)).toHaveLength(6);
   });

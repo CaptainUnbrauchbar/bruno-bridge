@@ -98,7 +98,11 @@ export function slicingRoutes({ slicing, defaultLanguage }: SlicingRouteDeps) {
         'desktop (`desktop`). The files are read at every call, so a preset saved on the desktop shows as soon ' +
         'as its sync arrived. A preset is listed by what its files say: layer height and supports come from the ' +
         'preset and the presets it inherits as far as those are files; system presets are packed inside ' +
-        'OrcaSlicer and not read. A desktop preset with the name of a server preset is not listed.',
+        'OrcaSlicer and not read. A desktop preset with the name of a server preset is not listed. To choose by ' +
+        'facets instead of names: `layer_height_mm`, `speed` (`standard`, `high_quality`) and `tree_supports`, ' +
+        'with `quality` as the word for the layer height; each is `null` where neither the files nor the names ' +
+        'say it. The server’s twelve presets say all of them: three layer heights, two speeds, with and without ' +
+        'tree supports.',
       responses: { 200: jsonContent(SlicingProfileListSchema, 'The profiles'), ...offResponse },
     }),
     async (c) => c.json(await service().profiles(), 200),
@@ -148,7 +152,16 @@ export function slicingRoutes({ slicing, defaultLanguage }: SlicingRouteDeps) {
         'confirmation like every other. One slicing at a time: 409 while another runs. 409 also when the bridge ' +
         'does not know the plate on the bed (the model is sliced for it), does not know the slot, or the slot is ' +
         'empty or of unknown material; 400 for a profile that does not exist (any more). What fails later – the ' +
-        'app unreachable, no STL, a model OrcaSlicer cannot slice – ends the slicing as `failed` with `error`.',
+        'app unreachable, no STL, a model OrcaSlicer cannot slice – ends the slicing as `failed` with `error`. ' +
+        '**Slicing a model again:** name the job of the earlier result as `replaces_job_id`. The bridge deletes ' +
+        'that job at the moment the new result enters the queue, in the same transaction, and only if it still ' +
+        'waits on hold and belongs to the same `request_id`; the new job takes its place. If it was released or ' +
+        'started meanwhile, has ended or belongs to another request, it stays, the new job joins the queue ' +
+        'beside it and the slicing carries the warning `replaced_job_kept` with the reason as `detail` ' +
+        '(`released`, `started`, `ended`, `other_request`). A refused start and a slicing that fails or is ' +
+        'cancelled never touch the earlier job, so the earlier result is never lost for nothing. An id that ' +
+        'names no job at the start is ignored. Do not delete the earlier job yourself before or after: between ' +
+        'a look and a `DELETE` a person may have released it at the panel.',
       request: { body: jsonBody(StartSlicingBodySchema) },
       responses: {
         202: jsonContent(SlicingSchema, 'The slicing, begun'),

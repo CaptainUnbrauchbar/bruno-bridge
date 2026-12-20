@@ -11,7 +11,7 @@ import type { PrinterService } from '../printer/snapshot.ts';
 import { extractThreeMfThumbnail, parseThreeMf } from '../threemf/index.ts';
 import type { JobFileStore, SavedUpload } from './files.ts';
 import { forecastRunout } from './runout.ts';
-import type { PreflightCheck, QueueService, RunoutForecaster } from './service.ts';
+import type { NewJob, PreflightCheck, QueueService, RunoutForecaster } from './service.ts';
 import type { JobRecord } from './store.ts';
 
 export type QueueSavedInput = {
@@ -22,6 +22,11 @@ export type QueueSavedInput = {
   plate?: number;
   /** Optional request id in `bruno-workshop`. */
   requestId?: number | null;
+  /**
+   * How the job enters the queue; `queue.add` unless given. The slicing service adds a job that replaces an earlier
+   * one (`queue.addReplacing`) through it.
+   */
+  add?: (job: NewJob) => JobRecord;
 };
 
 export type QueueUploadInput = Omit<QueueSavedInput, 'saved'> & {
@@ -39,6 +44,7 @@ export async function queueSavedThreeMf({
   saved,
   plate,
   requestId = null,
+  add = (job) => queue.add(job),
 }: QueueSavedInput): Promise<JobRecord> {
   let thumbnailPath: string | null = null;
   try {
@@ -63,7 +69,7 @@ export async function queueSavedThreeMf({
       if (png) thumbnailPath = files.saveThumbnail(png);
     }
 
-    return queue.add({
+    return add({
       filename: saved.filename,
       filePath: saved.filePath,
       plate: chosen.index,
@@ -233,6 +239,14 @@ export async function queueSlicerUpload({
 export function deleteJobWithFiles(queue: QueueService, files: JobFileStore, id: number): void {
   const job = queue.job(id);
   queue.remove(id);
+  removeJobFiles(queue, files, job);
+}
+
+/**
+ * Removes the stored `.gcode.3mf` and thumbnail of a job that was just deleted, unless a remaining job (for
+ * example a requeued copy) still references them.
+ */
+export function removeJobFiles(queue: QueueService, files: JobFileStore, job: JobRecord): void {
   const remaining = queue.jobs();
   if (!remaining.some((other) => other.filePath === job.filePath)) {
     files.removeFile(job.filePath);

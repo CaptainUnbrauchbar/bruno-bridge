@@ -117,6 +117,110 @@ describe('adding a job', () => {
   });
 });
 
+describe('adding a job that replaces another', () => {
+  const held = (name: string, requestId: number | null = 5) => queue.add({ ...file(name), requestId });
+
+  it('deletes the job it replaces and takes its place, in one go', () => {
+    held('first', 4);
+    const old = held('old');
+    held('last', 6);
+    queue.setPreflight(old.id, 'passed');
+
+    const { job, replacement } = queue.addReplacing({ ...file('new'), requestId: 5 }, old.id);
+
+    expect(replacement).toMatchObject({ replaced: true, job: { id: old.id, filename: 'old.gcode.3mf' } });
+    expect(job).toMatchObject({ status: 'QUEUED', onHold: true, preflight: 'pending', requestId: 5 });
+    // In the place of the one it replaces, and no gap in the places.
+    expect(order()).toEqual(['1:first', '2:new', '3:last']);
+    expect(refusalOf(() => queue.job(old.id)).status).toBe(404);
+  });
+
+  it('keeps a job that was released meanwhile: the new one joins the queue behind it', () => {
+    const old = held('old');
+    queue.setPreflight(old.id, 'passed');
+    queue.release(old.id);
+
+    const { job, replacement } = queue.addReplacing({ ...file('new'), requestId: 5 }, old.id);
+
+    expect(replacement).toEqual({ replaced: false, reason: 'released' });
+    expect(queue.job(old.id)).toMatchObject({ status: 'QUEUED', onHold: false });
+    expect(job).toMatchObject({ onHold: true });
+    expect(order()).toEqual(['1:old', '2:new']);
+  });
+
+  it('keeps a job that is on its way or printing, and one that has ended', () => {
+    const old = held('old');
+    queue.setPreflight(old.id, 'passed');
+    queue.release(old.id);
+    report('IDLE');
+    queue.confirmPlate();
+    start();
+
+    expect(queue.addReplacing({ ...file('second'), requestId: 5 }, old.id).replacement).toEqual({
+      replaced: false,
+      reason: 'started',
+    });
+    report('RUNNING', 'ref');
+    expect(queue.addReplacing({ ...file('third'), requestId: 5 }, old.id).replacement).toEqual({
+      replaced: false,
+      reason: 'started',
+    });
+    report('FINISH', 'ref');
+    expect(queue.addReplacing({ ...file('fourth'), requestId: 5 }, old.id).replacement).toEqual({
+      replaced: false,
+      reason: 'ended',
+    });
+
+    expect(queue.job(old.id).status).toBe('COMPLETED');
+    expect(order()).toEqual(['1:second', '2:third', '3:fourth']);
+  });
+
+  it('keeps a job of another request, and one of none', () => {
+    const other = held('other', 9);
+    const loose = held('loose', null);
+
+    expect(queue.addReplacing({ ...file('a'), requestId: 5 }, other.id).replacement).toEqual({
+      replaced: false,
+      reason: 'other_request',
+    });
+    expect(queue.addReplacing({ ...file('b'), requestId: 5 }, loose.id).replacement).toEqual({
+      replaced: false,
+      reason: 'other_request',
+    });
+    // And a new job without a request replaces nothing.
+    expect(queue.addReplacing(file('c'), loose.id).replacement).toEqual({
+      replaced: false,
+      reason: 'other_request',
+    });
+    expect(queue.jobs()).toHaveLength(5);
+  });
+
+  it('adds the job when there is no such job to replace, and never deletes itself', () => {
+    const { job, replacement } = queue.addReplacing({ ...file('new'), requestId: 5 }, 99);
+
+    expect(replacement).toEqual({ replaced: false, reason: 'gone' });
+    // The id the new job itself was given: it names nothing that was there before.
+    const next = queue.addReplacing({ ...file('next'), requestId: 5 }, job.id + 1);
+    expect(next.replacement).toEqual({ replaced: false, reason: 'gone' });
+    expect(order()).toEqual(['1:new', '2:next']);
+  });
+
+  it('tells of the deleted job like any delete, and of the change once', () => {
+    const deleted: number[] = [];
+    queue = createQueueService({ db, log: silentLogger, now, onJobDeleted: (job) => deleted.push(job.id) });
+    const old = held('old');
+    let changes = 0;
+    queue.subscribe(() => {
+      changes += 1;
+    });
+
+    queue.addReplacing({ ...file('new'), requestId: 5 }, old.id);
+
+    expect(deleted).toEqual([old.id]);
+    expect(changes).toBe(1);
+  });
+});
+
 describe('what a person may do', () => {
   it('releases a job only after its pre-flight passed', () => {
     const job = queue.add(file('a'));

@@ -144,6 +144,22 @@ describe('GET /api/slicing/profiles', () => {
       supports: true,
       support_type: 'tree(auto)',
     });
+    // The facets to choose by, without reading a name.
+    expect(
+      list.profiles.map(({ layer_height_mm, quality, speed, tree_supports }) => [
+        layer_height_mm,
+        quality,
+        speed,
+        tree_supports,
+      ]),
+    ).toEqual([
+      [0.16, 'fine', 'high_quality', false],
+      [0.2, 'standard', 'standard', false],
+      [0.2, 'standard', 'standard', true],
+      [0.24, 'draft', 'high_quality', false],
+      // The owner's own: the speed of the system preset it inherits, and no word in its name.
+      [0.16, null, 'standard', false],
+    ]);
   });
 });
 
@@ -169,7 +185,9 @@ describe('POST /api/slicings', () => {
       rotate: { x: 0, y: 0, z: 0 },
       orient: false,
       plate_type: 'textured_plate',
-      fetched_bytes: null,
+      replaces_job_id: null,
+      // The last count of the download stays: the whole model.
+      fetched_bytes: done.total_bytes,
       error: null,
       warnings: [],
       result: { layer_count: 50, support_grams: 0, preview: true },
@@ -186,6 +204,53 @@ describe('POST /api/slicings', () => {
     expect(job.estimated_time_s).toBe(done.result!.print_time_seconds);
     // Its picture is there for the queue, the panel and the printer's screen.
     expect((await get(`/api/jobs/${done.job_id}/thumbnail`)).headers.get('Content-Type')).toBe('image/png');
+  });
+
+  it('replaces the job of an earlier result when asked to, and says when it could not', async () => {
+    const first = await sliced();
+    expect(first).toMatchObject({ status: 'done', replaces_job_id: null });
+
+    // The same model again, in place of the first result.
+    const second = await sliced({ ...BODY, replaces_job_id: first.job_id });
+    expect(second).toMatchObject({ status: 'done', replaces_job_id: first.job_id, warnings: [] });
+    expect((await get(`/api/jobs/${first.job_id}`)).status).toBe(404);
+    expect((await (await get(`/api/slicings/${first.id}`)).json()) as Slicing).toMatchObject({
+      job_id: null,
+    });
+
+    // A person releases the second result; a third slicing then leaves it alone and says why, in their language.
+    const job = (await (await get(`/api/jobs/${second.job_id}`)).json()) as { preflight_fingerprint: string };
+    const released = await post(`/api/jobs/${second.job_id}/release`, {
+      preflight_fingerprint: job.preflight_fingerprint,
+    });
+    expect(released.status).toBe(200);
+    const third = await sliced({ ...BODY, replaces_job_id: second.job_id }, 'de');
+    expect(third.warnings).toEqual([
+      {
+        code: 'replaced_job_kept',
+        detail: 'released',
+        message:
+          'Das frühere Ergebnis wurde nicht ersetzt: Sein Auftrag wurde inzwischen zum Druck freigegeben. Der neue Auftrag steht daneben in der Warteschlange.',
+      },
+    ]);
+    expect((await get(`/api/jobs/${second.job_id}`)).status).toBe(200);
+    expect((await get(`/api/jobs/${third.job_id}`)).status).toBe(200);
+  });
+
+  it('ignores an earlier job that is not there, takes `null` for none, and refuses what is no id', async () => {
+    expect(await sliced({ ...BODY, replaces_job_id: 4711 })).toMatchObject({
+      status: 'done',
+      replaces_job_id: null,
+      warnings: [],
+    });
+    expect((await sliced({ ...BODY, replaces_job_id: null })).status).toBe('done');
+    for (const wrong of [0, -3, 1.5, '7']) {
+      const res = await post('/api/slicings', { ...BODY, replaces_job_id: wrong });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: { details: { path: string }[] } }).error.details[0]!.path).toBe(
+        'replaces_job_id',
+      );
+    }
   });
 
   it('takes a turn, or lets OrcaSlicer lay the model down', async () => {

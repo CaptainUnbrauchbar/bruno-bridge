@@ -2,7 +2,11 @@
 
 import { API_MESSAGES, type ApiMessages } from '../../shared/i18n/api/index.ts';
 import type { Language } from '../../shared/i18n/core.ts';
-import { SLICING_MAX_MODEL_BYTES, type Slicing } from '../../shared/slicing.ts';
+import {
+  SLICING_MAX_MODEL_BYTES,
+  SLICING_REPLACED_KEPT_REASONS,
+  type Slicing,
+} from '../../shared/slicing.ts';
 import type { LiveSlicingSource } from '../printer/live.ts';
 import type { SlicingService } from './service.ts';
 import type { SlicingRecord, StoredError, StoredWarning } from './store.ts';
@@ -23,6 +27,10 @@ function warningText(warning: StoredWarning, m: ApiMessages): string {
     return texts.filament_preset_fallback(tried, used);
   }
   if (warning.code === 'slicer_warning') return texts.slicer_warning(warning.detail ?? '');
+  if (warning.code === 'replaced_job_kept') {
+    const reason = SLICING_REPLACED_KEPT_REASONS.find((known) => known === warning.detail);
+    return texts.replaced_job_kept[reason ?? ('unknown' satisfies keyof typeof texts.replaced_job_kept)];
+  }
   return texts.no_preview;
 }
 
@@ -52,7 +60,8 @@ export function serializeSlicing(
     rotate: params.rotate,
     orient: params.orient,
     plate_type: params.plateType,
-    fetched_bytes: record.status === 'fetching' ? record.fetchedBytes : null,
+    replaces_job_id: params.replacesJobId ?? null,
+    fetched_bytes: record.fetchedBytes,
     total_bytes: record.totalBytes,
     error: record.error
       ? {

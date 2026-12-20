@@ -44,6 +44,13 @@ A queued job also has:
 - **on hold or released.** A job on hold stays in the queue and is passed over. **Every new job is on hold** –
   also one that the slicer uploads asking for "print now", and one the bridge sliced itself for the app's slicing
   view (AP-60). Releasing it is a person's decision.
+  - **A newly sliced job may replace the earlier result of the same model** (`replaces_job_id` of
+    `POST /api/slicings`, `queue.addReplacing`): the earlier job is deleted in the transaction that adds the new
+    one, and only while it is `QUEUED`, on hold and of the same request; the new job, on hold like every new job,
+    takes its place. A job that was released, is on its way or printing, has ended, or belongs to another request
+    is never deleted this way – the new job then simply joins the queue. The state machine's rules are unchanged:
+    this only narrows what a delete is allowed for (`canDelete` refuses an active job and nothing else, which is
+    why the client must not look and then delete by itself).
 - **the result of its pre-flight check:** `pending`, `passed` or `blocked`. Only a job that passed can be
   released. A job whose pre-flight turns `blocked` or `pending` goes back on hold. This result is the phase
   `release` of the check: whether the job fits the printer, not whether the printer is free right now (AP-23).

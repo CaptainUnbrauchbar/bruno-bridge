@@ -91,10 +91,36 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const MAX_TEXT = 500;
 const short = (value: string) => (value.length > MAX_TEXT ? `${value.slice(0, MAX_TEXT - 1)}…` : value);
 
+/** A warning as it is compared: the same words are the same warning, however they are spaced or cased. */
+const wordsOf = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** Where an entry of `warnings` holds its text for a person. */
+const WARNING_TEXT_KEYS = ['text', 'message', 'msg', 'warning_message'] as const;
+
+/**
+ * Adds a warning unless it is said already: OrcaSlicer reports the same one twice, as the plate's
+ * `warning_message` and as an entry of `warnings` with a class and the plate's number. Of two that say the same,
+ * the fuller one stays.
+ */
+function addWarning(warnings: string[], candidate: string): void {
+  const words = wordsOf(candidate);
+  if (words === '') return;
+  for (let index = 0; index < warnings.length; index += 1) {
+    const said = wordsOf(warnings[index] as string);
+    if (said.includes(words)) return;
+    if (words.includes(said)) {
+      warnings[index] = candidate.trim();
+      return;
+    }
+  }
+  warnings.push(candidate.trim());
+}
+
 /**
  * Reads `result.json` as OrcaSlicer 2.5.4 writes it: `return_code`, `error_string`, a `warning_message` per sliced
  * plate and a list `warnings` of objects with a `class`. Anything else in it is ignored; `null` for a file that is
- * no JSON object.
+ * no JSON object. A warning is told once, in its own words: an entry of `warnings` that carries a text is that
+ * text (its class and the plate's number are for programs), one without is its class and its plain values.
  */
 export function parseSlicerResult(text: string): SlicerResult | null {
   let parsed: unknown;
@@ -108,21 +134,32 @@ export function parseSlicerResult(text: string): SlicerResult | null {
   const error = typeof parsed.error_string === 'string' ? parsed.error_string.trim() : '';
   const warnings: string[] = [];
   for (const plate of Array.isArray(parsed.sliced_plates) ? parsed.sliced_plates : []) {
-    const message = isRecord(plate) && typeof plate.warning_message === 'string' ? plate.warning_message : '';
-    if (message.trim() !== '') warnings.push(short(message.trim()));
+    if (isRecord(plate) && typeof plate.warning_message === 'string')
+      addWarning(warnings, plate.warning_message);
   }
   for (const warning of Array.isArray(parsed.warnings) ? parsed.warnings : []) {
     if (!isRecord(warning) || typeof warning.class !== 'string') continue;
+    const own = WARNING_TEXT_KEYS.map((key) => warning[key]).find(
+      (value): value is string => typeof value === 'string' && value.trim() !== '',
+    );
+    if (own !== undefined) {
+      addWarning(warnings, own);
+      continue;
+    }
     // What else it carries are a few plain values (a file, a key, the old and the new value).
     const rest = Object.entries(warning)
-      .filter(([key, value]) => key !== 'class' && (typeof value === 'string' || typeof value === 'number'))
+      .filter(
+        ([key, value]) =>
+          key !== 'class' &&
+          ((typeof value === 'string' && value.trim() !== '') || typeof value === 'number'),
+      )
       .map(([key, value]) => `${key}: ${String(value)}`);
-    warnings.push(short(rest.length > 0 ? `${warning.class} (${rest.join(', ')})` : warning.class));
+    addWarning(warnings, rest.length > 0 ? `${warning.class} (${rest.join(', ')})` : warning.class);
   }
   return {
     returnCode: typeof code === 'number' && Number.isInteger(code) ? code : null,
     errorText: error === '' || /^success\.?$/i.test(error) ? null : short(error),
-    warnings: warnings.slice(0, 20),
+    warnings: warnings.slice(0, 20).map(short),
   };
 }
 

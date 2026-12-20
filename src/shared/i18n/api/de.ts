@@ -443,6 +443,18 @@ export const de = {
       slicer_warning: (text: string) => `OrcaSlicer warnt: ${text}`,
       no_preview:
         'Die Vorschau des Ergebnisses ließ sich nicht erzeugen. Der Auftrag selbst ist davon nicht betroffen.',
+      replaced_job_kept: {
+        released:
+          'Das frühere Ergebnis wurde nicht ersetzt: Sein Auftrag wurde inzwischen zum Druck freigegeben. Der neue Auftrag steht daneben in der Warteschlange.',
+        started:
+          'Das frühere Ergebnis wurde nicht ersetzt: Sein Auftrag wird gerade gestartet oder gedruckt. Der neue Auftrag steht in der Warteschlange.',
+        ended:
+          'Das frühere Ergebnis wurde nicht ersetzt: Sein Auftrag ist beendet. Der neue Auftrag steht in der Warteschlange.',
+        other_request:
+          'Das frühere Ergebnis wurde nicht ersetzt: Sein Auftrag gehört nicht zu dieser Druckanfrage. Der neue Auftrag steht daneben in der Warteschlange.',
+        unknown:
+          'Das frühere Ergebnis wurde nicht ersetzt. Der neue Auftrag steht daneben in der Warteschlange.',
+      },
     },
   },
   nfc: {
