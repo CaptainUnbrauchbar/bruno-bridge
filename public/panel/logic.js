@@ -1338,6 +1338,28 @@ export function plateCheckOpens({ job, queue, snapshot, otherSheetOpen = false, 
 }
 
 /**
+ * Whether the plate check opens once more after the queue was read again following a release (`released`) whose
+ * answer did not open it (`shown` false) – the answer is judged against the queue from before the release, which can
+ * still carry a stale wait such as `printer_busy` right after a print ended. As `plateCheckOpens` on the job as the
+ * fresh queue has it, and only while no details are open (`inspectedJobId`): a person who opened a job meanwhile
+ * stays where they are.
+ */
+export function plateCheckOpensAfterRefresh({
+  jobId,
+  released,
+  shown,
+  inspectedJobId = null,
+  queue,
+  snapshot,
+  otherSheetOpen = false,
+  stopped = false,
+}) {
+  if (!released || shown || (inspectedJobId !== null && inspectedJobId !== undefined)) return false;
+  const job = selectQueuedJobs(queue).find((other) => other.id === jobId) ?? null;
+  return plateCheckOpens({ job, queue, snapshot, otherSheetOpen, stopped });
+}
+
+/**
  * Whether the open plate check closes by itself: the plate is no longer what its job waits for (confirmed elsewhere,
  * the job held or started, the printer gone). Not while its own confirmation runs (`confirming`) nor while the queue
  * after the release is still being read (`settling`: an answer from before the release must not close it).
