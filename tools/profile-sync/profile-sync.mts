@@ -13,8 +13,10 @@
  * and the `git` command; runs directly with Node 24 or newer (type stripping), on Windows and Linux.
  */
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,12 +37,19 @@ const COMMIT_EMAIL = 'profile-sync@bruno.invalid';
 // Presets: what goes to the server
 
 /**
- * Keys that hold the address, the user or a secret of a print host (the bridge's preset carries its URL and API
- * key), or an account id. Slicing needs none of them, so they never leave the desktop.
+ * Keys that never leave the desktop: the address, the user or a secret of a print host (the bridge's preset carries
+ * its URL and API key), an account id, and `post_process` (paths of local scripts: they name the desktop user, and
+ * the server must never run them). Slicing on the server needs none of them. The free-text notes
+ * (`printer_notes`, `filament_notes`, `notes`) stay: the owner writes them, and OrcaSlicer's compatibility
+ * conditions may test them (`printer_notes=~/…/`).
  */
 export function isPrivateKey(key: string): boolean {
   return (
-    key === 'print_host' || key === 'print_host_webui' || key.startsWith('printhost_') || key === 'user_id'
+    key === 'print_host' ||
+    key === 'print_host_webui' ||
+    key.startsWith('printhost_') ||
+    key === 'user_id' ||
+    key === 'post_process'
   );
 }
 
@@ -96,7 +105,7 @@ export async function listPresets(root: string): Promise<string[]> {
 
 /**
  * Reads OrcaSlicer's user folder. Refuses a folder that is missing or has none of the preset folders, so a wrong
- * path or a reinstall never empties the server.
+ * path never empties the server (empty preset folders are caught by `checkRemovals`).
  */
 export async function collect(source: string): Promise<Collected> {
   const present = await Promise.all(KINDS.map((kind) => isDirectory(path.join(source, kind))));
@@ -141,13 +150,32 @@ async function readMirror(mirror: string): Promise<Map<string, string>> {
   return current;
 }
 
+/**
+ * Refuses a sync that would leave the server without any preset, or remove at least three and leave fewer than
+ * half of them: emptied preset folders (a reset or a broken OrcaSlicer) must not empty the server. A rename (one
+ * removed, one added) passes. `current` is the number of presets in the mirror, `remaining` the number after the
+ * sync; `allow` lets everything pass.
+ */
+export function checkRemovals(todo: Plan, current: number, remaining: number, allow: boolean): void {
+  if (allow || todo.remove.length === 0) return;
+  const all = remaining === 0;
+  const most = todo.remove.length >= 3 && remaining < current / 2;
+  if (all || most) {
+    throw new Error(
+      `refused: this sync would remove ${todo.remove.length} of ${current} presets on the server` +
+        ` (${remaining} left); if that is intended, run: sync --allow-removal`,
+    );
+  }
+}
+
+/** Removals first, so that a rename in case only (`my.json` to `My.json` on NTFS) ends with the new name. */
 async function applyPlan(mirror: string, desired: Collected, todo: Plan): Promise<void> {
+  for (const rel of todo.remove) await fsp.rm(path.join(mirror, rel), { force: true });
   for (const rel of todo.write) {
     const target = path.join(mirror, rel);
     await fsp.mkdir(path.dirname(target), { recursive: true });
     await fsp.writeFile(target, desired.files.get(rel) ?? '');
   }
-  for (const rel of todo.remove) await fsp.rm(path.join(mirror, rel), { force: true });
 }
 
 export function commitMessage(todo: Plan): string {
@@ -164,7 +192,7 @@ export function commitMessage(todo: Plan): string {
 // Configuration
 
 export type Config = {
-  /** The tool's own folder: config.json, the mirror, the log, the lock and pid files. */
+  /** The tool's own folder: config.json, the mirror, the log, the lock folder (and on Linux the watcher socket). */
   home: string;
   /** OrcaSlicer's user folder with machine/, process/ and filament/. */
   source: string;
@@ -232,7 +260,6 @@ export async function loadConfig(env: Env = process.env): Promise<Config> {
 
 const mirrorDir = (cfg: Config) => path.join(cfg.home, 'mirror');
 const logFile = (cfg: Config) => path.join(cfg.home, 'sync.log');
-const pidFile = (cfg: Config) => path.join(cfg.home, 'watch.pid');
 
 // ---------------------------------------------------------------------------------------------------------------
 // Log
@@ -260,11 +287,28 @@ export function createLogger(file: string | null, echo = false): Logger {
 
 type GitResult = { code: number; stdout: string; stderr: string };
 
-function runGit(cfg: Config, args: string[], timeoutMs = 120_000): Promise<GitResult> {
+const BATCH_SSH = 'ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15';
+let sshConfigured: Promise<boolean> | null = null;
+
+/** Whether the user's git config names its own `core.sshCommand` (then it is used as it is). */
+function hasOwnSshCommand(cfg: Config): Promise<boolean> {
+  sshConfigured ??= new Promise((resolve) => {
+    execFile(
+      cfg.git,
+      ['config', '--global', '--get', 'core.sshCommand'],
+      { windowsHide: true },
+      (error, out) => resolve(error === null && String(out).trim() !== ''),
+    );
+  });
+  return sshConfigured;
+}
+
+async function runGit(cfg: Config, args: string[], timeoutMs = 120_000): Promise<GitResult> {
   const env: Env = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', LANGUAGE: 'C' };
-  // Never wait for a password or a host key question: without a usable key the push fails and is retried.
-  if (env.GIT_SSH_COMMAND === undefined && env.GIT_SSH === undefined) {
-    env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15';
+  // Never wait for a password or a host key question: without a usable key the push fails and is retried. A
+  // `core.sshCommand` of the user's own, or GIT_SSH(_COMMAND), is respected (it must not ask anything either).
+  if (env.GIT_SSH_COMMAND === undefined && env.GIT_SSH === undefined && !(await hasOwnSshCommand(cfg))) {
+    env.GIT_SSH_COMMAND = BATCH_SSH;
   }
   return new Promise((resolve) => {
     execFile(
@@ -313,21 +357,50 @@ async function ensureMirror(cfg: Config): Promise<void> {
   if (fs.existsSync(path.join(mirror, '.git'))) return;
   await fsp.mkdir(mirror, { recursive: true });
   await git(cfg, ['init', '--quiet', `--initial-branch=${BRANCH}`]);
-  // A neutral author (never the desktop user's name), the files byte for byte, no signing prompt.
+  // A neutral author (never the desktop user's name), the files byte for byte, no signing prompt, and names in
+  // their exact case (the server's file system tells `my.json` from `My.json`).
   for (const [key, value] of [
     ['user.name', COMMIT_NAME],
     ['user.email', COMMIT_EMAIL],
     ['core.autocrlf', 'false'],
     ['core.quotepath', 'false'],
+    ['core.ignorecase', 'false'],
     ['commit.gpgsign', 'false'],
   ] as const) {
     await git(cfg, ['config', key, value]);
   }
 }
 
-async function commitAll(cfg: Config, message: string): Promise<void> {
+/**
+ * Inside the tool's own lock no git of ours runs, so git's lock files there are left over from a killed git
+ * (a shutdown, the task stopped) and would make every later sync fail.
+ */
+async function removeStaleGitLocks(cfg: Config): Promise<void> {
+  for (const name of ['index.lock', 'HEAD.lock', `refs/heads/${BRANCH}.lock`, `${PUSHED_REF}.lock`]) {
+    await fsp.rm(path.join(mirrorDir(cfg), '.git', name), { force: true });
+  }
+}
+
+/**
+ * Stages whatever differs from HEAD – the planned changes and anything an earlier, interrupted sync left
+ * uncommitted – and commits it. Returns the paths changed and removed by the commit (none: nothing to commit).
+ */
+async function commitAll(cfg: Config, removed: string[]): Promise<Plan> {
+  // Removed paths leave the index by name: on a case-insensitive disk `my.json` still "exists" as `My.json`.
+  for (const rel of removed) await git(cfg, ['rm', '--cached', '--quiet', '--ignore-unmatch', '--', rel]);
   await git(cfg, ['add', '--all', '.']);
-  await git(cfg, ['commit', '--quiet', '--allow-empty-message', '-m', message]);
+  const staged = await runGit(cfg, ['diff', '--cached', '--no-renames', '--name-status', '-z']);
+  if (staged.code !== 0) throw new Error(`git diff: ${errorLine(staged.stderr)}`);
+  const fields = staged.stdout.split('\0').filter(Boolean);
+  const done: Plan = { write: [], remove: [] };
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    (fields[i] === 'D' ? done.remove : done.write).push(fields[i + 1] ?? '');
+  }
+  if (done.write.length + done.remove.length === 0) return done;
+  done.write.sort();
+  done.remove.sort();
+  await git(cfg, ['commit', '--quiet', '-m', commitMessage(done)]);
+  return done;
 }
 
 type PushResult = { ok: true } | { ok: false; error: string };
@@ -398,21 +471,46 @@ async function countWaiting(cfg: Config): Promise<number> {
   return Number(await git(cfg, ['rev-list', '--count', ...range]));
 }
 
+/** Unreadable presets already logged, with the size and time of the file then: logged again only after a change. */
+const reportedUnreadable = new Map<string, string>();
+
+async function logUnreadable(cfg: Config, unreadable: string[], log: Logger): Promise<void> {
+  const fresh: string[] = [];
+  for (const rel of unreadable) {
+    const stat = await fsp.stat(path.join(cfg.source, rel)).catch(() => null);
+    const signature = stat === null ? 'gone' : `${stat.size}:${stat.mtimeMs}`;
+    if (reportedUnreadable.get(rel) !== signature) fresh.push(rel);
+    reportedUnreadable.set(rel, signature);
+  }
+  for (const rel of reportedUnreadable.keys()) if (!unreadable.includes(rel)) reportedUnreadable.delete(rel);
+  if (fresh.length > 0)
+    log('warn', `skipped, not readable as JSON (the copy on the server stays): ${fresh.join(', ')}`);
+}
+
+export type SyncOptions = {
+  /** Lets a sync remove all or most presets on the server (see `checkRemovals`). */
+  allowRemoval?: boolean;
+};
+
 /** Brings the mirror to the desktop's state, commits a change and pushes whatever the server has not got. */
-export async function syncOnce(cfg: Config, log: Logger): Promise<SyncResult> {
+export async function syncOnce(cfg: Config, log: Logger, options: SyncOptions = {}): Promise<SyncResult> {
   checkRemote(cfg.remote);
   return withLock(cfg, async () => {
     await ensureMirror(cfg);
+    await removeStaleGitLocks(cfg);
     const desired = await collect(cfg.source);
-    const todo = plan(desired, await readMirror(mirrorDir(cfg)));
+    const current = await readMirror(mirrorDir(cfg));
+    const todo = plan(desired, current);
     const unreadable = [...desired.unreadable].sort();
-    if (unreadable.length > 0) log('warn', `skipped for now (unreadable): ${unreadable.join(', ')}`);
-    if (todo.write.length + todo.remove.length > 0) {
-      await applyPlan(mirrorDir(cfg), desired, todo);
-      await commitAll(cfg, commitMessage(todo));
-      log('info', commitMessage(todo).trimEnd().split('\n').filter(Boolean).join('; '));
+    await logUnreadable(cfg, unreadable, log);
+    const remaining = desired.files.size + [...desired.unreadable].filter((rel) => current.has(rel)).length;
+    checkRemovals(todo, current.size, remaining, options.allowRemoval === true);
+    await applyPlan(mirrorDir(cfg), desired, todo);
+    const done = await commitAll(cfg, todo.remove);
+    if (done.write.length + done.remove.length > 0) {
+      log('info', commitMessage(done).trimEnd().split('\n').filter(Boolean).join('; '));
     }
-    const result: SyncResult = { changed: todo.write, removed: todo.remove, unreadable, waiting: 0 };
+    const result: SyncResult = { changed: done.write, removed: done.remove, unreadable, waiting: 0 };
     if ((await countWaiting(cfg)) > 0) {
       const pushed = await push(cfg);
       if (!pushed.ok) result.pushError = pushed.error;
@@ -530,44 +628,118 @@ export function startWatcher(cfg: Config, log: Logger, options: WatchOptions = {
   };
 }
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
+// ---------------------------------------------------------------------------------------------------------------
+// One watcher per tool folder
+
+/**
+ * Where the running watcher listens: a named pipe on Windows, a Unix socket in the tool's folder elsewhere. The
+ * system takes the pipe away when the process dies (also when Task Scheduler or a shutdown kills it), so there is
+ * no pid file that could point at an unrelated process after a reboot.
+ */
+export function instanceAddress(home: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== 'win32') return path.join(home, 'watch.sock');
+  const id = createHash('sha256').update(path.win32.resolve(home).toLowerCase()).digest('hex').slice(0, 16);
+  return `\\\\.\\pipe\\bruno-profile-sync-${id}`;
 }
 
-async function readPid(cfg: Config): Promise<number | null> {
-  try {
-    const pid = Number((await fsp.readFile(pidFile(cfg), 'utf8')).trim());
-    return Number.isInteger(pid) && pid > 0 && isAlive(pid) ? pid : null;
-  } catch {
-    return null;
+/** Sends one line to the running watcher and returns its answer, or null when none runs. */
+export function askWatcher(
+  home: string,
+  message: 'ping' | 'stop',
+  timeoutMs = 3_000,
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    let answer = '';
+    const socket = net.connect(instanceAddress(home));
+    const done = (value: string | null) => {
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(timeoutMs, () => done(null));
+    socket.on('connect', () => socket.write(`${message}\n`));
+    socket.on('data', (chunk) => (answer += String(chunk)));
+    socket.on('end', () => done(answer.trim()));
+    socket.on('error', () => done(null));
+  });
+}
+
+/**
+ * Claims the tool folder for this process: returns the listening server, or null while another watcher holds it.
+ * It answers `ping` with its pid and `stop` by calling `onStop`.
+ */
+export async function claimInstance(home: string, onStop: () => void): Promise<net.Server | null> {
+  await fsp.mkdir(home, { recursive: true });
+  const address = instanceAddress(home);
+  const listen = () =>
+    new Promise<net.Server | 'busy'>((resolve, reject) => {
+      const server = net.createServer((socket) => {
+        socket.on('error', () => {});
+        socket.on('data', (chunk) => {
+          const text = String(chunk);
+          if (text.includes('stop')) {
+            socket.end('stopping\n');
+            onStop();
+          } else {
+            socket.end(`${process.pid}\n`);
+          }
+        });
+      });
+      server.once('error', (error: NodeJS.ErrnoException) =>
+        error.code === 'EADDRINUSE' ? resolve('busy') : reject(error),
+      );
+      server.listen(address, () => resolve(server));
+    });
+  const first = await listen();
+  if (first !== 'busy') return first;
+  if (process.platform === 'win32' || (await askWatcher(home, 'ping')) !== null) return null;
+  await fsp.rm(address, { force: true }); // a socket file left by a watcher that died
+  const second = await listen();
+  return second === 'busy' ? null : second;
+}
+
+async function waitForNoWatcher(home: string, timeoutMs = 10_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while ((await askWatcher(home, 'ping', 1_000)) !== null) {
+    if (Date.now() > deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
+  return true;
+}
+
+/** Runs the watcher while this process holds the tool folder; null when another watcher already runs. */
+export async function runWatch(
+  cfg: Config,
+  log: Logger,
+  options: WatchOptions = {},
+): Promise<{ stopped: Promise<void>; stop: () => Promise<void> } | null> {
+  let stop: () => Promise<void> = async () => {};
+  const server = await claimInstance(cfg.home, () => void stop());
+  if (server === null) return null;
+  log('info', `watcher ${VERSION} started for ${cfg.source}`);
+  const watcher = startWatcher(cfg, log, options);
+  let ended: () => void = () => {};
+  const stopped = new Promise<void>((resolve) => (ended = resolve));
+  let stopping: Promise<void> | null = null;
+  stop = () =>
+    (stopping ??= (async () => {
+      await watcher.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      log('info', 'watcher stopped');
+      ended();
+    })());
+  return { stopped, stop };
 }
 
 async function watchForever(cfg: Config): Promise<number> {
   const log = createLogger(logFile(cfg));
-  const other = await readPid(cfg);
-  if (other !== null && other !== process.pid) {
-    log('info', `watcher already running (pid ${other}); this one ends`);
+  const running = await runWatch(cfg, log);
+  if (running === null) {
+    log('info', 'a watcher is already running; this one ends');
     return 0;
   }
-  await fsp.mkdir(cfg.home, { recursive: true });
-  await fsp.writeFile(pidFile(cfg), String(process.pid));
-  log('info', `watcher ${VERSION} started for ${cfg.source}`);
-  const watcher = startWatcher(cfg, log);
-  const end = async () => {
-    await watcher.stop();
-    await fsp.rm(pidFile(cfg), { force: true });
-    log('info', 'watcher stopped');
-    process.exit(0);
-  };
-  process.on('SIGINT', () => void end());
-  process.on('SIGTERM', () => void end());
-  await new Promise(() => {}); // runs until the process is ended
+  process.on('SIGINT', () => void running.stop());
+  process.on('SIGTERM', () => void running.stop());
+  await running.stopped;
   return 0;
 }
 
@@ -661,6 +833,18 @@ function report(result: SyncResult): string {
   return `${what}; the server is up to date`;
 }
 
+/** Stops a running watcher (and on Windows the logon task first, so it does not start one again right away). */
+async function stopRunning(cfg: Config): Promise<void> {
+  if (process.platform === 'win32') {
+    await powershell(
+      `$t = Get-ScheduledTask -TaskName ${psQuote(TASK_NAME)} -ErrorAction SilentlyContinue; if ($t) { Stop-ScheduledTask -InputObject $t }`,
+    );
+  }
+  if ((await askWatcher(cfg.home, 'stop')) !== null && !(await waitForNoWatcher(cfg.home))) {
+    throw new Error('the running watcher did not stop; end it in the Task Manager (node.exe) and try again');
+  }
+}
+
 async function install(flags: Map<string, string | true>): Promise<number> {
   const env = { ...process.env };
   const base = await loadConfig(env);
@@ -670,6 +854,7 @@ async function install(flags: Map<string, string | true>): Promise<number> {
   const sourceFlag = flags.get('source');
   const cfg: Config = { ...base, remote, source: typeof sourceFlag === 'string' ? sourceFlag : base.source };
   await fsp.mkdir(cfg.home, { recursive: true });
+  await stopRunning(cfg); // a reinstall replaces the running watcher with the new copy
   const self = fileURLToPath(import.meta.url);
   const installed = path.join(cfg.home, 'profile-sync.mts');
   if (path.resolve(self) !== path.resolve(installed)) await fsp.copyFile(self, installed);
@@ -678,7 +863,7 @@ async function install(flags: Map<string, string | true>): Promise<number> {
   await fsp.writeFile(path.join(cfg.home, 'config.json'), `${JSON.stringify(file, null, 2)}\n`);
   const log = createLogger(logFile(cfg), true);
   log('info', `installed ${VERSION} in ${cfg.home}; presets from ${cfg.source}`);
-  const result = await syncOnce(cfg, log);
+  const result = await syncOnce(cfg, log, { allowRemoval: flags.has('allow-removal') });
   log(result.pushError === undefined ? 'info' : 'warn', `first sync: ${report(result)}`);
   if (process.platform !== 'win32' || flags.has('no-task')) {
     console.log(`Start the watcher yourself: node "${installed}" watch`);
@@ -695,20 +880,18 @@ async function install(flags: Map<string, string | true>): Promise<number> {
 
 async function uninstall(flags: Map<string, string | true>): Promise<number> {
   const cfg = await loadConfig();
+  await stopRunning(cfg);
   if (process.platform === 'win32') {
     const removed = await powershell(untaskScript());
     if (removed.code !== 0)
       console.error(`could not remove the scheduled task: ${errorLine(removed.stderr)}`);
   }
-  const pid = await readPid(cfg);
-  if (pid !== null && pid !== process.pid) process.kill(pid);
   if (flags.has('keep-data')) {
-    console.log(`removed the scheduled task (if there was one); kept ${cfg.home}`);
+    console.log(`stopped the watcher and removed the scheduled task (if there was one); kept ${cfg.home}`);
   } else {
-    await new Promise((resolve) => setTimeout(resolve, 500)); // let the watcher let go of its files
     await fsp.rm(cfg.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     console.log(
-      `removed the scheduled task (if there was one) and ${cfg.home}; the presets on the server stay`,
+      `stopped the watcher, removed the scheduled task (if there was one) and ${cfg.home}; the presets on the server stay`,
     );
   }
   return 0;
@@ -727,7 +910,7 @@ async function status(): Promise<number> {
     const waiting = await countWaiting(cfg).catch(() => -1);
     lines.push(`server   ${waiting === 0 ? 'up to date' : `${waiting} commit(s) waiting`}`);
   }
-  const pid = await readPid(cfg);
+  const pid = await askWatcher(cfg.home, 'ping');
   lines.push(`watcher  ${pid === null ? 'not running' : `running (pid ${pid})`}`);
   lines.push(`task     ${await taskState()}`);
   lines.push(`log      ${logFile(cfg)}`);
@@ -745,11 +928,14 @@ const HELP = `bruno profile sync ${VERSION}: OrcaSlicer user presets to the brun
 
   install --remote <user>@<server>:/var/lib/bruno-slicer/profiles.git [--source <folder>] [--no-task]
             copy the tool to its folder, write config.json, sync once, register and start the logon task
-  sync      sync once now (exit code 1 while the server is not reached)
+            (a running watcher is stopped first)
+  sync [--allow-removal]
+            sync once now (exit code 1 while the server is not reached); --allow-removal lets it remove all or
+            most presets on the server, which is refused otherwise
   watch     keep syncing (what the logon task runs)
-  status    what was synced last, what is waiting, the task and the log
+  status    what was synced last, what is waiting, the watcher, the task and the log
   uninstall [--keep-data]
-            remove the task and the tool's folder (the presets on the server stay)
+            stop the watcher, remove the task and the tool's folder (the presets on the server stay)
 
 Environment (optional): BRUNO_PROFILE_SYNC_HOME, BRUNO_PROFILE_SYNC_REMOTE, BRUNO_PROFILE_SYNC_SOURCE.`;
 
@@ -760,7 +946,8 @@ export async function main(argv: string[]): Promise<number> {
       return install(flags);
     case 'sync': {
       const cfg = await loadConfig();
-      const result = await syncOnce(cfg, createLogger(logFile(cfg)));
+      const log = createLogger(logFile(cfg));
+      const result = await syncOnce(cfg, log, { allowRemoval: flags.has('allow-removal') });
       console.log(report(result));
       return result.pushError === undefined ? 0 : 1;
     }
@@ -780,7 +967,22 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-if (import.meta.main) {
+/** Run as a program (not imported). `import.meta.main` needs Node 24.2; the path comparison covers older ones. */
+export function isEntryPoint(
+  metaMain: boolean | undefined,
+  argv1: string | undefined,
+  self: string,
+): boolean {
+  if (metaMain !== undefined) return metaMain;
+  if (argv1 === undefined) return false;
+  const norm = (value: string) => {
+    const resolved = path.resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return norm(argv1) === norm(self);
+}
+
+if (isEntryPoint(import.meta.main, process.argv[1], fileURLToPath(import.meta.url))) {
   main(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;

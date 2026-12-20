@@ -4,17 +4,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  askWatcher,
   checkRemote,
+  checkRemovals,
+  claimInstance,
   collect,
   commitMessage,
   type Config,
   defaultHome,
   defaultSource,
   errorLine,
+  instanceAddress,
+  isEntryPoint,
   isPrivateKey,
   type Logger,
   parseArgs,
   plan,
+  runWatch,
   sanitize,
   startWatcher,
   syncOnce,
@@ -89,11 +95,13 @@ afterEach(() => {
 });
 
 describe('presets', () => {
-  it('takes the print host and any account id out, and leaves a preset without them byte for byte', () => {
+  it('takes the print host, any account id and the post-processing scripts out, and leaves a preset without them byte for byte', () => {
     expect(isPrivateKey('printhost_apikey')).toBe(true);
     expect(isPrivateKey('printhost_password')).toBe(true);
     expect(isPrivateKey('print_host')).toBe(true);
     expect(isPrivateKey('user_id')).toBe(true);
+    expect(isPrivateKey('post_process')).toBe(true);
+    expect(isPrivateKey('printer_notes')).toBe(false);
     expect(isPrivateKey('bbl_use_printhost')).toBe(false);
     expect(isPrivateKey('printer_model')).toBe(false);
 
@@ -110,6 +118,10 @@ describe('presets', () => {
       /^\{\r\n\t"bbl_use.*\r\n\}\r\n$/s,
     );
     expect(sanitize(PROCESS)).toEqual({ content: PROCESS, dropped: [] });
+    const scripts = sanitize(
+      '{\n\t"name": "P",\n\t"post_process": [\n\t\t"C:\\\\Users\\\\someone\\\\x.py"\n\t]\n}\n',
+    );
+    expect(scripts).toEqual({ content: '{\n\t"name": "P"\n}\n', dropped: ['post_process'] });
     expect(sanitize(`\uFEFF${PROCESS}`).content).toBe(`\uFEFF${PROCESS}`);
     expect(() => sanitize('{"name": "half wri')).toThrow();
     expect(() => sanitize('[1, 2]')).toThrow(/object/);
@@ -163,6 +175,23 @@ describe('presets', () => {
     expect(commitMessage(todo)).toBe(
       'profiles: 1 changed, 1 removed\n\nchanged process/a.json\nremoved filament/gone.json\n',
     );
+  });
+
+  it('refuses to remove all or most presets on the server unless allowed', () => {
+    const removing = (n: number) => ({
+      write: [],
+      remove: Array.from({ length: n }, (_, i) => `process/${i}.json`),
+    });
+    expect(() => checkRemovals(removing(1), 5, 4, false)).not.toThrow();
+    expect(() => checkRemovals(removing(1), 2, 1, false)).not.toThrow();
+    expect(() => checkRemovals(removing(2), 3, 1, false)).not.toThrow(); // two deleted presets are no accident
+    expect(() => checkRemovals(removing(1), 1, 1, false)).not.toThrow(); // a rename: one out, one in
+    expect(() => checkRemovals(removing(3), 6, 6, false)).not.toThrow(); // three renames
+    expect(() => checkRemovals(removing(3), 5, 2, false)).toThrow(/remove 3 of 5 presets.*--allow-removal/);
+    expect(() => checkRemovals(removing(1), 1, 0, false)).toThrow(
+      /remove 1 of 1 presets on the server \(0 left\)/,
+    );
+    expect(() => checkRemovals(removing(5), 5, 0, true)).not.toThrow();
   });
 });
 
@@ -296,6 +325,62 @@ describe('sync to a bare repository', () => {
     expect(gitIn(bare, 'rev-list', '--count', 'main')).toBe('2');
   });
 
+  it('commits what an interrupted sync left in the mirror, and removes git locks a killed git left', async () => {
+    const { cfg, source, bare } = setup();
+    write(source, 'process/One.json', '{"name": "One"}');
+    await syncOnce(cfg, log);
+
+    // Killed between writing the mirror and committing: the mirror equals the desktop, HEAD does not.
+    write(source, 'process/Two.json', '{"name": "Two"}');
+    write(path.join(cfg.home, 'mirror'), 'process/Two.json', '{"name": "Two"}');
+    // ... and a git killed in the middle left its lock behind.
+    fs.writeFileSync(path.join(cfg.home, 'mirror', '.git', 'index.lock'), '');
+
+    const result = await syncOnce(cfg, log);
+    expect(result.changed).toEqual(['process/Two.json']);
+    expect(result.pushError).toBeUndefined();
+    expect(serverFiles(bare)).toEqual(['process/One.json', 'process/Two.json']);
+  });
+
+  it('refuses to empty the server when the preset folders are emptied, unless allowed', async () => {
+    const { cfg, source, bare } = setup();
+    for (const name of ['A', 'B', 'C']) write(source, `process/${name}.json`, `{"name": "${name}"}`);
+    await syncOnce(cfg, log);
+    for (const name of ['A', 'B', 'C']) fs.rmSync(path.join(source, `process/${name}.json`));
+
+    await expect(syncOnce(cfg, log)).rejects.toThrow(/remove 3 of 3 presets/);
+    expect(serverFiles(bare)).toEqual(['process/A.json', 'process/B.json', 'process/C.json']);
+    const allowed = await syncOnce(cfg, log, { allowRemoval: true });
+    expect(allowed.removed).toEqual(['process/A.json', 'process/B.json', 'process/C.json']);
+    expect(serverHas(bare, 'process/A.json')).toBe(false);
+  });
+
+  it('follows a rename in case only, also on a case-insensitive disk', async () => {
+    const { cfg, source, bare } = setup();
+    write(source, 'process/Keep.json', '{"name": "Keep"}');
+    write(source, 'process/my preset.json', '{"name": "my preset"}');
+    await syncOnce(cfg, log);
+    fs.renameSync(path.join(source, 'process/my preset.json'), path.join(source, 'process/My Preset.json'));
+    const result = await syncOnce(cfg, log);
+    expect(result.removed).toEqual(['process/my preset.json']);
+    expect(result.changed).toEqual(['process/My Preset.json']);
+    expect(serverFiles(bare)).toEqual(['process/Keep.json', 'process/My Preset.json']);
+    expect((await syncOnce(cfg, log)).changed).toEqual([]);
+  });
+
+  it('logs a broken preset once, and again only after it changed', async () => {
+    const { cfg, source } = setup();
+    write(source, 'process/Good.json', '{"name": "Good"}');
+    write(source, 'process/Broken one.json', '{"name": ');
+    await syncOnce(cfg, log);
+    await syncOnce(cfg, log);
+    const warnings = () => logs.filter((line) => line.includes('Broken one.json'));
+    expect(warnings()).toHaveLength(1);
+    write(source, 'process/Broken one.json', '{"name": "still broken');
+    await syncOnce(cfg, log);
+    expect(warnings()).toHaveLength(2);
+  });
+
   it('watches the folder: a saved preset reaches the server without a call', async () => {
     const { cfg, source, bare } = setup();
     write(source, 'process/Start.json', '{"name": "Start"}');
@@ -349,3 +434,56 @@ async function waitFor(condition: () => boolean, timeoutMs = 15_000): Promise<vo
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+describe('one watcher per tool folder', () => {
+  it('names a pipe per folder on Windows and a socket in the folder elsewhere', () => {
+    const a = instanceAddress('C:\\L\\bruno-profile-sync', 'win32');
+    expect(a).toMatch(/^\\\\\.\\pipe\\bruno-profile-sync-[0-9a-f]{16}$/);
+    expect(instanceAddress('c:\\l\\BRUNO-profile-sync', 'win32')).toBe(a);
+    expect(instanceAddress('C:\\other', 'win32')).not.toBe(a);
+    expect(instanceAddress('/d/bruno-profile-sync', 'linux')).toBe(
+      path.join('/d/bruno-profile-sync', 'watch.sock'),
+    );
+  });
+
+  it('lets a second watcher end, answers status, and stops on request', async () => {
+    const { cfg, source } = setup();
+    write(source, 'process/One.json', '{"name": "One"}');
+    const first = await runWatch(cfg, log, { debounceMs: 50, reconcileMs: 60_000 });
+    expect(first).not.toBeNull();
+    try {
+      expect(await runWatch(cfg, log)).toBeNull();
+      expect(await askWatcher(cfg.home, 'ping')).toBe(String(process.pid));
+      expect(await askWatcher(cfg.home, 'stop')).toBe('stopping');
+      await first?.stopped;
+      expect(await askWatcher(cfg.home, 'ping')).toBeNull();
+      // Free again: a new watcher may start.
+      const server = await claimInstance(cfg.home, () => {});
+      expect(server).not.toBeNull();
+      await new Promise<void>((resolve) => server?.close(() => resolve()));
+    } finally {
+      await first?.stop();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'takes over a socket file left by a watcher that died',
+    async () => {
+      const home = path.join(tmp, 'home');
+      fs.mkdirSync(home, { recursive: true });
+      fs.writeFileSync(instanceAddress(home), ''); // not a listening socket
+      const server = await claimInstance(home, () => {});
+      expect(server).not.toBeNull();
+      await new Promise<void>((resolve) => server?.close(() => resolve()));
+    },
+  );
+
+  it('runs main only as a program, also without import.meta.main (Node before 24.2)', () => {
+    const self = path.join(tmp, 'profile-sync.mts');
+    expect(isEntryPoint(true, undefined, self)).toBe(true);
+    expect(isEntryPoint(false, self, self)).toBe(false);
+    expect(isEntryPoint(undefined, self, self)).toBe(true);
+    expect(isEntryPoint(undefined, path.join(tmp, 'vitest.mjs'), self)).toBe(false);
+    expect(isEntryPoint(undefined, undefined, self)).toBe(false);
+  });
+});

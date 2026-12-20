@@ -20,30 +20,43 @@ its own base variants (`/var/lib/bruno-slicer/base/`). Keep OrcaSlicer on the de
   missed change is caught.
 - **The server away** (the PC offline, the server off): the change is committed in the mirror and the push is
   retried after 30 s, 1, 2, then every 5 minutes. Nothing is lost; the server gets every change once it is back.
-- **What never leaves the PC:** the `.info` files beside the presets (OrcaSlicer's account and sync data), and in
-  printer presets the print host's address, user, password and API key (`print_host*`, `printhost_*`): the slicer
-  needs none of them. The commits carry the neutral author "bruno profile sync", not your name. Nothing secret is
+- **What never leaves the PC:** the `.info` files beside the presets (OrcaSlicer's account and sync data); in
+  printer presets the print host's address, user, password and API key (`print_host*`, `printhost_*`); and
+  `post_process` (paths of your local post-processing scripts: they name your user folder, and the server must never
+  run them). The slicer needs none of them. Your free-text notes (`printer_notes`, `filament_notes`, `notes`) do
+  go: you write them yourself, and OrcaSlicer's compatibility rules may test them. The commits carry the neutral author "bruno profile sync", not your name. Nothing secret is
   in the tool's config either: the SSH key you already use for the server does the login.
 - **Which presets:** all of your own, not only the P2S ones. Deciding on the PC whether a process or filament preset
   fits the P2S would mean resolving OrcaSlicer's inheritance and compatibility rules against the system presets,
   which only OrcaSlicer knows; a wrong guess would silently keep a preset off the server. The server has the system
   presets, so the bridge filters by compatibility when it lists the profiles for the app.
-- A preset that cannot be read at the moment (half written) is skipped and its last copy stays on the server; a
-  missing or empty OrcaSlicer folder stops the sync instead of deleting everything on the server.
+- A preset that cannot be read at the moment (half written, broken) is skipped and its last copy stays on the
+  server; it is logged once, and again only after the file changed.
+- **No accidental emptying:** a missing OrcaSlicer folder stops the sync. A sync that would leave the server without
+  any preset, or remove three or more and leave fewer than half, is refused and logged (renames pass). If you
+  really deleted that many presets, run `sync --allow-removal` once (below).
+- A sync that was interrupted (shutdown, the task stopped) is completed by the next one, and git lock files a
+  killed git left behind are cleared, so nothing gets stuck.
+- One watcher at a time: it holds a named pipe, which Windows releases when the process ends in any way, so a
+  reboot never leaves a stale "already running" behind.
 - Quiet: it writes one line per change, a failure once (not every retry) and the recovery to
   `%LOCALAPPDATA%\bruno-profile-sync\sync.log` (at most about 0.5 MB with the previous file `sync.log.1`).
 
 ## Install (once)
 
-You need: Node 24 or newer and Git for Windows (both are on the development PC), a checkout of `bruno-bridge`, the
+You need: Node 24 or newer (it runs the `.mts` file directly) and Git for Windows (both are on the development PC), a checkout of `bruno-bridge`, the
 server's profile repository set up by the Ansible playbook (`/var/lib/bruno-slicer/profiles.git`), and SSH to the
 server as its admin user with your key, without a password prompt.
 
-1. Check SSH from a terminal (PowerShell or Git Bash); it must print the folder without asking anything:
+1. Check that git reaches the repository the way the tool does (git's own SSH and your key), from a terminal
+   (PowerShell or Git Bash). It must finish without asking anything; for a new repository it prints nothing:
 
    ```
-   ssh -o BatchMode=yes <admin>@<server> ls -d /var/lib/bruno-slicer/profiles.git
+   git -c core.sshCommand="ssh -o BatchMode=yes" ls-remote <admin>@<server>:/var/lib/bruno-slicer/profiles.git
    ```
+
+   If you set your own `core.sshCommand` in git's global config, the tool uses it as it is: then check with plain
+   `git ls-remote …`, and make sure that command never asks for anything either.
 
 2. Install, from the checkout's folder:
 
@@ -54,7 +67,11 @@ server as its admin user with your key, without a password prompt.
    This copies the program to `%LOCALAPPDATA%\bruno-profile-sync\`, writes `config.json` there (the remote, nothing
    else), syncs once (the first sync: all your presets go to the server) and registers and starts the scheduled task
    **bruno profile sync** (at your logon, as you, no admin rights, no stored password, no window). The checkout is
-   not used afterwards, so switching branches does not touch the running sync.
+   not used afterwards, so switching branches does not touch the running sync. To update the tool, run the same
+   command again from a newer checkout: it stops the running watcher first and starts the new copy.
+
+   The task remembers the path of the `node.exe` you installed with. Should Node move (another installer, a version
+   manager), run `install` again.
 
    Options: `--source <folder>` for another OrcaSlicer user folder (e.g. when OrcaSlicer is logged in to an account,
    `user\<id>` instead of `user\default`); `--no-task` installs without the scheduled task.
@@ -82,13 +99,16 @@ on the server too.
 node "$env:LOCALAPPDATA\bruno-profile-sync\profile-sync.mts" sync
 ```
 
+With `--allow-removal` it also carries out a refused removal of many presets.
+
 | In the log or `status` | Meaning |
 | --- | --- |
 | `ssh: Could not resolve hostname …` / `Connection timed out` | the server or the tailnet is away; it retries by itself |
 | `Permission denied (publickey)` | the SSH key is not accepted (or needs a passphrase the background cannot type): check step 1 |
 | `… does not appear to be a git repository` | the server's profile repository is not set up (yet) |
 | `no OrcaSlicer user folder at …` | the source folder is wrong; reinstall with `--source` |
-| `skipped for now (unreadable): …` | a preset was being written; the next sync takes it |
+| `skipped, not readable as JSON …` | a preset was being written (the next sync takes it) or is broken (fix or delete it in OrcaSlicer) |
+| `refused: this sync would remove n of m presets …` | many presets disappeared at once; if you meant it: `sync --allow-removal` |
 
 ## Remove
 
@@ -96,7 +116,7 @@ node "$env:LOCALAPPDATA\bruno-profile-sync\profile-sync.mts" sync
 node "$env:LOCALAPPDATA\bruno-profile-sync\profile-sync.mts" uninstall
 ```
 
-stops the watcher, removes the scheduled task and the folder `%LOCALAPPDATA%\bruno-profile-sync` (with
+stops the watcher (through its pipe, never by a process number), removes the scheduled task and the folder `%LOCALAPPDATA%\bruno-profile-sync` (with
 `--keep-data` the folder stays). Your presets in OrcaSlicer are never touched, and the presets on the server stay
 as they were; to empty them, delete the files in the server's profile repository (Ansible) – a later install
 continues on top of the server's history.
