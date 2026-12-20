@@ -3324,11 +3324,20 @@ when they need it. Read the section of the area you change; keep it current in t
     beside it and the slicing carries the warning `replaced_job_kept` with `detail` `released`, `started`, `ended`
     or `other_request`. A job that is gone by then is nothing to replace, and no warning. A start that is refused
     and a slicing that fails, is cancelled or is cut off never reach that transaction: the earlier result is never
-    lost for nothing. An id that names no job at the start is ignored (stored as none, so that it cannot come to
-    name a later job). `machine.ts` is unchanged: the rule only narrows what `canDelete` allows.
+    lost for nothing. **Only the job an earlier slicing of the same request and model file became can be named**
+    (`store.becameJob`, among the slicings the bridge still keeps): any other id – a `.gcode.3mf` somebody uploaded
+    for the request, the result of another model, a job that is not there – is ignored at the start and stored as
+    none (`replaces_job_id: null` in the answer), so a wrong id never deletes somebody's upload and never comes to
+    name a later job. Files of the replaced job that cannot be removed (in use) are logged and left; the slicing
+    is `done` all the same. `machine.ts` is unchanged: the rule only narrows what `canDelete` allows.
   - **What OrcaSlicer says** (`outcome.ts`, `service.ts`): a warning is told once – OrcaSlicer reports the same
     one as the plate's `warning_message` and as an entry of `warnings` with a class and the plate's number; the
-    entry's text is the warning, and of two that say the same the fuller one stays. OrcaSlicer knows the model as
+    entry's text is the warning. Two warnings are the same when one says every sentence of the other (whole
+    sentences, compared without regard to spacing and case: a short warning is never swallowed because a longer
+    one holds its words), and the fuller one stays. The work has an end: each warning is brought into the form it
+    is compared in once, at most 20 are kept and nothing is read once they are, of each list the first 1000
+    entries are looked at and of a text its first 4000 characters – a megabyte of distinct warnings takes 5 ms
+    (comparing each with all before it took 26 s, with the bridge's event loop held). OrcaSlicer knows the model as
     `model.stl`, the bridge's copy; in its warnings and its error text the name of the uploaded file stands
     instead.
   - **Figures** (`result`): print time and grams as the job has them (the file's `slice_info.config`), and from
@@ -3361,7 +3370,9 @@ when they need it. Read the section of the area you change; keep it current in t
     in the file, and a cut costs at most the point it was made at; the paths are kept **packed**
     (`PreviewPathStore`: 8 bytes a path and 8 a point in typed arrays, where an object per path cost about 250
     bytes and a print of a million short lines took 330 MB of heap, more than the bridge has, long before the
-    budget of segments was reached – packed it is 24 MB), an arc becomes at most 2048 pieces and one around a centre out of this world a straight
+    budget of segments was reached – packed it is 24 MB; and in the budget a path counts for at least two
+    segments, so that a print of nothing but single lines reaches it at a million paths, not two), an arc becomes
+    at most 2048 pieces and one around a centre out of this world a straight
     line, a move beyond 100 m is none, a file of more than 100,000 layers gets no preview. The budget is weighed
     after every line; reducing and writing the file give the event loop its turn every 15 ms (measured: the longest
     block 15 ms, 6 ms while reducing), and gzip runs off the loop. The build takes an abort signal: **a bridge that

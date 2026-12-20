@@ -498,6 +498,30 @@ describe('a G-code that is broken, or made to break the bridge', () => {
     ]);
   });
 
+  it('weighs a path as at least two segments, so that very many single lines reach the budget in time', async () => {
+    // A hundred walls of one segment each: a hundred segments, and two hundred in the budget.
+    const lines = [...START];
+    for (let index = 0; index < 100; index += 1) lines.push(`G1 X0 Y${index}`, `G1 X10 Y${index} E.1`);
+    const gcode = `${lines.join('\n')}\n`;
+
+    expect((await build(gcode, { maxSegments: 200 })).header).not.toHaveProperty('reduced');
+    // Over the budget by their weight, though not by their segments; nothing of a wall can go, so it stays whole.
+    const over = await build(gcode, { maxSegments: 150 });
+    expect(over.header).toMatchObject({ reduced: true, path_count: 100, point_count: 200 });
+    // Twice over: no preview, and the message says what there was.
+    const error = await build(gcode, { maxSegments: 99 }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PreviewTooLargeError);
+    expect((error as Error).message).toContain('100 segments in 100 paths');
+    // A path of two segments or more weighs what it has: 50 walls of two segments are within a budget of 100.
+    const longer = [...START];
+    for (let index = 0; index < 50; index += 1) {
+      longer.push(`G1 X0 Y${index}`, `G1 X10 Y${index} E.1`, `G1 X10 Y${index + 0.5} E.1`);
+    }
+    expect((await build(`${longer.join('\n')}\n`, { maxSegments: 100 })).header).not.toHaveProperty(
+      'reduced',
+    );
+  });
+
   it('keeps a million short paths in the memory of a few, whatever their number', async () => {
     // What a print of nothing but short lines looks like: a travel and one move, a million times, in 100 layers.
     const total = 1_000_000;

@@ -159,9 +159,11 @@ export function slicingRoutes({ slicing, defaultLanguage }: SlicingRouteDeps) {
         'started meanwhile, has ended or belongs to another request, it stays, the new job joins the queue ' +
         'beside it and the slicing carries the warning `replaced_job_kept` with the reason as `detail` ' +
         '(`released`, `started`, `ended`, `other_request`). A refused start and a slicing that fails or is ' +
-        'cancelled never touch the earlier job, so the earlier result is never lost for nothing. An id that ' +
-        'names no job at the start is ignored. Do not delete the earlier job yourself before or after: between ' +
-        'a look and a `DELETE` a person may have released it at the panel.',
+        'cancelled never touch the earlier job, so the earlier result is never lost for nothing. Only the job ' +
+        'an earlier slicing of the same request and model file became can be named; any other id is ignored ' +
+        '(`replaces_job_id` of the answer is then `null`), so a wrong id never deletes a file somebody ' +
+        'uploaded. Do not delete the earlier job yourself before or after: between a look and a `DELETE` a ' +
+        'person may have released it at the panel.',
       request: { body: jsonBody(StartSlicingBodySchema) },
       responses: {
         202: jsonContent(SlicingSchema, 'The slicing, begun'),

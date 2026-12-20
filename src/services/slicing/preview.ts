@@ -72,7 +72,9 @@ export type PreviewBuilder = (
 ) => Promise<PreviewFile>;
 
 export type PreviewOptions = {
-  /** Above this many segments the preview is reduced. Default 2 million. */
+  /**
+   * Above this many segments the preview is reduced; a path counts for at least two of them. Default 2 million.
+   */
   maxSegments?: number;
   /** How far a simplified path may leave the printed one, in mm. Default 0.03. */
   toleranceMm?: number;
@@ -385,7 +387,13 @@ export async function buildPreview(
   // How far the preview is reduced, and what that means for the paths still to come.
   let level = 0;
   let tolerance = baseTolerance;
-  let segments = 0;
+  /**
+   * What the budget weighs: the segments kept, a path counting for at least two. A path of one segment costs as
+   * much to keep as one of two (its two points and itself), so a print of nothing but single lines would
+   * otherwise hold twice the memory before the budget speaks.
+   */
+  let load = 0;
+  const loadOf = (points: number) => Math.max(2, points - 1);
   /** Sparse infill is kept in every this many layers; 0: in none. */
   let infillEvery = 1;
   let outlineOnly = false;
@@ -412,6 +420,7 @@ export async function buildPreview(
     let readAt = 0;
     let write = 0;
     let writeAt = 0;
+    let weighed = 0;
     for (let index = 0; index < layers.length; index += 1) {
       const entry = layers[index] as Layer;
       let kept = 0;
@@ -435,6 +444,7 @@ export async function buildPreview(
         write += 1;
         writeAt += length;
         kept += 1;
+        weighed += loadOf(length / 2);
         if (due()) await breathe();
       }
       entry.paths = kept;
@@ -443,14 +453,16 @@ export async function buildPreview(
     // Nothing was read meanwhile: this is the whole of it.
     store.count = write;
     store.used = writeAt;
-    segments = store.segments;
+    load = weighed;
   }
 
   /** Brings the preview back under its budget once a line took it over, or gives up on it. */
   async function fit(): Promise<void> {
-    while (segments > maxSegments && level < 6) await reduce();
-    if (segments > maxSegments * 2) {
-      throw new PreviewTooLargeError(`${segments} segments after every reduction`);
+    while (load > maxSegments && level < 6) await reduce();
+    if (load > maxSegments * 2) {
+      throw new PreviewTooLargeError(
+        `${store.segments} segments in ${store.count} paths after every reduction`,
+      );
     }
   }
 
@@ -469,7 +481,7 @@ export async function buildPreview(
     );
     layer.paths += 1;
     // Counted here, weighed after the line that ended the path (`fit`).
-    segments += points.length / 2 - 1;
+    load += loadOf(points.length / 2);
     return true;
   }
 
@@ -666,7 +678,7 @@ export async function buildPreview(
       } else if (to - from <= PREVIEW_MAX_LINE_CHARS) {
         const line = text.charCodeAt(to - 1) === 13 ? text.slice(from, to - 1) : text.slice(from, to);
         if (line.length > 1) read(line);
-        if (segments > maxSegments) await fit();
+        if (load > maxSegments) await fit();
         // A chunk of nothing but paths that are slow to simplify is not read in one go either.
         if (due()) await breathe();
       }

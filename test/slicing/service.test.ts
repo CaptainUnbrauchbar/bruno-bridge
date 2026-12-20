@@ -1139,13 +1139,74 @@ describe('slicing a model again, in place of the earlier result', () => {
     expect(stored.every((path) => existsSync(path))).toBe(true);
   });
 
-  it('keeps a job of another request', async () => {
-    const { job } = await earlier({ request_id: 14 });
+  it('keeps a job that was given to another request between the start and the import', async () => {
+    const { job } = await earlier();
+    app.setRequestFiles(12, [{ id: 1, filename: 'slow.stl', data: boxStl([20, 20, 10], 'mock:delay=300') }]);
+    const begun = await service.start({ ...START, replaces_job_id: job.id });
+    await reached(begun.id, 'slicing');
+    queue.linkRequest(job.id, 14);
 
-    const again = await sliced({ replaces_job_id: job.id });
+    const again = await ended(begun.id);
+    await settled();
 
     expect(again.warnings).toEqual([{ code: 'replaced_job_kept', detail: 'other_request' }]);
     expect(queued()).toEqual([job.id, again.jobId]);
+  });
+
+  it('replaces only what an earlier slicing of the same model made, never a job that was uploaded', async () => {
+    const { job: sliced12 } = await earlier();
+    // A file somebody sliced on the desktop and uploaded for the same request: on hold like the other, and no
+    // result of a slicing.
+    const uploaded = queue.add({
+      filename: 'by-hand.gcode.3mf',
+      filePath: 'files/by-hand.gcode.3mf',
+      plate: 1,
+      requestId: 12,
+    });
+    // The result of another model of the request, and the one of another request.
+    const otherFile = await sliced({ file_id: 2 });
+    const otherRequest = await sliced({ request_id: 14 });
+    const before = queued();
+
+    for (const id of [uploaded.id, otherFile.jobId!, otherRequest.jobId!]) {
+      const again = await sliced({ replaces_job_id: id });
+      // Ignored from the start: stored as none, nothing deleted, nothing to warn of.
+      expect(again).toMatchObject({ status: 'done', warnings: [] });
+      expect(again.params.replacesJobId).toBeNull();
+      before.push(again.jobId!);
+      expect(queued()).toEqual(before);
+    }
+    expect(queue.job(uploaded.id)).toMatchObject({ status: 'QUEUED', onHold: true });
+    // The one that is the earlier result of this model still goes.
+    const again = await sliced({ replaces_job_id: sliced12.id });
+    expect(again.params.replacesJobId).toBe(sliced12.id);
+    expect(queued()).not.toContain(sliced12.id);
+    expect(queued()).toContain(uploaded.id);
+  });
+
+  it('is done all the same when the files of the replaced job cannot be removed', async () => {
+    const { job } = await earlier();
+    const real = files;
+    service = create({
+      files: {
+        ...real,
+        removeFile: (path) => {
+          if (path === job.filePath) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+          real.removeFile(path);
+        },
+      },
+    });
+
+    const again = await sliced({ replaces_job_id: job.id });
+
+    expect(again).toMatchObject({ status: 'done', error: null, warnings: [] });
+    expect(queued()).toEqual([again.jobId]);
+    expect(
+      logs.lines.find((line) => line.msg === 'The files of a replaced job could not be removed'),
+    ).toMatchObject({
+      level: 'warn',
+      replaced_job_id: job.id,
+    });
   });
 
   it('ignores an id that names no job when the slicing starts', async () => {

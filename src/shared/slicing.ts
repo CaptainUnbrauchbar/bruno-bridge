@@ -179,9 +179,10 @@ export const StartSlicingBodySchema = z
           'still waits on hold and belongs to the same `request_id`; the new job takes its place in the queue. A ' +
           'job that was released or started meanwhile, has ended, or is of another request stays, the new job ' +
           'joins the queue beside it, and the slicing says so (warning `replaced_job_kept`). A start that is ' +
-          'refused and a slicing that fails or is cancelled never touch the old job. An id that names no job ' +
-          'when the slicing starts is ignored (`replaces_job_id` of the slicing is then `null`): there is ' +
-          'nothing to replace',
+          'refused and a slicing that fails or is cancelled never touch the old job. Only the job that an ' +
+          'earlier slicing of the same `request_id` and `file_id` became can be named (one of the slicings the ' +
+          'bridge still lists): any other id – a job that was uploaded, one of another model, one that is not ' +
+          'there – is ignored, and `replaces_job_id` of the slicing is then `null`',
         example: 17,
       }),
   })
@@ -362,7 +363,7 @@ export const SlicingSchema = z
       .meta({
         description:
           'The job this slicing replaces when its result enters the queue (`replaces_job_id` of the start); `null` ' +
-          'for none, and for an id that named no job when the slicing began',
+          'for none, and for an id that was ignored: no job, or not the result of an earlier slicing of this model',
       }),
     plate_type: PlateTypeSchema.meta({ description: 'The plate on the bed when the slicing began' }),
     fetched_bytes: z

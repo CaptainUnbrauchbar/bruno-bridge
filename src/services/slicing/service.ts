@@ -486,7 +486,17 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       }
       const { outcome } = replaced;
       if (outcome?.replaced) {
-        removeJobFiles(queue, files, outcome.job);
+        try {
+          removeJobFiles(queue, files, outcome.job);
+        } catch (err) {
+          // The old job is deleted and the new one queued: a file that cannot be removed now (in use, no
+          // permission) is a leftover on the disk, not a failed slicing.
+          log.warn('The files of a replaced job could not be removed', {
+            slicing: record.id,
+            replaced_job_id: outcome.job.id,
+            err,
+          });
+        }
         log.info('A sliced job replaced the earlier result', {
           slicing: record.id,
           job_id: queued.id,
@@ -704,9 +714,13 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
             rotate: input.orient ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0, z: 0, ...input.rotate },
             orient: input.orient,
             plateType,
-            // A job that is not there is nothing to replace; an id of no job must not come to name a later one.
+            // Only the job an earlier slicing of this very model became may be replaced – never a file somebody
+            // uploaded for the request, whatever id comes. A job that is not there is nothing to replace either,
+            // and an id of no job must not come to name a later one: all of these are stored as none.
             replacesJobId:
-              input.replaces_job_id != null && jobExists(input.replaces_job_id)
+              input.replaces_job_id != null &&
+              jobExists(input.replaces_job_id) &&
+              store.becameJob(input.replaces_job_id, input.request_id, input.file_id)
                 ? input.replaces_job_id
                 : null,
           },

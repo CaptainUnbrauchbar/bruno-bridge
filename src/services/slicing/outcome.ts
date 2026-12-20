@@ -91,36 +91,86 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const MAX_TEXT = 500;
 const short = (value: string) => (value.length > MAX_TEXT ? `${value.slice(0, MAX_TEXT - 1)}…` : value);
 
-/** A warning as it is compared: the same words are the same warning, however they are spaced or cased. */
-const wordsOf = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+/** At most this many warnings of a run are kept and shown. */
+const MAX_WARNINGS = 20;
+/**
+ * At most this many entries of a list of `result.json` are looked at, and this much of a warning is compared: the
+ * file is OrcaSlicer's word on a stranger's model, read inside the bridge, so what is done with it has an end.
+ */
+const MAX_WARNING_ENTRIES = 1000;
+const MAX_COMPARED_CHARS = 4000;
 
 /** Where an entry of `warnings` holds its text for a person. */
 const WARNING_TEXT_KEYS = ['text', 'message', 'msg', 'warning_message'] as const;
 
 /**
- * Adds a warning unless it is said already: OrcaSlicer reports the same one twice, as the plate's
- * `warning_message` and as an entry of `warnings` with a class and the plate's number. Of two that say the same,
- * the fuller one stays.
+ * The sentences of a warning as they are compared: by its lines and sentence ends, each without regard to spacing,
+ * case and its last full stop. Whole sentences, never parts of one: `support` is no part of "… enable support
+ * generation".
  */
-function addWarning(warnings: string[], candidate: string): void {
-  const words = wordsOf(candidate);
-  if (words === '') return;
-  for (let index = 0; index < warnings.length; index += 1) {
-    const said = wordsOf(warnings[index] as string);
-    if (said.includes(words)) return;
-    if (words.includes(said)) {
-      warnings[index] = candidate.trim();
+function sentencesOf(text: string): Set<string> {
+  const sentences = new Set<string>();
+  for (const part of text.slice(0, MAX_COMPARED_CHARS).split(/\n+|(?<=[.!?])\s+/)) {
+    const sentence = part
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[.!?]+$/, '')
+      .toLowerCase();
+    if (sentence !== '') sentences.add(sentence);
+  }
+  return sentences;
+}
+
+const allIn = (part: Set<string>, whole: Set<string>): boolean => {
+  if (part.size > whole.size) return false;
+  for (const sentence of part) if (!whole.has(sentence)) return false;
+  return true;
+};
+
+/**
+ * The warnings of a run, each told once: OrcaSlicer reports the same one twice, as the plate's `warning_message`
+ * and as an entry of `warnings` with a class and the plate's number. A warning whose every sentence another one
+ * says as well is said already; of two such, the fuller one stays. Every warning is brought into the form it is
+ * compared in once, and nothing more is taken once `MAX_WARNINGS` are kept – so the work is bounded by what is
+ * read, not by its square.
+ */
+class Warnings {
+  private readonly kept: { text: string; sentences: Set<string> }[] = [];
+
+  get full(): boolean {
+    return this.kept.length >= MAX_WARNINGS;
+  }
+
+  add(candidate: string): void {
+    if (this.full) return;
+    const sentences = sentencesOf(candidate);
+    if (sentences.size === 0) return;
+    if (this.kept.some((entry) => allIn(sentences, entry.sentences))) return;
+    // It says what some kept ones say, and more: it takes the place of the first of them, and the others go.
+    const said = this.kept.findIndex((entry) => allIn(entry.sentences, sentences));
+    const entry = { text: candidate.trim(), sentences };
+    if (said === -1) {
+      this.kept.push(entry);
       return;
     }
+    this.kept[said] = entry;
+    for (let index = this.kept.length - 1; index > said; index -= 1) {
+      if (allIn((this.kept[index] as (typeof this.kept)[number]).sentences, sentences))
+        this.kept.splice(index, 1);
+    }
   }
-  warnings.push(candidate.trim());
+
+  texts(): string[] {
+    return this.kept.map((entry) => short(entry.text));
+  }
 }
 
 /**
  * Reads `result.json` as OrcaSlicer 2.5.4 writes it: `return_code`, `error_string`, a `warning_message` per sliced
  * plate and a list `warnings` of objects with a `class`. Anything else in it is ignored; `null` for a file that is
  * no JSON object. A warning is told once, in its own words: an entry of `warnings` that carries a text is that
- * text (its class and the plate's number are for programs), one without is its class and its plain values.
+ * text (its class and the plate's number are for programs), one without is its class and its plain values. At most
+ * `MAX_WARNINGS` are kept, of the first `MAX_WARNING_ENTRIES` of each list.
  */
 export function parseSlicerResult(text: string): SlicerResult | null {
   let parsed: unknown;
@@ -132,18 +182,21 @@ export function parseSlicerResult(text: string): SlicerResult | null {
   if (!isRecord(parsed)) return null;
   const code = parsed.return_code;
   const error = typeof parsed.error_string === 'string' ? parsed.error_string.trim() : '';
-  const warnings: string[] = [];
-  for (const plate of Array.isArray(parsed.sliced_plates) ? parsed.sliced_plates : []) {
-    if (isRecord(plate) && typeof plate.warning_message === 'string')
-      addWarning(warnings, plate.warning_message);
+  const warnings = new Warnings();
+  const plates = Array.isArray(parsed.sliced_plates) ? parsed.sliced_plates : [];
+  for (let index = 0; index < plates.length && index < MAX_WARNING_ENTRIES && !warnings.full; index += 1) {
+    const plate: unknown = plates[index];
+    if (isRecord(plate) && typeof plate.warning_message === 'string') warnings.add(plate.warning_message);
   }
-  for (const warning of Array.isArray(parsed.warnings) ? parsed.warnings : []) {
+  const listed = Array.isArray(parsed.warnings) ? parsed.warnings : [];
+  for (let index = 0; index < listed.length && index < MAX_WARNING_ENTRIES && !warnings.full; index += 1) {
+    const warning: unknown = listed[index];
     if (!isRecord(warning) || typeof warning.class !== 'string') continue;
     const own = WARNING_TEXT_KEYS.map((key) => warning[key]).find(
       (value): value is string => typeof value === 'string' && value.trim() !== '',
     );
     if (own !== undefined) {
-      addWarning(warnings, own);
+      warnings.add(own);
       continue;
     }
     // What else it carries are a few plain values (a file, a key, the old and the new value).
@@ -154,12 +207,12 @@ export function parseSlicerResult(text: string): SlicerResult | null {
           ((typeof value === 'string' && value.trim() !== '') || typeof value === 'number'),
       )
       .map(([key, value]) => `${key}: ${String(value)}`);
-    addWarning(warnings, rest.length > 0 ? `${warning.class} (${rest.join(', ')})` : warning.class);
+    warnings.add(rest.length > 0 ? `${warning.class} (${rest.join(', ')})` : warning.class);
   }
   return {
     returnCode: typeof code === 'number' && Number.isInteger(code) ? code : null,
     errorText: error === '' || /^success\.?$/i.test(error) ? null : short(error),
-    warnings: warnings.slice(0, 20).map(short),
+    warnings: warnings.texts(),
   };
 }
 

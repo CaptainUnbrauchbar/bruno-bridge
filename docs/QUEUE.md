@@ -47,7 +47,8 @@ A queued job also has:
   - **A newly sliced job may replace the earlier result of the same model** (`replaces_job_id` of
     `POST /api/slicings`, `queue.addReplacing`): the earlier job is deleted in the transaction that adds the new
     one, and only while it is `QUEUED`, on hold and of the same request; the new job, on hold like every new job,
-    takes its place. A job that was released, is on its way or printing, has ended, or belongs to another request
+    takes its place. The slicing service names only a job that an earlier slicing of the same model made, never
+    one that was uploaded. A job that was released, is on its way or printing, has ended, or belongs to another request
     is never deleted this way – the new job then simply joins the queue. The state machine's rules are unchanged:
     this only narrows what a delete is allowed for (`canDelete` refuses an active job and nothing else, which is
     why the client must not look and then delete by itself).

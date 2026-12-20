@@ -90,8 +90,7 @@ describe("OrcaSlicer's result.json", () => {
     ]);
   });
 
-  it('keeps the fuller of two warnings that say the same, and each one of a plate’s several', () => {
-    const several = 'First thing.\nSecond thing.';
+  describe('told once', () => {
     const result = (warnings: unknown[], plates: string[] = []) =>
       parseSlicerResult(
         JSON.stringify({
@@ -100,23 +99,80 @@ describe("OrcaSlicer's result.json", () => {
           warnings,
         }),
       )?.warnings;
+    const entry = (text: string) => ({ class: 'slicing_warning_non_critical', plate_id: 1, text });
 
-    // The plate says both in one message, the list each on its own: nothing is added.
-    expect(
-      result(
-        [
-          { class: 'w', text: 'First thing.' },
-          { class: 'w', text: 'second thing.' },
-        ],
-        [several],
-      ),
-    ).toEqual([several]);
-    // The list's text says more than the plate's: it takes its place.
-    expect(
-      result([{ class: 'w', message: 'Overhangs were found: at layer 12.' }], ['Overhangs were found']),
-    ).toEqual(['Overhangs were found: at layer 12.']);
-    // An empty text is none.
-    expect(result([{ class: 'w', text: '  ' }], ['', '  '])).toEqual(['w']);
+    it('takes a warning for said when another says each of its sentences, and keeps the fuller of two', () => {
+      const several = 'First thing.\nSecond thing.';
+      // The plate says both in one message, the list each on its own: nothing is added.
+      expect(result([entry('First thing.'), entry('second   thing')], [several])).toEqual([several]);
+      // The other way round: the fuller one comes last, takes the place of the first and the second goes.
+      expect(
+        result([
+          entry('First thing.'),
+          entry('Another.'),
+          entry('Second thing.'),
+          entry(`${several} Third!`),
+        ]),
+      ).toEqual([`${several} Third!`, 'Another.']);
+      // An empty text is none.
+      expect(result([{ class: 'w', text: '  ' }], ['', '  '])).toEqual(['w']);
+    });
+
+    it('compares whole sentences: a short warning is not swallowed by a longer one that holds its words', () => {
+      const floating = 'It seems object model.stl has floating regions. Please enable support generation.';
+
+      expect(
+        result([entry('support'), entry('Support generation'), entry('floating regions')], [floating]),
+      ).toEqual([floating, 'support', 'Support generation', 'floating regions']);
+      // And one that only begins like another is its own warning.
+      expect(result([entry('Overhangs were found: at layer 12.')], ['Overhangs were found'])).toEqual([
+        'Overhangs were found',
+        'Overhangs were found: at layer 12.',
+      ]);
+    });
+
+    it('keeps the first twenty, and does not work its way through the rest', () => {
+      // A megabyte of distinct short warnings, as large as the bridge reads a result at all: comparing each with
+      // all before it took 26 s, in which the bridge watched no printer.
+      const many = Array.from({ length: 33_000 }, (_, index) => entry(`Warning number ${index}.`));
+      const text = JSON.stringify({ return_code: 0, sliced_plates: [], warnings: many });
+      expect(text.length).toBeGreaterThan(900_000);
+
+      const began = performance.now();
+      const read = parseSlicerResult(text);
+      const took = performance.now() - began;
+
+      expect(read?.warnings).toHaveLength(20);
+      expect(read?.warnings[19]).toBe('Warning number 19.');
+      expect(took).toBeLessThan(500);
+    });
+
+    it('is not slowed by a result that repeats itself without end, or by one endless warning', () => {
+      // Never twenty distinct ones: every entry is one of nineteen, so none of them ends the reading early.
+      const same = Array.from({ length: 33_000 }, (_, index) => entry(`Warning number ${index % 19}.`));
+      const plates = Array.from({ length: 5000 }, (_, index) => `Plate warning ${index % 7}.`);
+      // And one warning of very many sentences, of which a bounded part is compared.
+      const endless = entry('Something is odd here. '.repeat(20_000).concat('The end.'));
+
+      const began = performance.now();
+      const read = parseSlicerResult(
+        JSON.stringify({
+          return_code: 0,
+          sliced_plates: plates.map((warning_message, index) => ({ id: index, warning_message })),
+          warnings: [endless, ...same],
+        }),
+      );
+      const took = performance.now() - began;
+
+      // Of each list the first thousand entries are looked at: seven of the plates, the endless one, nineteen less
+      // the cap of twenty.
+      expect(read?.warnings).toHaveLength(20);
+      expect(read?.warnings.slice(0, 8)).toEqual([
+        ...Array.from({ length: 7 }, (_, index) => `Plate warning ${index}.`),
+        `${'Something is odd here. '.repeat(22).slice(0, 499)}…`,
+      ]);
+      expect(took).toBeLessThan(500);
+    });
   });
 
   it('is null for what is no JSON object, and tolerant of what is missing', () => {
