@@ -475,6 +475,9 @@ describe('the process profiles', () => {
     ],
     ['0.28mm Extra Draft, mine', { compatible_printers: [SERVER_MACHINE] }, null, null, 'extra_draft', false],
     ['0.20mm Strength', { compatible_printers: [SERVER_MACHINE] }, null, null, null, false],
+    // A word that names a member of every JavaScript object is a word like any other: no speed, no quality.
+    ['0.20mm constructor @home', { compatible_printers: [SERVER_MACHINE] }, 'constructor', null, null, false],
+    ['0.20mm toString', { compatible_printers: [SERVER_MACHINE] }, null, null, null, false],
     // Supports of a kind the files name, of another kind, and of a kind left to the system preset.
     [
       'Tree',
