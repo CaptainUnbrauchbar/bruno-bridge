@@ -68,6 +68,11 @@ export const RUNNER_ABORT_TRIES = 6;
 export const RUNNER_ABORT_RETRY_MS = 500;
 /** After the tries of the run: how often a job left UPLOADING is tried again, until its hold goes through. */
 export const RUNNER_ABORT_RETRY_MAX_MS = 60_000;
+/**
+ * How long a job may wait for the reports since a reconnect (`startAwaitsReports`) before the queue says so
+ * (`reports_awaited`): the answer to `pushall` ends such a wait within a second, so a minute means it may not end.
+ */
+export const RUNNER_REPORTS_SHOWN_MS = 60_000;
 
 /** What the runner sees of the printer. */
 export type PrinterLook = {
@@ -106,6 +111,8 @@ export type QueueRunnerOptions = {
   abortRetryMs?: number;
   /** After the tries of the run: the wait between two more tries. */
   abortRetryMaxMs?: number;
+  /** How long a job waits for the reports since a reconnect before the queue says so. */
+  reportsShownMs?: number;
   taskId?: () => string;
 };
 
@@ -160,6 +167,7 @@ export function createQueueRunner({
   abortTries = RUNNER_ABORT_TRIES,
   abortRetryMs = RUNNER_ABORT_RETRY_MS,
   abortRetryMaxMs = RUNNER_ABORT_RETRY_MAX_MS,
+  reportsShownMs = RUNNER_REPORTS_SHOWN_MS,
   taskId = newTaskId,
 }: QueueRunnerOptions): QueueRunner {
   let closed = false;
@@ -189,6 +197,10 @@ export function createQueueRunner({
     nextAt: number;
   } | null = null;
   let strandedTimer: unknown = null;
+  /** Since when (`nowMs`) a job that may start has waited for the reports since a reconnect; `null`: it does not. */
+  let reportsAwaitedSince: number | null = null;
+  /** The queue says so (`noteStartHeld('reports_awaited')`). */
+  let reportsAwaitedShown = false;
 
   const idle = () => !running && debounce === null;
   const flushWaiters = () => {
@@ -263,36 +275,88 @@ export function createQueueRunner({
     deadlineTimer = null;
   }
 
+  /**
+   * Notes whether this look waits for the reports since a reconnect with a job that may start. After
+   * `reportsShownMs` of it the queue says so (`reports_awaited`, in the queue and on the panel) and the log warns
+   * once; it never starts anything. Any other look ends it.
+   */
+  function noteReportsAwaited(awaited: boolean): void {
+    if (!awaited) {
+      reportsAwaitedSince = null;
+      if (!reportsAwaitedShown) return;
+      reportsAwaitedShown = false;
+      log.info('The queue runner no longer waits for the reports since the connect');
+      queue.noteStartHeld(null);
+      return;
+    }
+    reportsAwaitedSince ??= nowMs();
+    const waitedMs = nowMs() - reportsAwaitedSince;
+    if (reportsAwaitedShown || waitedMs < reportsShownMs) return;
+    reportsAwaitedShown = true;
+    log.warn(
+      "The queue runner waits: the printer's reports since the connect have not carried what a start reads",
+      {
+        waited_s: Math.round(waitedMs / 1000),
+      },
+    );
+    queue.noteStartHeld('reports_awaited');
+  }
+
   async function look(): Promise<void> {
+    let reportsAwaited = false;
+    try {
+      reportsAwaited = await lookOnce();
+    } finally {
+      if (!reportsAwaited) noteReportsAwaited(false);
+    }
+  }
+
+  /** One look; `true` when it waits for the reports since a reconnect with a job that may start. */
+  async function lookOnce(): Promise<boolean> {
     const active = queue.activeJob();
     if (stranded !== null && active?.id !== stranded.jobId) clearStranded();
-    if (active?.status === 'UPLOADING') return retryStranded(active);
-    if (active) return watchActive(active);
+    if (active?.status === 'UPLOADING') {
+      retryStranded(active);
+      return false;
+    }
+    if (active) {
+      watchActive(active);
+      return false;
+    }
     clearDeadline();
-    if (!autostart) return;
+    if (!autostart) return false;
 
     const decision = queue.decision();
-    if (decision.action !== 'start') return;
+    // `reports_awaited` is the runner's own word for a start the queue's rules allow.
+    if (
+      decision.action !== 'start' &&
+      !(decision.action === 'wait' && decision.reason === 'reports_awaited')
+    ) {
+      return false;
+    }
     const { reading } = printer();
     if (!printerInSight(reading)) {
       log.debug('The queue runner waits: no fresh report of the printer');
-      return;
+      return false;
     }
     if (control.busy()) {
       // A slot write or a plate scan is under way: the job stays as it is, and the runner looks again soon.
       log.debug('The queue runner waits: the printer control is busy');
       lookAgainSoon();
-      return;
+      return false;
     }
     if (control.startAwaitsReports()) {
       // Just (re)connected: the reports of this connection have not yet carried the slots, the stick or the state.
       log.debug('The queue runner waits: no report since the connect has carried what a start reads');
+      noteReportsAwaited(true);
       lookAgainSoon();
-      return;
+      return true;
     }
+    noteReportsAwaited(false);
     const begun = queue.beginStart();
-    if (!('started' in begun)) return;
+    if (!('started' in begun)) return false;
     await start(begun.started);
+    return false;
   }
 
   function lookAgainSoon(): void {
@@ -653,6 +717,8 @@ export function createQueueRunner({
       wakeRetry?.();
       clearStranded();
       clearDeadline();
+      if (reportsAwaitedShown) queue.noteStartHeld(null);
+      reportsAwaitedShown = false;
       if (!running) flushWaiters();
       return new Promise<void>((resolve) => {
         if (!running) resolve();

@@ -396,6 +396,7 @@ A job starts only if all of this holds; otherwise the queue waits and says why.
 | The plate is `clear` | `plate_unknown`, `plate_occupied` |
 | A job is queued | `queue_empty` |
 | A queued job is released and its pre-flight passed | `nothing_released` |
+| The printer's reports since a reconnect have carried what a start reads, or the runner has waited less than a minute for them | `reports_awaited` |
 
 The first released job in the order of the queue is taken. The pre-flight check is run again right before the
 start, in the phase `start` (AP-23): a blocker of scope `job` puts the job back on hold and the queue goes on to
@@ -463,7 +464,11 @@ the rules of the queue and of the control in order; it has none of its own about
   (logged with `cause: reports_awaited`). A start the control refuses for it after all (`ReportsAwaitedError`, a
   reconnect while it chose K profiles again; nothing was sent) is waited out the same way and tried again with
   the same `task_id`, never put on hold for it. Nothing is uploaded or sent twice. In practice the answer to
-  `pushall` ends the wait within a second of the connect.
+  `pushall` ends the wait within a second of the connect. **A wait that does not end is shown:** after a minute of
+  it with a job that may start (`RUNNER_REPORTS_SHOWN_MS`) the runner tells the queue (`noteStartHeld`), whose
+  decision then says `reports_awaited` in place of the start – in `GET /api/queue` and on the panel (EN/DE); the
+  app shows it as a wait for a reason it does not know yet – and the log warns once; the job stays released and nothing starts. The first look that no longer
+  waits for it takes it back (`beginStart` goes by the queue's own rules alone).
 - **Before the send** anything else that fails puts the job back on hold with its reason (table above); a refused
   start pre-flight is kept as the job's `preflight_result`, so a person sees why. Nothing is tried again by itself.
 - **When the hold cannot be written** (`startAborted` fails – a database error, typically right after `startSent`

@@ -499,8 +499,15 @@ export const WAIT_REASONS = [
   'queue_empty',
   /** Jobs are waiting, but none is released with a passed pre-flight. */
   'nothing_released',
+  /**
+   * A job may start by these rules, but for a minute and more the printer's reports since the connect have not
+   * carried everything a start reads (the queue runner says so, `QueueService.noteStartHeld`): nothing starts.
+   */
+  'reports_awaited',
 ] as const;
 export type WaitReason = (typeof WAIT_REASONS)[number];
+/** A reason to wait that the queue runner tells the queue, which the queue's own rules cannot see. */
+export type StartHold = Extract<WaitReason, 'reports_awaited'>;
 
 export type Decision<Id> = { action: 'start'; jobId: Id } | { action: 'wait'; reason: WaitReason };
 

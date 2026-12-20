@@ -1071,6 +1071,7 @@ describe('running the queue from the panel', () => {
       'printer_busy',
       'printer_offline',
       'job_active',
+      'reports_awaited',
     ]) {
       const queue = ready([job], { decision: { action: 'wait', reason } });
       expect(startOutlook(job, queue, snapshot()), reason).toEqual(wait(reason));

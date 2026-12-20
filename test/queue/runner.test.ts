@@ -110,6 +110,8 @@ async function harness(
     abortRetryMaxMs?: number;
     /** What is left on the spools in the slots (the runner's `spools`). */
     spools?: () => readonly SpoolRemainingInfo[];
+    /** How long a job waits for the reports since a reconnect before the queue says so. */
+    reportsShownMs?: number;
   } = {},
 ) {
   const fake: FakePrinter = await startFakePrinter();
@@ -230,6 +232,7 @@ async function harness(
       abortTries: options.abortTries,
       abortRetryMs: options.abortRetryMs,
       abortRetryMaxMs: options.abortRetryMaxMs,
+      reportsShownMs: options.reportsShownMs,
     });
   let runner: QueueRunner = newRunner();
 
@@ -989,6 +992,36 @@ describe('fresh after a reconnect: a start waits for the reports of the new conn
     expect(h.starts).toHaveLength(1);
     expect(h.projectFiles()).toHaveLength(1);
     expect(String(h.projectFiles()[0]?.task_id)).toBe(h.queue.job(job.id).printRef);
+  });
+
+  it('says after a while in the queue that it waits for the reports, and never starts meanwhile', async () => {
+    const h = await harness({ reportsShownMs: 150 });
+    await h.reconnectPartially();
+    const job = h.releasedJob();
+    h.confirmPlate();
+
+    await waitFor(() => expect(h.queue.decision()).toEqual({ action: 'wait', reason: 'reports_awaited' }));
+    expect(h.lines).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        msg: expect.stringContaining('have not carried what a start reads') as unknown,
+      }),
+    );
+    await pause(100);
+    expect(h.uploads).toEqual([]);
+    expect(h.starts).toEqual([]);
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'QUEUED', onHold: false, holdReason: null });
+
+    // The reports come: the queue no longer says so, and the job starts once.
+    h.fake.report(readyReport());
+    await waitFor(() => expect(h.projectFiles()).toHaveLength(1));
+    await h.quiet();
+    expect(h.queue.decision()).not.toEqual({ action: 'wait', reason: 'reports_awaited' });
+    expect(h.starts).toHaveLength(1);
+    expect(h.lines).toContainEqual(
+      expect.objectContaining({ msg: 'The queue runner no longer waits for the reports since the connect' }),
+    );
   });
 
   it('waits with its file on the stick through a reconnect during the upload, and starts once without a second upload', async () => {

@@ -163,6 +163,7 @@ export const TEXTS = {
       plate_occupied: 'Plate is occupied.',
       queue_empty: 'Queue is empty.',
       nothing_released: 'No job released.',
+      reports_awaited: 'Waiting for the printer to report everything a start needs.',
     },
     startWaits: {
       job_active: 'Waiting: a job is active',
@@ -172,6 +173,7 @@ export const TEXTS = {
       plate_occupied: 'Waiting: plate occupied',
       usb_stick_missing: 'Waiting: no USB stick in the printer',
       other_job_next: 'Waiting: another job starts first',
+      reports_awaited: 'Waiting: the printer has not reported everything a start needs since it reconnected',
     },
     queueTab: 'Queue',
     historyTab: 'History',
@@ -660,6 +662,7 @@ export const TEXTS = {
       plate_occupied: 'Platte belegt.',
       queue_empty: 'Warteschlange leer.',
       nothing_released: 'Kein Auftrag freigegeben.',
+      reports_awaited: 'Wartet darauf, dass der Drucker alles meldet, was ein Start braucht.',
     },
     startWaits: {
       job_active: 'Wartet: ein Auftrag ist aktiv',
@@ -669,6 +672,8 @@ export const TEXTS = {
       plate_occupied: 'Wartet: Platte belegt',
       usb_stick_missing: 'Wartet: kein USB-Stick im Drucker',
       other_job_next: 'Wartet: ein anderer Auftrag startet zuerst',
+      reports_awaited:
+        'Wartet: Der Drucker hat seit dem Verbinden noch nicht alles gemeldet, was ein Start braucht',
     },
     queueTab: 'Warteschlange',
     historyTab: 'Verlauf',
@@ -1436,6 +1441,7 @@ const START_BLOCKERS = new Set([
   'printer_busy',
   'plate_unknown',
   'plate_occupied',
+  'reports_awaited',
 ]);
 
 /** The ended jobs, latest first (`finished_at`, else `updated_at`, then the id), at most `limit`. */
@@ -1457,8 +1463,9 @@ export function selectHistoryJobs(queue, limit = HISTORY_LIMIT) {
  * that starts next), from the queue's decision and plate and the live snapshot: `{ startsNow, reason }`. `reason` is
  * a key of `t.startWaits` while it would wait: `job_active`, `printer_offline`, `printer_busy` (also a state the
  * panel does not know), `usb_stick_missing` (the printer reports no stick: the start would be refused, and the gate
- * does not say so), `plate_unknown`, `plate_occupied`, or `other_job_next` (a released job ahead of it, or the
- * queue already starting another one). Releasing never starts anything by itself: the bridge's queue runner does,
+ * does not say so), `plate_unknown`, `plate_occupied`, `reports_awaited` (the queue runner has waited a minute and
+ * more for the printer's reports since a reconnect), or `other_job_next` (a released job ahead of it, or the queue
+ * already starting another one). Releasing never starts anything by itself: the bridge's queue runner does,
  * and only while the plate is clear.
  */
 export function startOutlook(job, queue, snapshot) {

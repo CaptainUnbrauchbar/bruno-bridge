@@ -655,6 +655,30 @@ describe('a job on its way', () => {
     expect((done.finishedAt as string) > (done.startedAt as string)).toBe(true);
   });
 
+  it('shows the runner’s reason to hold starts back in place of a start, and nothing else changes', () => {
+    let notified = 0;
+    queue.subscribe(() => {
+      notified += 1;
+    });
+
+    queue.noteStartHeld('reports_awaited');
+    queue.noteStartHeld('reports_awaited');
+    expect(notified).toBe(1);
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'reports_awaited' });
+    // Only in place of a start: a reason of the queue's own rules comes first.
+    clock += 1000;
+    queue.printerObserved({ at: clock, connected: false, gcodeState: null, printRef: null });
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_offline' });
+    report('IDLE');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'reports_awaited' });
+    expect(statuses()).toEqual(['a:QUEUED', 'b:QUEUED']);
+    expect(queue.job(1)).toMatchObject({ onHold: false, holdReason: null });
+
+    queue.noteStartHeld(null);
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 1 });
+    expect(notified).toBe(4);
+  });
+
   it('blocks every other start while it is active', () => {
     queue.beginStart();
 
