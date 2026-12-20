@@ -64,7 +64,7 @@ import type { PrinterStateSource } from './services/printer/source.ts';
 import { watchFirmware } from './services/printer/firmware.ts';
 import { createPrinterStateStore, type PrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
-import { releasePreflightCheck } from './services/queue/intake.ts';
+import { backfillNozzleFlow, releasePreflightCheck } from './services/queue/intake.ts';
 import { createNozzleMemory, type ReportedNozzle } from './services/slicing/nozzle.ts';
 import { slicingLiveSource } from './services/slicing/serialize.ts';
 import { createSlicingService, type SlicingService } from './services/slicing/service.ts';
@@ -255,6 +255,10 @@ const queue = createQueueService({
   fileAvailable: (filePath) => hasStoredFile(jobFiles, filePath),
 });
 log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length });
+// The jobs from before the kind of nozzle was read from the file get it from their files, before the printer is
+// opened and anything checks or starts a job: a file for another kind of nozzle must not start, and one that names
+// none waits blocked. Only the first start after that change has anything to read.
+await backfillNozzleFlow({ queue, files: jobFiles, log });
 // The printer state: with real hardware the MQTT connection feeds the state store (reading only); with mock hardware
 // the simulation, or the replay of a recording feeding the same store. The plate always comes from the queue.
 /** Reads the recording the replay plays back. One that cannot be read stops the start. */

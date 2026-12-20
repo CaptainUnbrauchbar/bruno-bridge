@@ -14,7 +14,7 @@ import { MOVES } from '../services/queue/service.ts';
 import { PRINT_OUTCOMES } from '../services/queue/store.ts';
 import { JobPrintOptionsSchema } from './control.ts';
 import { PlateTypeSchema } from './plate.ts';
-import { HmsCodeSchema } from './printer.ts';
+import { HmsCodeSchema, NOZZLE_FLOWS } from './printer.ts';
 import { FilamentTargetSchema, JobPreflightResultSchema, ManualFilamentMappingSchema } from './preflight.ts';
 import { ErrorResponseSchema } from './schemas.ts';
 import { ParsedFilamentSchema, ParsedObjectSchema } from './threemf.ts';
@@ -203,6 +203,16 @@ export const JobSchema = z
       description: 'Required build plate type parsed from the file; `null` when unknown',
     }),
     nozzle_diameter: z.number().positive().nullable(),
+    nozzle_flow: z
+      .enum(NOZZLE_FLOWS)
+      .nullable()
+      .meta({
+        description:
+          'The kind of nozzle the file is sliced for, a standard or a high-flow one; `null` when the file does ' +
+          'not say one clear kind. The pre-flight blocks a job whose kind is not the printer’s, and one that ' +
+          'names none',
+        example: 'standard',
+      }),
     printer_model_id: z.string().nullable(),
     printer_model: z.string().nullable(),
     md5: z.string().nullable(),

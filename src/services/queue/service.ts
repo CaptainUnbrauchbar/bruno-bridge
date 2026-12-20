@@ -16,6 +16,7 @@ import { isoNow } from '../../lib/time.ts';
 import type { JobPrintOptions } from '../../shared/control.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import type { PlateType } from '../../shared/plate.ts';
+import type { NozzleFlow } from '../../shared/printer.ts';
 import {
   isStartWarning,
   type ManualFilamentMapping,
@@ -58,6 +59,7 @@ import {
 import {
   countEndedJobs,
   deleteJob,
+  fillNozzleFlow,
   findActiveJob,
   findJob,
   insertJob,
@@ -244,6 +246,12 @@ export type QueueService = {
     warnings?: readonly StartWarning[],
   ): JobRecord;
   startTimedOut(id: number): JobRecord;
+  /**
+   * Fills in the kind of nozzle a job's file is sliced for, for a job from before the bridge read it from the file
+   * (`backfillNozzleFlow`): only where the job says none, never over one that is there. Returns whether it changed
+   * the job. The job's pre-flight is not run by it.
+   */
+  fillNozzleFlow(id: number, flow: NozzleFlow): boolean;
 };
 
 /**
@@ -837,6 +845,7 @@ export function createQueueService({
               weightGrams: job.weightGrams,
               plateType: job.plateType,
               nozzleDiameter: job.nozzleDiameter,
+              nozzleFlow: job.nozzleFlow,
               printerModelId: job.printerModelId,
               printerModel: job.printerModel,
               md5: job.md5,
@@ -948,6 +957,8 @@ export function createQueueService({
       }),
 
     startTimedOut: (id) => db.transaction(() => apply(mustFind(id), { type: 'start_timed_out' })),
+
+    fillNozzleFlow: (id, flow) => fillNozzleFlow(db, id, flow, now()),
   };
 
   // Every change is told to the listeners once its transaction is over (reading is not a change).
@@ -972,6 +983,7 @@ export function createQueueService({
     'startAborted',
     'startSent',
     'startTimedOut',
+    'fillNozzleFlow',
   ] as const satisfies readonly (keyof QueueService)[];
   const notified: Record<string, unknown> = { ...service };
   for (const name of MUTATIONS) notified[name] = changing(service[name] as (...args: unknown[]) => unknown);

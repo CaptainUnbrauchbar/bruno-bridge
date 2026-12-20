@@ -19,12 +19,19 @@ export function makeOrcaThreeMf(
     material?: string;
     color?: string;
     plateType?: string;
+    /**
+     * The kind of nozzle the file says it is sliced for, as OrcaSlicer 2.5.4 writes it: `Standard` unless given;
+     * `null` for a file that says nothing of it (a slicer from before the nozzle types).
+     */
+    nozzleVolumeType?: 'Standard' | 'High Flow' | 'Hybrid' | null;
   } = {},
 ): Buffer {
   const entries = [];
   const plateXml: string[] = [];
   const material = options.material ?? 'PLA';
   const color = options.color ?? '#FFFFFF';
+  const volumeType = options.nozzleVolumeType === undefined ? 'Standard' : options.nozzleVolumeType;
+  const volumeNumber = { Standard: 0, 'High Flow': 1, Hybrid: 2 };
 
   for (const thumbPlate of options.extraThumbnails ?? []) {
     entries.push({ name: `Metadata/plate_${thumbPlate}.png`, data: TINY_PNG, deflate: false });
@@ -46,12 +53,20 @@ export function makeOrcaThreeMf(
     plateXml.push(
       `  <plate>`,
       `    <metadata key="index" value="${n}"/>`,
+      ...(volumeType === null
+        ? []
+        : [`    <metadata key="nozzle_volume_type" value="${volumeNumber[volumeType]}"/>`]),
       `    <metadata key="printer_model_id" value="N7"/>`,
       `    <metadata key="nozzle_diameters" value="0.4"/>`,
       `    <metadata key="prediction" value="${900 * n}"/>`,
       `    <metadata key="weight" value="${(15 * n).toFixed(2)}"/>`,
       `    <object identify_id="${10 + n}" name="Part ${n}" skipped="false"/>`,
-      `    <filament id="1" tray_info_idx="OFu1evlr" type="${material}" color="${color}" used_m="5.0" used_g="${(15 * n).toFixed(2)}"/>`,
+      `    <filament id="1" tray_info_idx="OFu1evlr" type="${material}" color="${color}" used_m="5.0" used_g="${(15 * n).toFixed(2)}"${
+        volumeType === null ? '' : ` group_id="0" nozzle_diameter="0.40" volume_type="${volumeType}"`
+      }/>`,
+      ...(volumeType === null
+        ? []
+        : [`    <nozzle id="0" extruder_id="1" nozzle_diameter="0.4" volume_type="${volumeType}"/>`]),
       `  </plate>`,
     );
   }
@@ -147,6 +162,8 @@ export function readyP2sSource(slot: () => number = () => 0): PrinterStateSource
       usb_stick_space: { free_bytes: 100 * 1024 * 1024 * 1024, total_bytes: 115 * 1024 * 1024 * 1024 },
       door_open: false,
       nozzle_diameter: 0.4,
+      nozzle_type: 'HS01',
+      nozzle_flow: 'standard',
     }),
   };
 }

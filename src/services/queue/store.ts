@@ -12,6 +12,7 @@ import {
   type PrintAmsMapping,
   type StoredPreflightResult,
 } from '../../shared/preflight.ts';
+import type { NozzleFlow } from '../../shared/printer.ts';
 import type { ParsedFilament, ParsedObject } from '../../shared/threemf.ts';
 import type { FailureReason, HoldReason, JobStatus, PlateState, Preflight, QueueJob } from './machine.ts';
 
@@ -27,6 +28,8 @@ export type JobMetadata = {
   weightGrams: number | null;
   plateType: string | null;
   nozzleDiameter: number | null;
+  /** The kind of nozzle the file is sliced for; `null` when it does not say one clear kind. */
+  nozzleFlow: NozzleFlow | null;
   printerModelId: string | null;
   printerModel: string | null;
   md5: string | null;
@@ -40,6 +43,7 @@ export const EMPTY_JOB_METADATA: JobMetadata = {
   weightGrams: null,
   plateType: null,
   nozzleDiameter: null,
+  nozzleFlow: null,
   printerModelId: null,
   printerModel: null,
   md5: null,
@@ -124,6 +128,7 @@ type JobRow = {
   weight_grams: number | null;
   plate_type: string | null;
   nozzle_diameter: number | null;
+  nozzle_flow: NozzleFlow | null;
   printer_model_id: string | null;
   printer_model: string | null;
   md5: string | null;
@@ -254,6 +259,7 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
     weightGrams: row.weight_grams,
     plateType: row.plate_type,
     nozzleDiameter: row.nozzle_diameter,
+    nozzleFlow: row.nozzle_flow,
     printerModelId: row.printer_model_id,
     printerModel: row.printer_model,
     md5: row.md5,
@@ -296,11 +302,11 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
   const meta: JobMetadata = { ...EMPTY_JOB_METADATA, ...fields.metadata };
   const { lastInsertRowid } = db.run(
     `INSERT INTO jobs (request_id, filename, file_path, plate, status, queue_position, requeued_from,
-                       thumbnail_path, estimated_time_s, weight_grams, plate_type, nozzle_diameter,
+                       thumbnail_path, estimated_time_s, weight_grams, plate_type, nozzle_diameter, nozzle_flow,
                        printer_model_id, printer_model, md5, filaments_json, objects_json,
                        created_at, updated_at)
      VALUES (?, ?, ?, ?, 'QUEUED', (SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs), ?,
-             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     fields.requestId,
     fields.filename,
     fields.filePath,
@@ -311,6 +317,7 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
     meta.weightGrams,
     meta.plateType,
     meta.nozzleDiameter,
+    meta.nozzleFlow,
     meta.printerModelId,
     meta.printerModel,
     meta.md5,
@@ -320,6 +327,20 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
     now,
   );
   return findJob(db, lastInsertRowid) as JobRecord;
+}
+
+/**
+ * Fills in the kind of nozzle of a job whose row does not say it: one from before the column, whose file was read
+ * again. Never changes a kind that is there. Returns whether it changed the row.
+ */
+export function fillNozzleFlow(db: Database, id: number, flow: NozzleFlow, now: string): boolean {
+  const { changes } = db.run(
+    'UPDATE jobs SET nozzle_flow = ?, updated_at = ? WHERE id = ? AND nozzle_flow IS NULL',
+    flow,
+    now,
+    id,
+  );
+  return changes > 0;
 }
 
 export function findJob(db: Database, id: number, corrupt?: CorruptColumn): JobRecord | undefined {

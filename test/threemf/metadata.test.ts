@@ -139,6 +139,8 @@ describe('parseSliceInfoXml', () => {
       index: 1,
       printer_model_id: 'N7',
       nozzle_diameter: 0.4,
+      // Nothing in the plate says the kind of nozzle.
+      nozzle_flow: { said: false, flow: null },
       prediction_seconds: 5450,
       weight_grams: 26.91,
       support_used: true,
@@ -250,6 +252,96 @@ describe('parseModelSettingsXml', () => {
   });
 });
 
+describe('the kind of nozzle a file is sliced for', () => {
+  /** A plate of `slice_info.config` as OrcaSlicer 2.5.4 writes it, with what it says of the nozzle. */
+  const plate = (lines: string[]) =>
+    parseSliceInfoXml(
+      [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<config>',
+        '  <plate>',
+        '    <metadata key="index" value="1"/>',
+        '    <metadata key="nozzle_diameters" value="0.4"/>',
+        ...lines,
+        '  </plate>',
+        '</config>',
+      ].join('\n'),
+    ).plates.get(1)!.nozzle_flow;
+  const filament = (volumeType: string | null, id = 1) =>
+    `    <filament id="${id}" tray_info_idx="GFA00" type="PLA" color="#FFFFFF" used_m="1.0" used_g="3.0" ` +
+    `group_id="0" nozzle_diameter="0.40"${volumeType === null ? '' : ` volume_type="${volumeType}"`}/>`;
+  const nozzle = (volumeType: string) =>
+    `    <nozzle id="0" extruder_id="1" nozzle_diameter="0.4" volume_type="${volumeType}"/>`;
+  const number = (value: string) => `    <metadata key="nozzle_volume_type" value="${value}"/>`;
+
+  it('is read as OrcaSlicer 2.5.4 writes it: a number for the plate, words for the filament and the nozzle', () => {
+    // From files of its command line, sliced with a standard and a high-flow printer preset.
+    expect(plate([number('0'), filament('Standard'), nozzle('Standard')])).toEqual({
+      said: true,
+      flow: 'standard',
+    });
+    expect(plate([number('1'), filament('High Flow'), nozzle('High Flow')])).toEqual({
+      said: true,
+      flow: 'high_flow',
+    });
+  });
+
+  it.each([
+    ['the number alone', [number('1')], 'high_flow'],
+    ['the filament alone', [filament('High Flow')], 'high_flow'],
+    ['the nozzle alone', [filament(null), nozzle('Standard')], 'standard'],
+    ['the words in another case', [filament('high flow'), nozzle('HIGH FLOW ')], 'high_flow'],
+    [
+      'several filaments of one kind',
+      [number('0'), filament('Standard'), filament('Standard', 2)],
+      'standard',
+    ],
+    ['a number per nozzle, all the same', [number('1 1')], 'high_flow'],
+  ] as const)('takes %s', (_name, lines, flow) => {
+    expect(plate([...lines])).toEqual({ said: true, flow });
+  });
+
+  it.each([
+    // A kind the bridge does not print with, by number or by word.
+    ['a hybrid extruder', [number('2'), filament('Hybrid')]],
+    ['a TPU high-flow nozzle', [number('3'), filament('TPU High Flow')]],
+    ["E3D's high-flow nozzle", [number('5'), nozzle('E3D High Flow')]],
+    ['a word nobody knows', [filament('Turbo')]],
+    ['a number nobody knows', [number('9')]],
+    ['no number at all', [number('x')]],
+    // Statements that differ: never the one that fits.
+    ['a number and a word that differ', [number('0'), filament('High Flow')]],
+    ['two filaments of two kinds', [filament('Standard'), filament('High Flow', 2)]],
+    ['a filament and a nozzle that differ', [filament('Standard'), nozzle('High Flow')]],
+    ['two nozzles of two kinds', [number('0 1')]],
+  ] as const)('is no clear kind with %s, and that is said', (_name, lines) => {
+    expect(plate([...lines])).toEqual({ said: true, flow: null });
+  });
+
+  it('is not said by a plate without any of them, nor by empty ones', () => {
+    expect(plate([filament(null)])).toEqual({ said: false, flow: null });
+    expect(plate([number(''), filament('')])).toEqual({ said: false, flow: null });
+  });
+
+  it.each([
+    [['Standard'], { said: true, flow: 'standard' }],
+    [['High Flow'], { said: true, flow: 'high_flow' }],
+    ['High Flow', { said: true, flow: 'high_flow' }],
+    [['High Flow', 'High Flow'], { said: true, flow: 'high_flow' }],
+    [['Standard', 'High Flow'], { said: true, flow: null }],
+    [['Hybrid'], { said: true, flow: null }],
+    [[1], { said: true, flow: null }],
+    [[], { said: false, flow: null }],
+    [undefined, { said: false, flow: null }],
+  ] as const)('is read from the project settings: nozzle_volume_type %j', (value, expected) => {
+    const settings = parseProjectSettingsJson(
+      JSON.stringify({ printer_model: 'Bambu Lab P2S', nozzle_volume_type: value }),
+    );
+
+    expect(settings.nozzle_flow).toEqual(expected);
+  });
+});
+
 describe('parseProjectSettingsJson & parsePlateJson', () => {
   it('parses printer_model, nozzle_diameter and curr_bed_type from project_settings.config', () => {
     const settings = parseProjectSettingsJson(
@@ -263,6 +355,7 @@ describe('parseProjectSettingsJson & parsePlateJson', () => {
     expect(settings).toEqual({
       printer_model: 'Bambu Lab P2S',
       nozzle_diameter: 0.4,
+      nozzle_flow: { said: false, flow: null },
       plate_type: 'supertack_plate',
     });
   });
@@ -271,6 +364,7 @@ describe('parseProjectSettingsJson & parsePlateJson', () => {
     expect(parseProjectSettingsJson('printer_model = Legacy\n')).toEqual({
       printer_model: null,
       nozzle_diameter: null,
+      nozzle_flow: { said: false, flow: null },
       plate_type: null,
     });
     expectValidationError(() => parseProjectSettingsJson('{ broken json'));

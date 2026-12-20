@@ -89,6 +89,7 @@ function mockHardware() {
       md5: '6C196557369032C6C4DD846594A41BD5',
       printerModelId: 'N7',
       nozzleDiameter: 0.4,
+      nozzleFlow: 'standard',
       plateType: 'textured_plate',
       filaments: [
         { id: 1, type: 'PLA', color_hex: '#FFFFFF', tray_info_idx: 'GFA00', used_grams: 5, used_meters: 2 },

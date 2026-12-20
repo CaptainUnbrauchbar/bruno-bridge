@@ -371,6 +371,7 @@ const START: StartPrintInput = {
     printer_model_id: null,
     printer_model: 'Fake P2S',
     nozzle_diameter: 0.4,
+    nozzle_flow: 'standard',
     plate_type: 'textured_plate',
     filaments: [
       { id: 1, type: 'PLA', color_hex: '#FFFFFF', tray_info_idx: 'GFL99', used_grams: 12, used_meters: 4 },
@@ -430,6 +431,7 @@ function ready(trays: Record<number, Record<string, unknown>> = {}, patch: Recor
     gcode_state: 'IDLE',
     sdcard: true,
     nozzle_diameter: 0.4,
+    nozzle_type: 'HS01',
     ams: {
       tray_exist_bits: '5',
       tray_reading_bits: '0',
@@ -1089,6 +1091,7 @@ describe('a replay of the recorded start (print-ams)', () => {
             printer_model_id: null,
             printer_model: 'Bambu Lab P2S',
             nozzle_diameter: 0.4,
+            nozzle_flow: 'standard',
             plate_type: 'textured_plate',
             filaments: [
               {

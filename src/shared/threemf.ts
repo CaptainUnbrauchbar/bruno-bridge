@@ -2,6 +2,7 @@
 // types and OpenAPI schemas reused by the queue (AP-22), pre-flight (AP-23), print start (AP-24) and upload
 // endpoints (AP-25).
 import { z } from 'zod';
+import { NOZZLE_FLOWS } from './printer.ts';
 
 const ColorHexSchema = z
   .string()
@@ -100,6 +101,18 @@ export const ParsedPlateSchema = z
       description: 'Nozzle diameter in millimetres for this plate; `null` when absent',
       example: 0.4,
     }),
+    nozzle_flow: z
+      .enum(NOZZLE_FLOWS)
+      .nullable()
+      .meta({
+        description:
+          'The kind of nozzle this plate is sliced for, a standard or a high-flow one: `nozzle_volume_type` of the ' +
+          'plate and the `volume_type` of its filaments and nozzles in `slice_info.config`, else ' +
+          '`nozzle_volume_type` of the project settings. `null` when the file does not say, when what it says ' +
+          'differs, and for a kind the bridge does not print with (`Hybrid`, `TPU High Flow`, …): such a job does ' +
+          'not start',
+        example: 'standard',
+      }),
     printer_model_id: z.string().nullable().meta({
       description:
         'Bambu/OrcaSlicer printer model id from `slice_info.config`, e.g. `N7` for the P2S; `null` when empty or absent',
@@ -139,6 +152,15 @@ export const ParsedThreeMfSchema = z
       description: 'Nozzle diameter in millimetres; `null` when absent',
       example: 0.4,
     }),
+    nozzle_flow: z
+      .enum(NOZZLE_FLOWS)
+      .nullable()
+      .meta({
+        description:
+          'The kind of nozzle the project is set to (`nozzle_volume_type` of the project settings); a plate says ' +
+          'its own. `null` when absent or not one clear kind',
+        example: 'standard',
+      }),
     slicer_version: z.string().nullable().meta({
       description:
         'Slicer version from `slice_info.config` header (`X-BBL-Client-Version`); `null` when absent',

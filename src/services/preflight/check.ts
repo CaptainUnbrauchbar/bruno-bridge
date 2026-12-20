@@ -6,7 +6,12 @@
 //   2. Plate confirmed `clear` (the plate rule: nothing starts unless the plate is confirmed clear)
 //   3. USB stick present (addition 2)
 //   4. Printer model matches the file
-//   5. Nozzle diameter matches the file
+//   5. Nozzle matches the file: its diameter, and its kind – a standard or a high-flow one. A file for another
+//      nozzle is never started (owner, 2026-12-20: it risks the hardware): a high-flow file asks a standard nozzle
+//      of the same diameter for about twice the plastic it can melt. **Unknown is never taken for a match:** a file
+//      that does not say its kind, or names one the bridge does not print with, blocks, and so does a printer whose
+//      nozzle is of a kind the bridge cannot read. Every file of a slicer that knows the P2S says it (OrcaSlicer,
+//      Bambu Studio), so only a file that was changed or is of an odd make waits there.
 //   6. Plate type of the file matches the plate set on the bed (addition 20, B16)
 //   7. Every used filament mapped cleanly by material and colour (not filament id) to a loaded AMS tray or the
 //      external spool; anything ambiguous blocks and waits in the queue with a reason.
@@ -17,7 +22,13 @@
 
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import { normalizePlateType, plateTypeLabel, type PlateType } from '../../shared/plate.ts';
-import type { AmsUnit, ExternalSpool, PrinterSnapshot, PrinterStateName } from '../../shared/printer.ts';
+import type {
+  AmsUnit,
+  ExternalSpool,
+  NozzleFlow,
+  PrinterSnapshot,
+  PrinterStateName,
+} from '../../shared/printer.ts';
 import type {
   ManualFilamentMapping,
   PreflightBlocker,
@@ -40,6 +51,8 @@ export type PreflightFileInfo = {
   printer_model_id: string | null;
   printer_model: string | null;
   nozzle_diameter: number | null;
+  /** The kind of nozzle the file is sliced for; `null`: it does not say one clear kind. */
+  nozzle_flow: NozzleFlow | null;
   plate_type: string | null;
   filaments: readonly ParsedFilament[];
 };
@@ -53,6 +66,8 @@ export type PreflightPrinterInfo = {
   printer_model: string | null;
   printer_model_id?: string | null;
   nozzle_diameter: number | null;
+  /** The kind of nozzle in the printer; `null`: it reports none the bridge can read. */
+  nozzle_flow: NozzleFlow | null;
   ams: readonly AmsUnit[];
   external_spool: ExternalSpool | null;
   /** The spools' tag ids per slot (`spoolIdsOfSlots`), for the job's `preflight_fingerprint`; none without. */
@@ -74,7 +89,14 @@ export type PreflightOptions = {
 /** What `preflightPrinterFromSnapshot` reads: a snapshot, or a reading with the plate as the queue keeps it. */
 export type PreflightSnapshot = Pick<
   PrinterSnapshot,
-  'connection' | 'state' | 'usb_stick' | 'firmware' | 'nozzle_diameter' | 'ams' | 'external_spool'
+  | 'connection'
+  | 'state'
+  | 'usb_stick'
+  | 'firmware'
+  | 'nozzle_diameter'
+  | 'nozzle_flow'
+  | 'ams'
+  | 'external_spool'
 > & { plate: Pick<PrinterSnapshot['plate'], 'state' | 'type'> };
 
 /** Extracts `PreflightPrinterInfo` from a live `PrinterSnapshot` (with optional fallbacks when reports omit fields). */
@@ -91,6 +113,8 @@ export function preflightPrinterFromSnapshot(
     usb_stick: snapshot.usb_stick,
     printer_model: otaProduct ?? fallbacks.printer_model ?? null,
     nozzle_diameter: snapshot.nozzle_diameter ?? fallbacks.nozzle_diameter ?? null,
+    // Never a fallback: only what the printer reports of its nozzle counts.
+    nozzle_flow: snapshot.nozzle_flow ?? null,
     ams: snapshot.ams,
     external_spool: snapshot.external_spool,
   };
@@ -124,7 +148,7 @@ export function preflightKnowsPrinterModel(snapshot: PreflightSnapshot): boolean
 
 /**
  * Stable fingerprint of the inputs that affect release pre-flight (phase `release`): plate type, printer model,
- * nozzle diameter, AMS trays and external spool (present, material, colour, filament id), the spools' tag ids
+ * nozzle diameter and kind, AMS trays and external spool (present, material, colour, filament id), the spools' tag ids
  * (`spoolIds`: the result keeps them for the job's `preflight_fingerprint`, so a tag that arrives a report after
  * the contents must bring a re-check too) and what the copy says is left on them (`spools`: it changes with a
  * booking, a weighing or an assignment, not with a status report, so the low-filament warning follows it) with
@@ -165,6 +189,7 @@ export function preflightInputFingerprint(
     plate_type: snapshot.plate.type,
     printer_model: printerModel,
     nozzle_diameter: snapshot.nozzle_diameter ?? null,
+    nozzle_flow: snapshot.nozzle_flow ?? null,
     ams,
     external_spool: externalSpool,
     spool_ids: [...spoolIds].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
@@ -239,6 +264,15 @@ export function runPreflight(
     });
   }
 
+  // 5b. The kind of nozzle, whatever the diameters say: each side has to name its kind, and they have to be the same.
+  if (file.nozzle_flow === null) {
+    blockers.push({ code: 'nozzle_flow_unknown_in_file' });
+  } else if (printer.nozzle_flow === null) {
+    blockers.push({ code: 'nozzle_flow_unknown_on_printer' });
+  } else if (file.nozzle_flow !== printer.nozzle_flow) {
+    blockers.push({ code: 'nozzle_flow_mismatch', expected: file.nozzle_flow, actual: printer.nozzle_flow });
+  }
+
   // 6. Plate type on the bed vs plate type of the file (addition 20, B16)
   const filePlateType = normalizePlateType(file.plate_type);
   if (printer.bed_plate_type === null) {
@@ -284,6 +318,8 @@ export function formatPreflightBlocker(blocker: PreflightBlocker, m: ApiMessages
       return t.printer_model_mismatch(blocker.expected ?? '?', blocker.actual ?? '?');
     case 'nozzle_mismatch':
       return t.nozzle_mismatch(blocker.expected ?? '?', blocker.actual ?? '?');
+    case 'nozzle_flow_mismatch':
+      return t.nozzle_flow_mismatch(blocker.expected === 'high_flow', blocker.actual === 'high_flow');
     case 'plate_type_mismatch':
       return t.plate_type_mismatch(
         plateTypeLabel(blocker.expected ?? '?'),

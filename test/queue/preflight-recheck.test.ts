@@ -67,6 +67,7 @@ function statusReport(patch: Record<string, unknown> = {}) {
       gcode_state: 'IDLE',
       sdcard: true,
       nozzle_diameter: 0.4,
+      nozzle_type: 'HS01',
       ams: amsWith(
         [{ id: '0', tray_type: 'PLA', tray_color: 'FFFFFFFF', tray_info_idx: 'GFA00', state: 11 }],
         '1',
@@ -158,6 +159,7 @@ function addJob(
     filaments?: ParsedFilament[];
     plateType?: string | null;
     nozzleDiameter?: number | null;
+    nozzleFlow?: 'standard' | 'high_flow' | null;
     printerModelId?: string | null;
     printerModel?: string | null;
   } = {},
@@ -171,6 +173,7 @@ function addJob(
       printerModelId: overrides.printerModelId === undefined ? 'N7' : overrides.printerModelId,
       printerModel: overrides.printerModel === undefined ? 'Bambu Lab P2S' : overrides.printerModel,
       nozzleDiameter: overrides.nozzleDiameter === undefined ? 0.4 : overrides.nozzleDiameter,
+      nozzleFlow: overrides.nozzleFlow === undefined ? 'standard' : overrides.nozzleFlow,
       plateType: overrides.plateType === undefined ? 'textured_plate' : overrides.plateType,
       filaments: overrides.filaments ?? [WHITE_PLA],
     },

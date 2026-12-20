@@ -80,6 +80,9 @@ export async function queueSavedThreeMf({
         weightGrams: chosen.weight_grams,
         plateType: chosen.plate_type,
         nozzleDiameter: chosen.nozzle_diameter ?? parsed.nozzle_diameter,
+        // The plate's own word, the project's only where the plate says nothing (the parser's rule): never the
+        // project's kind over a plate that names another or none clearly.
+        nozzleFlow: chosen.nozzle_flow,
         printerModelId: chosen.printer_model_id ?? parsed.printer_model_id,
         printerModel: parsed.printer_model,
         md5: chosen.md5,
@@ -92,6 +95,40 @@ export async function queueSavedThreeMf({
     if (thumbnailPath) files.removeFile(thumbnailPath);
     throw err;
   }
+}
+
+/**
+ * The jobs from before the bridge read the kind of nozzle from the file (migration 0024): the file of every job
+ * that has not ended and says no kind is read once more, and the kind its plate names is filled in. Run once at
+ * the start of the bridge, before anything looks at the queue – without it such a job would wait blocked
+ * (`nozzle_flow_unknown_in_file`) until it is uploaded again, though its file says what it is for. A job whose
+ * file is gone or cannot be read, or says no clear kind, stays as it is, blocked. Never throws; returns how many
+ * jobs it filled in. Later starts find nothing to do: a job added since has its kind from the intake.
+ */
+export async function backfillNozzleFlow({
+  queue,
+  files,
+  log,
+  parse = parseThreeMf,
+}: {
+  queue: Pick<QueueService, 'openJobs' | 'fillNozzleFlow'>;
+  files: Pick<JobFileStore, 'resolvePath'>;
+  log: Logger;
+  parse?: typeof parseThreeMf;
+}): Promise<number> {
+  let filled = 0;
+  for (const job of queue.openJobs()) {
+    if (job.nozzleFlow !== null) continue;
+    try {
+      const parsed = await parse(files.resolvePath(job.filePath));
+      const flow = parsed.plates.find((plate) => plate.index === job.plate)?.nozzle_flow ?? null;
+      if (flow !== null && queue.fillNozzleFlow(job.id, flow)) filled += 1;
+    } catch (err) {
+      log.warn('The kind of nozzle of a job could not be read from its file again', { job: job.id, err });
+    }
+  }
+  if (filled > 0) log.info('Read the kind of nozzle of the jobs from before it was kept', { jobs: filled });
+  return filled;
 }
 
 /**
@@ -127,6 +164,7 @@ export function evaluateJobReleasePreflight(
         printer_model_id: job.printerModelId,
         printer_model: job.printerModel,
         nozzle_diameter: job.nozzleDiameter,
+        nozzle_flow: job.nozzleFlow,
         plate_type: job.plateType,
         filaments: job.filaments,
       },

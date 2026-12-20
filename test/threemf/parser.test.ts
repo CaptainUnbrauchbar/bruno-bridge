@@ -121,6 +121,8 @@ describe('parseThreeMf', () => {
       printer_model_id: 'N7',
       printer_model: 'Bambu Lab P2S',
       nozzle_diameter: 0.4,
+      // This file says nothing of the kind of nozzle, as one of a slicer from before the nozzle types.
+      nozzle_flow: null,
       slicer_version: '02.05.04.00',
       plates: [
         {
@@ -133,6 +135,7 @@ describe('parseThreeMf', () => {
           weight_grams: 14.25,
           plate_type: 'textured_plate',
           nozzle_diameter: 0.4,
+          nozzle_flow: null,
           printer_model_id: 'N7',
           support_used: false,
           has_thumbnail: true,
@@ -227,6 +230,81 @@ describe('parseThreeMf', () => {
       ],
     });
     expect(await extractThreeMfThumbnail(file, 2)).toEqual(TINY_PNG);
+  });
+
+  describe('the kind of nozzle', () => {
+    /** A sliced file of one plate with what its plate and its project settings say of the nozzle. */
+    const sliced = (plateLines: string[], project: Record<string, unknown> = {}) => {
+      const gcode = Buffer.from('; plate 1\nG28\n');
+      return writeTempFile(
+        `nozzle-${Math.random().toString(36).slice(2)}.gcode.3mf`,
+        buildZip([
+          { name: 'Metadata/plate_1.gcode', data: gcode },
+          {
+            name: 'Metadata/project_settings.config',
+            data: JSON.stringify({ printer_model: 'Bambu Lab P2S', nozzle_diameter: ['0.8'], ...project }),
+          },
+          {
+            name: 'Metadata/slice_info.config',
+            data: [
+              '<?xml version="1.0" encoding="UTF-8"?>',
+              '<config>',
+              '  <plate>',
+              '    <metadata key="index" value="1"/>',
+              '    <metadata key="nozzle_diameters" value="0.8"/>',
+              ...plateLines,
+              '  </plate>',
+              '</config>',
+            ].join('\n'),
+          },
+        ]),
+      );
+    };
+    const filament = (volumeType: string) =>
+      `    <filament id="1" tray_info_idx="GFA00" type="PLA" color="#FFFFFF" used_m="1.0" used_g="3.0" volume_type="${volumeType}"/>`;
+    const plain =
+      '    <filament id="1" tray_info_idx="GFA00" type="PLA" color="#FFFFFF" used_m="1.0" used_g="3.0"/>';
+
+    it('is the one its plate names, as OrcaSlicer writes a file for a high-flow nozzle', async () => {
+      const parsed = await parseThreeMf(
+        sliced(
+          [
+            '    <metadata key="nozzle_volume_type" value="1"/>',
+            filament('High Flow'),
+            '    <nozzle id="0" extruder_id="1" nozzle_diameter="0.8" volume_type="High Flow"/>',
+          ],
+          { nozzle_volume_type: ['High Flow'], default_nozzle_volume_type: ['Standard'] },
+        ),
+      );
+
+      expect(parsed.plates[0]).toMatchObject({ nozzle_diameter: 0.8, nozzle_flow: 'high_flow' });
+      expect(parsed.nozzle_flow).toBe('high_flow');
+    });
+
+    it("is the project's for a plate that says nothing, and unknown when neither says", async () => {
+      const byProject = await parseThreeMf(sliced([plain], { nozzle_volume_type: ['Standard'] }));
+      const silent = await parseThreeMf(sliced([plain]));
+
+      expect(byProject.plates[0]!.nozzle_flow).toBe('standard');
+      expect(silent.plates[0]!.nozzle_flow).toBeNull();
+      expect(silent.nozzle_flow).toBeNull();
+    });
+
+    it("is never the project's over a plate that names another kind, or none clearly", async () => {
+      const standardProject = { nozzle_volume_type: ['Standard'] };
+      const other = await parseThreeMf(sliced([filament('High Flow')], standardProject));
+      const hybrid = await parseThreeMf(sliced([filament('Hybrid')], standardProject));
+      const mixed = await parseThreeMf(
+        sliced(
+          ['    <metadata key="nozzle_volume_type" value="0"/>', filament('High Flow')],
+          standardProject,
+        ),
+      );
+
+      expect(other.plates[0]!.nozzle_flow).toBe('high_flow');
+      expect(hybrid.plates[0]!.nozzle_flow).toBeNull();
+      expect(mixed.plates[0]!.nozzle_flow).toBeNull();
+    });
   });
 
   it('handles an OrcaSlicer single-plate upload of plate 2 when thumbnails of all plates are present (spike A)', async () => {

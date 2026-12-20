@@ -199,7 +199,12 @@ export async function parseThreeMf(filePath: string): Promise<ParsedThreeMf> {
             MAX_METADATA_BYTES,
           ),
         )
-      : { printer_model: null, nozzle_diameter: null, plate_type: null };
+      : {
+          printer_model: null,
+          nozzle_diameter: null,
+          nozzle_flow: { said: false, flow: null },
+          plate_type: null,
+        };
 
     const plateIndices = [...gcodePlates.keys()].sort((a, b) => a - b);
     const plates: ParsedPlate[] = [];
@@ -237,6 +242,10 @@ export async function parseThreeMf(filePath: string): Promise<ParsedThreeMf> {
         plate_type: plateJson?.plate_type ?? modelPlate?.plate_type ?? projectSettings.plate_type ?? null,
         nozzle_diameter:
           slicePlate.nozzle_diameter ?? plateJson?.nozzle_diameter ?? projectSettings.nozzle_diameter ?? null,
+        // What the plate says of its nozzle counts, also when it is nothing clear; the project's settings only
+        // for a plate that says nothing.
+        nozzle_flow: (slicePlate.nozzle_flow.said ? slicePlate.nozzle_flow : projectSettings.nozzle_flow)
+          .flow,
         printer_model_id: slicePlate.printer_model_id,
         support_used: slicePlate.support_used,
         has_thumbnail: thumbnailEntry !== null,
@@ -255,6 +264,7 @@ export async function parseThreeMf(filePath: string): Promise<ParsedThreeMf> {
       printer_model: projectSettings.printer_model,
       nozzle_diameter:
         plates.find((p) => p.nozzle_diameter !== null)?.nozzle_diameter ?? projectSettings.nozzle_diameter,
+      nozzle_flow: projectSettings.nozzle_flow.flow,
       slicer_version: sliceInfo.slicer_version,
       plates,
     };

@@ -343,6 +343,7 @@ export function startInputForJob(
     | 'printerModelId'
     | 'printerModel'
     | 'nozzleDiameter'
+    | 'nozzleFlow'
     | 'plateType'
     | 'filaments'
     | 'printMapping'
@@ -363,6 +364,7 @@ export function startInputForJob(
       printer_model_id: job.printerModelId,
       printer_model: job.printerModel,
       nozzle_diameter: job.nozzleDiameter,
+      nozzle_flow: job.nozzleFlow,
       plate_type: job.plateType,
       filaments: job.filaments,
     },

@@ -117,6 +117,7 @@ export function serializeJob(
     weight_grams: job.weightGrams,
     plate_type: job.plateType,
     nozzle_diameter: job.nozzleDiameter,
+    nozzle_flow: job.nozzleFlow,
     printer_model_id: job.printerModelId,
     printer_model: job.printerModel,
     md5: job.md5,

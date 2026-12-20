@@ -1,12 +1,14 @@
 // Pure parsers for the metadata files inside a `.gcode.3mf` archive (no ZIP, no filesystem, no Hono):
-//   - Metadata/slice_info.config      (XML: plates, time, weight, printer_model_id, nozzle_diameters, filaments, objects)
+//   - Metadata/slice_info.config      (XML: plates, time, weight, printer_model_id, nozzle_diameters, the kind of
+//                                      nozzle, filaments, objects)
 //   - Metadata/model_settings.config  (XML: per-plate name, bed_type, thumbnail_file)
-//   - Metadata/project_settings.config (JSON: printer_model, nozzle_diameter, curr_bed_type)
+//   - Metadata/project_settings.config (JSON: printer_model, nozzle_diameter, nozzle_volume_type, curr_bed_type)
 //   - Metadata/plate_N.json           (JSON: bed_type, nozzle_diameter, bbox_objects)
 //   - Metadata/plate_N.gcode.md5      (text: 32 hex digits)
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { validationError } from '../../lib/errors.ts';
 import { normalizePlateType } from '../../shared/plate.ts';
+import type { NozzleFlow } from '../../shared/printer.ts';
 import type { ParsedFilament } from '../../shared/threemf.ts';
 
 export type SliceObjectInfo = {
@@ -15,10 +17,18 @@ export type SliceObjectInfo = {
   skipped: boolean;
 };
 
+/**
+ * What a file says of the kind of nozzle it is sliced for. `said: false`: nothing at all (a file of a slicer from
+ * before the nozzle types). `flow: null` with `said`: something else than one clear kind – a kind the bridge does not
+ * print with, or statements that differ.
+ */
+export type NozzleFlowSaid = { said: boolean; flow: NozzleFlow | null };
+
 export type SlicePlateInfo = {
   index: number;
   printer_model_id: string | null;
   nozzle_diameter: number | null;
+  nozzle_flow: NozzleFlowSaid;
   prediction_seconds: number | null;
   weight_grams: number | null;
   support_used: boolean | null;
@@ -41,6 +51,7 @@ export type ModelPlateSettings = {
 export type ProjectSettings = {
   printer_model: string | null;
   nozzle_diameter: number | null;
+  nozzle_flow: NozzleFlowSaid;
   plate_type: string | null;
 };
 
@@ -56,7 +67,7 @@ export type PlateJsonInfo = {
   bbox_objects: PlateBboxObject[];
 };
 
-const ARRAY_TAGS = new Set(['plate', 'metadata', 'filament', 'object', 'header_item']);
+const ARRAY_TAGS = new Set(['plate', 'metadata', 'filament', 'nozzle', 'object', 'header_item']);
 const DISALLOWED_XML_DECLARATION = /<!\s*(DOCTYPE|ENTITY)\b/i;
 
 const xmlParser = new XMLParser({
@@ -121,6 +132,44 @@ function parseNozzleDiameter(raw: string | undefined): number | null {
     if (n !== null) return n;
   }
   return null;
+}
+
+/**
+ * The kind of nozzle a file is sliced for, as OrcaSlicer and Bambu Studio write it (OrcaSlicer 2.5.4, read from a
+ * file of its command line and from its source for the numbers): in words – `Standard`, `High Flow`, and `Hybrid`,
+ * `TPU High Flow`, `E3D High Flow`, `Extra High Flow` for kinds the bridge does not print with – and as the number
+ * of the same list (0 standard, 1 high flow, 2 hybrid, 3 TPU high flow, 5 E3D high flow, 6 extra high flow; "these
+ * values are serialized as raw ints in 3mf plate metadata").
+ */
+const FLOW_WORDS: Record<string, NozzleFlow> = { standard: 'standard', 'high flow': 'high_flow' };
+const FLOW_NUMBERS: Record<string, NozzleFlow> = { '0': 'standard', '1': 'high_flow' };
+
+/**
+ * One kind of nozzle out of everything a file says about it: the kind when every statement names the same one of
+ * the two the bridge prints with, else none. A file for two kinds, for a kind of its own (a hybrid extruder, a TPU
+ * high-flow nozzle) or with a word nobody knows is a file for no nozzle of this printer.
+ */
+function oneNozzleFlow(statements: readonly (NozzleFlow | null)[]): NozzleFlowSaid {
+  if (statements.length === 0) return { said: false, flow: null };
+  const [first] = statements;
+  return { said: true, flow: first != null && statements.every((flow) => flow === first) ? first : null };
+}
+
+const NO_NOZZLE_FLOW: NozzleFlowSaid = { said: false, flow: null };
+
+/** The kind a text names in words (`High Flow`); an empty text names none, an unknown word no kind. */
+function flowInWords(raw: unknown): (NozzleFlow | null)[] {
+  if (typeof raw !== 'string' || raw.trim() === '') return [];
+  return [FLOW_WORDS[raw.trim().toLowerCase()] ?? null];
+}
+
+/** The kinds a text names as numbers, one per nozzle (`0`, `1 1`). */
+function flowsInNumbers(raw: unknown): (NozzleFlow | null)[] {
+  if (typeof raw !== 'string') return [];
+  return raw
+    .split(/[\s,;]+/)
+    .filter((part) => part !== '')
+    .map((part) => FLOW_NUMBERS[part] ?? null);
 }
 
 function parseBooleanString(value: string | undefined): boolean | null {
@@ -237,10 +286,21 @@ export function parseSliceInfoXml(xml: string, entryName = 'Metadata/slice_info.
       });
     }
 
+    // The kind of nozzle, wherever the plate says it: as numbers for the plate (`nozzle_volume_type`, one per
+    // nozzle), in words per filament and per nozzle (`volume_type`). All of them have to agree.
+    const nozzleNodes = Array.isArray(plateNode.nozzle) ? plateNode.nozzle : [];
+    const nozzleFlow = oneNozzleFlow([
+      ...flowsInNumbers(meta.get('nozzle_volume_type')),
+      ...[...filamentNodes, ...nozzleNodes].flatMap((node) =>
+        isRecord(node) ? flowInWords(attr(node, 'volume_type')) : [],
+      ),
+    ]);
+
     plates.set(index, {
       index,
       printer_model_id: nonEmpty(meta.get('printer_model_id')),
       nozzle_diameter: parseNozzleDiameter(meta.get('nozzle_diameters')),
+      nozzle_flow: nozzleFlow,
       prediction_seconds: predictionRaw === null ? null : Math.round(predictionRaw),
       weight_grams: parseNonNegativeNumber(meta.get('weight')),
       support_used: parseBooleanString(meta.get('support_used')),
@@ -281,7 +341,12 @@ export function parseProjectSettingsJson(
   text: string,
   entryName = 'Metadata/project_settings.config',
 ): ProjectSettings {
-  const empty: ProjectSettings = { printer_model: null, nozzle_diameter: null, plate_type: null };
+  const empty: ProjectSettings = {
+    printer_model: null,
+    nozzle_diameter: null,
+    nozzle_flow: NO_NOZZLE_FLOW,
+    plate_type: null,
+  };
   const trimmed = text.trim();
   if (trimmed === '' || !trimmed.startsWith('{')) return empty;
 
@@ -308,8 +373,22 @@ export function parseProjectSettingsJson(
   }
   const plateType =
     typeof parsed.curr_bed_type === 'string' ? normalizePlateType(parsed.curr_bed_type) : null;
+  // One word per nozzle (`["High Flow"]`); a list with anything that is no text says nothing clear.
+  const types = Array.isArray(parsed.nozzle_volume_type)
+    ? parsed.nozzle_volume_type
+    : parsed.nozzle_volume_type === undefined
+      ? []
+      : [parsed.nozzle_volume_type];
+  const nozzleFlow = oneNozzleFlow(
+    types.flatMap((type): (NozzleFlow | null)[] => (typeof type === 'string' ? flowInWords(type) : [null])),
+  );
 
-  return { printer_model: printerModel, nozzle_diameter: nozzle, plate_type: plateType };
+  return {
+    printer_model: printerModel,
+    nozzle_diameter: nozzle,
+    nozzle_flow: nozzleFlow,
+    plate_type: plateType,
+  };
 }
 
 function parseBbox(value: unknown): [number, number, number, number] | null {

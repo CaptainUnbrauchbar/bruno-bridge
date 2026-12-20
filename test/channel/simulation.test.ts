@@ -131,6 +131,7 @@ function mockHardware() {
       md5: '6C196557369032C6C4DD846594A41BD5',
       printerModelId: 'N7',
       nozzleDiameter: 0.4,
+      nozzleFlow: 'standard',
       plateType: 'textured_plate',
       estimatedTimeSeconds: 600,
       filaments: [

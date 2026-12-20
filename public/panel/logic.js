@@ -1862,6 +1862,7 @@ export function recheckKey(snapshot) {
   return JSON.stringify([
     snapshot?.plate?.type ?? null,
     snapshot?.nozzle_diameter ?? null,
+    snapshot?.nozzle_flow ?? null,
     [...units]
       .sort((a, b) => (a.id ?? 0) - (b.id ?? 0))
       .map((unit) => [

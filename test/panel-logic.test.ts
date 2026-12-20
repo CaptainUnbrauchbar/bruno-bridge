@@ -1316,6 +1316,8 @@ describe('running the queue from the panel', () => {
       recheckKey({ ...snap([tray(0), tray(1)]), plate: { type: 'cool_plate', state: 'clear' } }),
     ).not.toBe(key);
     expect(recheckKey({ ...snap([tray(0), tray(1)]), nozzle_diameter: 0.6 })).not.toBe(key);
+    // The kind of nozzle, standard or high flow, is one too: a job for the other kind is blocked.
+    expect(recheckKey({ ...snap([tray(0), tray(1)]), nozzle_flow: 'high_flow' })).not.toBe(key);
     // The plate's state is not an input of the re-check.
     expect(recheckKey({ ...snap([tray(0), tray(1)]), plate: { state: 'occupied' } })).toBe(key);
     expect(recheckKey(null)).toBe(recheckKey({}));
