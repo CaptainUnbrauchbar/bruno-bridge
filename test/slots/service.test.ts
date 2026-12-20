@@ -365,6 +365,53 @@ describe('refusals of an assignment', () => {
   });
 });
 
+describe('the holder’s spool moving to an AMS slot', () => {
+  it('resets the external holder in the background, never for a move onto the holder', async () => {
+    const clear = vi.fn(() => Promise.resolve({ status: 'cleared' as const, at: '2026-12-18T12:00:03Z' }));
+    const { log, lines } = capturingLogger();
+    const { service, events } = await setup({ clear, log });
+    await service.assign(at(255, 254), PETG);
+    expect(clear).not.toHaveBeenCalled();
+
+    const moved = await service.assign(at(0, 0), PETG);
+    expect(moved.slot.assignment?.spool_id).toBe(PETG);
+    expect(events.at(-2)).toMatchObject({ kind: 'released', ams_id: 255, tray_id: 254, reason: 'moved' });
+    expect(clear).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lines.some((line) => line.msg.includes('Reset the external holder after its spool moved'))).toBe(
+      true,
+    );
+
+    // Back onto the holder: it is written with the spool, nothing to reset.
+    await service.assign(at(255, 254), PETG);
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the move when the reset is refused or not confirmed, and only logs it', async () => {
+    const { log, lines } = capturingLogger();
+    const refused = await setup({
+      clear: () => Promise.reject(conflict((m) => m.slots.externalPrinting)),
+      log,
+    });
+    await refused.service.assign(at(255, 254), PETG);
+    const result = await refused.service.assign(at(0, 0), PETG);
+    expect(result.slot.assignment?.spool_id).toBe(PETG);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(lines.find((line) => line.msg.includes('Kept the external holder as it is'))).toMatchObject({
+      spool_id: PETG,
+      reason: 'conflict',
+    });
+    expect(refused.service.list().slots.find((slot) => slot.external)?.assignment).toBeNull();
+
+    const ignored = await setup({
+      clear: () => Promise.resolve({ status: 'not_confirmed' as const, at: null }),
+    });
+    await ignored.service.assign(at(255, 254), PETG);
+    expect((await ignored.service.assign(at(0, 0), PETG)).slot.assignment?.spool_id).toBe(PETG);
+  });
+});
+
 describe('releasing', () => {
   it('forgets the assignment and sends nothing to the printer', async () => {
     const { service, calls, events } = await setup();

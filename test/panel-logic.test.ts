@@ -80,6 +80,7 @@ import {
   releaseReasonText,
   releaseConfirmText,
   releaseDoneText,
+  holderShowsFilament,
   releaseBody,
   releaseRefusal,
   refusedReleaseJob,
@@ -1359,6 +1360,16 @@ describe('the spools in the slots (AP-33)', () => {
     expect(releaseDoneText({ printer_reset: { status: 'not_sent', at: null } }, TEXTS.de)).toContain(
       'nicht erreichbar',
     );
+    // "Clear holder" without an assignment.
+    expect(releaseDoneText({ printer_reset: { status: 'cleared', at: null } }, t, true)).toBe(
+      'External holder cleared.',
+    );
+    expect(releaseDoneText({ printer_reset: { status: 'already_empty', at: null } }, TEXTS.de, true)).toBe(
+      'Externer Halter geleert.',
+    );
+    expect(releaseDoneText({ printer_reset: { status: 'not_confirmed', at: null } }, t, true)).toContain(
+      'still shows the filament',
+    );
   });
 
   it('find a slot, name it and normalise materials as the bridge writes them', () => {
@@ -1410,6 +1421,7 @@ describe('the spools in the slots (AP-33)', () => {
         enabled: true,
         reason: null,
         release: false,
+        clear: false,
       });
       const assigned = slot({ assignment: { spool_id: 2, source: 'manual', cali_idx: 1 } });
       expect(slotActions(assigned, ready).release).toBe(true);
@@ -1439,6 +1451,7 @@ describe('the spools in the slots (AP-33)', () => {
         enabled: false,
         reason: 'printer_offline',
         release: true,
+        clear: false,
       });
       expect(slotActions(slot(), { ...ready, appConfigured: false }).reason).toBe('app_off');
       expect(slotActions(slot(), { ...ready, appConfigured: null }).enabled).toBe(true);
@@ -1447,6 +1460,35 @@ describe('the spools in the slots (AP-33)', () => {
         reason: 'slots_off',
       });
       expect(slotActions(null, ready).primary).toBeNull();
+    });
+
+    it('offers "Clear holder" while the external holder reports a material, with or without an assignment', () => {
+      const external = slot({ ams_id: 255, tray_id: 254, external: true, present: null, state: null });
+      expect(holderShowsFilament(external)).toBe(true);
+      expect(slotActions(external, ready)).toMatchObject({ release: true, clear: true });
+      const assigned = { ...external, assignment: { spool_id: 2, source: 'manual', cali_idx: 1 } };
+      expect(slotActions(assigned, ready)).toMatchObject({ release: true, clear: true });
+      // Without the printer too: the bridge says why it cannot (and forgets an assignment all the same).
+      expect(slotActions(external, { ...ready, reachable: false })).toMatchObject({
+        release: true,
+        clear: true,
+      });
+      const empty = {
+        ...external,
+        reported: { tray_type: null, bambu: null, tray_uuid: null, cali_idx: null },
+      };
+      expect(holderShowsFilament(empty)).toBe(false);
+      expect(slotActions(empty, ready)).toMatchObject({ release: false, clear: false });
+      expect(slotActions({ ...empty, assignment: assigned.assignment }, ready)).toMatchObject({
+        release: true,
+        clear: false,
+      });
+      expect(slotActions({ ...external, reported: null }, ready)).toMatchObject({
+        release: false,
+        clear: false,
+      });
+      // An AMS slot reports its spool by itself: never "Clear holder".
+      expect(holderShowsFilament(slot())).toBe(false);
     });
 
     it('treats the external holder without sensor checks, but not while it feeds', () => {
@@ -1471,6 +1513,7 @@ describe('the spools in the slots (AP-33)', () => {
         enabled: false,
         reason: null,
         release: true,
+        clear: false,
       });
       // Not yet assigned by the watcher: the bridge takes only the spool with the slot's ID, never writes it.
       expect(slotActions(slot({ reported: bambu, in_use: true }), ready)).toMatchObject({

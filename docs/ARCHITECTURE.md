@@ -1892,8 +1892,9 @@ when they need it. Read the section of the area you change; keep it current in t
       material nor a filament ID (10 s). Nothing is sent to a holder that reports empty already (`already_empty`).
       **Refused** (409, the assignment stays, `requireClearableExternalHolder`, shared with the mock) – deny by
       default: only in a known idle state (idle, finished, failed). So never during a print (preparing, printing,
-      paused; `externalPrinting`: remove the assignment after the print), whichever slot it feeds from – a print
-      started from the screen or a slicer may use the holder later – never in a state the bridge does not know
+      paused; `externalPrinting`: remove the assignment or clear the holder after the print), whichever slot it
+      feeds from – a print started from the screen or a slicer may use the holder later – never in a state the
+      bridge does not know
       (`unknown`: an unnamed `gcode_state` such as INIT, or none; `externalStateUnknown`), never while the printer
       feeds from the holder (loaded; `externalLoaded`: unload first), never during a filament change or while another
       command waits. In the seconds after a reconnect, before the printer has reported the slots, it is refused with
@@ -1902,7 +1903,15 @@ when they need it. Read the section of the area you change; keep it current in t
       connection, a failed publish) is logged with what the holder still shows and answered `not_confirmed`; the
       bridge never sends it again by itself. A printer that is unreachable or silent (no report within 10 s), or
       whose report does not name the holder, gets nothing (`not_sent`). **In both cases the assignment is forgotten
-      all the same**; `printer_reset` in the answer says how it ended, and the panel and the app say so. **Sources of the values:** the
+      all the same**; `printer_reset` in the answer says how it ended, and the panel and the app say so.
+      **Clear holder** (to-do `external-holder-reset-without-assignment`): the panel's slot details and the app's slot
+      sheet offer the same `DELETE` as "Clear holder" / "Halter leeren" whenever the external holder reports a
+      material, with or without an assignment (without one: a calm secondary button and its own confirm text, "only
+      the printer's setting"; the bridge's refusals show as it words them). **After a move:** when the holder's
+      spool is assigned to an AMS slot (the holder's assignment ends with `moved` – through the API, a scan or the
+      watcher), the slot service resets the holder in the background by the same rules; the assignment is done first
+      and never fails because of it, and a refusal (a print, an unknown state, a command waiting), a printer out of
+      sight or `not_confirmed` is only logged. **Sources of the values:** the
       reset Bambu Studio sends for a position (its AMS material settings' "Reset", and its own reset of a holder
       with an unknown preset: empty `tray_info_idx`, `setting_id` and `tray_type`, colour `FFFFFF00` or `FFFFFFFF`,
       temperatures 0 – read as protocol facts only, AGPL, no code taken), and the empty external tray OpenBambuAPI

@@ -15,6 +15,9 @@
 //     state and does not feed from the holder; 503 and nothing forgotten in the seconds after a reconnect
 //     (`awaiting_slots`, try again). A printer that is unreachable or silent, or does not show the holder empty, does
 //     not keep the assignment: the answer says so (`printer_reset`).
+//   - When the holder's spool is assigned to an AMS slot (it moves, `moved`, through the API, a scan or the watcher),
+//     the holder is reset in the background by the same rules; the assignment never fails because of it, and a
+//     refusal or `not_confirmed` is only logged.
 //   - The load window after an NFC scan (../spool-load/) assigns through `assign` too, with the source `scan`: the
 //     same rules, the same write.
 //   - The feed check and the re-read of an AMS slot go through the control service (`checkSlotFeed`, `rereadSlot`).
@@ -341,6 +344,32 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       reason: null,
     });
     refreshSpools();
+    // The holder's spool went into an AMS slot: the holder, which has no sensor, would keep its values.
+    if (moved && isExternal(moved.ams_id, moved.tray_id) && !isExternal(row.ams_id, row.tray_id)) {
+      resetHolderAfterMove(moved.spool_id);
+    }
+  }
+
+  /**
+   * Resets the external holder in the background after its spool was assigned to an AMS slot (`moved`), by the rules
+   * of its release (`clearExternalHolder`). The assignment is done and never fails because of it: a refusal (a print,
+   * an unknown state, the holder loaded, a command waiting), a printer out of sight and `not_confirmed` are logged.
+   */
+  function resetHolderAfterMove(spoolId: number): void {
+    if (options.readOnly) return;
+    void control.clearExternalHolder().then(
+      (cleared) => {
+        if (cleared.status === 'cleared') {
+          log.info('Reset the external holder after its spool moved to an AMS slot', { spool_id: spoolId });
+        }
+      },
+      (error: unknown) => {
+        log.info('Kept the external holder as it is after its spool moved to an AMS slot', {
+          spool_id: spoolId,
+          reason: error instanceof AppError ? error.code : 'unknown',
+        });
+      },
+    );
   }
 
   /**
