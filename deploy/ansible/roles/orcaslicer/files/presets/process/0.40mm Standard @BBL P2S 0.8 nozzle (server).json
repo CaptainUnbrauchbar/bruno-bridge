@@ -1,0 +1,8 @@
+{
+  "type": "process",
+  "from": "User",
+  "name": "0.40mm Standard @BBL P2S 0.8 nozzle (server)",
+  "inherits": "0.40mm Standard @BBL P2S 0.8 nozzle",
+  "version": "2.5.4.0",
+  "enable_support": "0"
+}

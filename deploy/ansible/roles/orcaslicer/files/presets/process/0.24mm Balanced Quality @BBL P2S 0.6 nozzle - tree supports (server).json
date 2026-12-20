@@ -1,0 +1,9 @@
+{
+  "type": "process",
+  "from": "User",
+  "name": "0.24mm Balanced Quality @BBL P2S 0.6 nozzle - tree supports (server)",
+  "inherits": "0.24mm Balanced Quality @BBL P2S 0.6 nozzle",
+  "version": "2.5.4.0",
+  "enable_support": "1",
+  "support_type": "tree(auto)"
+}

@@ -266,7 +266,8 @@ interface with the bridge (paths, `job.json`, exit codes) is in `docs/ARCHITECTU
   again. 642 MB. `resources/profiles/BBL/machine_full/Bambu Lab P2S.json` with the model id `N7`
   (`orcaslicer_machine_full`), which the command line misses since 2.5. `/opt/orcaslicer/current` links the version.
 - `/var/lib/bruno-slicer` (root:`bruno-slicer`, 0755) with `base/{machine,process,filament}` (root:`bruno-slicer`,
-  0750; the presets of `files/presets/`, 0640, and any other file there removed), `work` (`bruno`:`bruno-slicer`,
+  0750; the presets of `files/presets/` – OrcaSlicer's own for the P2S per nozzle: eight printer and 28 process
+  presets –, 0640, and any other file there removed), `work` (`bruno`:`bruno-slicer`,
   2750), `profiles/{machine,process,filament}` (the admin's, group `bruno-slicer`, 2750) and `profiles.git` (the
   admin's, 0700): a bare repository with the branch `main`, whose `pre-receive` and `post-receive` hooks (root's,
   copies of `files/profiles-hook`) refuse an unsafe push and export the usable presets into `profiles/`, naming
@@ -299,7 +300,9 @@ No sudoers entry: the bridge's unit cannot use sudo and does not need to. The sp
 
 **A new OrcaSlicer version**, always together with the desktop: change `orcaslicer_version` and `orcaslicer_sha256`
 in `roles/orcaslicer/defaults/main.yml`, check that the system presets the base presets inherit still exist under
-the same names (`resources/profiles/BBL/process/` of OrcaSlicer's repository at the release tag) and whether
+the same names and whether the P2S got new ones (`resources/profiles/BBL/process/` and `machine/` of OrcaSlicer's
+repository at the release tag; the lists are in `docs/ARCHITECTURE.md`, "Slicing on the server", and in the role's
+test `BasePresets`) and whether
 `machine_full` is still missing, run `--tags orcaslicer`, slice with each base preset (below), then remove the old
 `/opt/orcaslicer/<version>` by hand. The base presets' `version` field (`2.5.4.0`) only has to be present.
 
@@ -316,11 +319,34 @@ delete the sync tool's mirror on the desktop, which rebuilds it on top of the se
 W=/var/lib/bruno-slicer/work/manual-test-1
 sudo -u bruno mkdir -p $W/in
 sudo -u bruno cp model.stl $W/in/model.stl        # any small STL readable by bruno
-echo '{"model":"model.stl","machine":"P2S 0.4 nozzle (server).json","process":"0.20mm Standard - Standard speed.json","filament":"filament.json"}' | sudo -u bruno tee $W/in/job.json
+echo '{"model":"model.stl","machine":"P2S 0.4 nozzle (server).json","process":"0.20mm Standard @BBL P2S (server).json","filament":"filament.json"}' | sudo -u bruno tee $W/in/job.json
 echo '{"type":"filament","from":"User","name":"PCTG test","inherits":"Generic PCTG @BBL P2S","version":"2.5.4.0","filament_id":"GFG97"}' | sudo -u bruno tee $W/in/filament.json
 sudo -u bruno systemctl start --wait bruno-slicer@manual-test-1.service
 sudo cat $W/out/exit_code $W/out/run.log          # 0, and the time and memory peak
 sudo -u bruno rm -r $W
+```
+
+**Slice with every base preset** (after a change to `files/presets/` or a new OrcaSlicer version; about two
+minutes): each process preset once with the standard and once with the high-flow printer preset of its nozzle.
+Every line must begin with `0`, name the nozzle of the preset as `nozzle_diameters` and say `nozzle_volume_type`
+`0` with a standard and `1` with an `HF` printer preset:
+
+```sh
+B=/var/lib/bruno-slicer/base
+W=/var/lib/bruno-slicer/work/manual-test-2
+for p in $B/process/*.json; do
+  process=$(basename "$p")
+  d=$(printf '%s' "$process" | sed -n 's/.*@BBL P2S \([0-9.]*\) nozzle.*/\1/p'); d=${d:-0.4}
+  f="Generic PLA @BBL P2S"; [ "$d" = 0.2 ] && f="$f 0.2 nozzle"
+  for machine in "P2S $d nozzle (server).json" "P2S $d nozzle HF (server).json"; do
+    sudo -u bruno mkdir -p $W/in && sudo -u bruno cp model.stl $W/in/model.stl
+    printf '{"model":"model.stl","machine":"%s","process":"%s","filament":"filament.json"}' "$machine" "$process" | sudo -u bruno tee $W/in/job.json >/dev/null
+    printf '{"type":"filament","from":"User","name":"PLA test","inherits":"%s","version":"2.5.4.0","filament_id":"GFL99"}' "$f" | sudo -u bruno tee $W/in/filament.json >/dev/null
+    sudo -u bruno systemctl start --wait bruno-slicer@manual-test-2.service
+    echo "$(sudo cat $W/out/exit_code) $machine + $process: $(sudo python3 -I -c 'import re,sys,zipfile; print(*re.findall(r"nozzle_(?:diameters|volume_type). value=.[0-9.]+", zipfile.ZipFile(sys.argv[1]).read("Metadata/slice_info.config").decode()))' $W/out/model.gcode.3mf 2>&1 | tail -1)"
+    sudo -u bruno rm -r $W
+  done
+done
 ```
 
 **Try the memory limit:** `sudo systemctl edit bruno-slicer@.service` with `[Service]` and

@@ -461,30 +461,46 @@ when they need it. Read the section of the area you change; keep it current in t
     `resources/printers/bambu_filament_ids.json`. The role adds `resources/profiles/BBL/machine_full/Bambu Lab
     P2S.json` with the model id `N7`, which the command line misses since the profiles are packed into `.opc` files
     (spike D). **A new version:** change `orcaslicer_version` and `orcaslicer_sha256` (the digest GitHub lists for
-    the AppImage asset) in `roles/orcaslicer/defaults/main.yml` when the desktop moves, check that the twelve system
-    presets below still exist under the same names (`resources/profiles/BBL/process/` at the release tag), run
-    `--tags orcaslicer`, slice each base preset once, then remove the old version folder by hand.
+    the AppImage asset) in `roles/orcaslicer/defaults/main.yml` when the desktop moves, check that the system
+    presets below still exist under the same names and whether the P2S got new ones (`resources/profiles/BBL/process/`
+    and `machine/` at the release tag: a server preset that inherits a name OrcaSlicer no longer has fails with -5),
+    run `--tags orcaslicer`, slice each base preset once, then remove the old version folder by hand.
   - **Accounts:** OrcaSlicer runs as `orca` (system, no login); the group `bruno-slicer` holds `bruno` and `orca`.
   - **`/var/lib/bruno-slicer/base/{machine,process,filament}/`**: the base presets, versioned in
-    `roles/orcaslicer/files/presets/` (root:`bruno-slicer`, 0640; the role removes one it no longer has). The machine
-    preset `P2S 0.4 nozzle (server)` inherits `Bambu Lab P2S 0.4 nozzle`. Twelve process presets, each a small user
-    preset that inherits an OrcaSlicer 2.5.4 system preset for the P2S, the owner's three layer heights ("fine" is
-    0.16 mm), each at the High Quality and the Standard speed, each without and with tree supports
-    (`enable_support` `1`, `support_type` `tree(auto)`; the others set `enable_support` `0`):
+    `roles/orcaslicer/files/presets/` (root:`bruno-slicer`, 0640; the role removes one it no longer has). **Only
+    OrcaSlicer's own presets for the P2S, per nozzle** (owner, 2026-12-20; to-do `slicing-nozzle-profiles`): each
+    is a small user preset that inherits one of OrcaSlicer 2.5.4's system presets and is named after it with
+    ` (server)` at the end – a user preset must never carry the name of a system preset.
+    - **Eight printer presets,** one per nozzle of the P2S and flow type: `P2S <d> nozzle (server)` and
+      `P2S <d> nozzle HF (server)` for 0.2, 0.4, 0.6 and 0.8 mm, each inheriting `Bambu Lab P2S <d> nozzle`. The
+      flow type is `default_nozzle_volume_type` (`["Standard"]`, `["High Flow"]`): OrcaSlicer's command line takes
+      it for a slicing without a project, picks the `Direct Drive High Flow` values of the process and the filament
+      with it and writes it into the sliced file (`nozzle_volume_type` `1`, the filament's `volume_type`
+      `High Flow`). Tried with 2.5.4 (2026-12-20): Bambu PLA Basic then prints up to 40 instead of 21 mm³/s and an
+      outer wall of `0.20mm Standard` at 500 instead of 200 mm/s – a file for the one nozzle is no file for the
+      other. The option `--nozzle-volume-type "High Flow"` does the same; the preset was chosen because the unit's
+      command line and `job.json` stay as they are.
+    - **28 process presets,** OrcaSlicer's for each nozzle, each without and with tree supports (`enable_support`
+      `1`, `support_type` `tree(auto)`; the others set `enable_support` `0`): `<system preset> (server)` and
+      `<system preset> - tree supports (server)`.
 
-    | Base preset (file name without `.json`) | Inherits |
-    | --- | --- |
-    | `0.16mm Fine - High Quality speed[ - tree supports]` | `0.16mm High Quality @BBL P2S` |
-    | `0.16mm Fine - Standard speed[ - tree supports]` | `0.16mm Standard @BBL P2S` |
-    | `0.20mm Standard - High Quality speed[ - tree supports]` | `0.20mm High Quality @BBL P2S` |
-    | `0.20mm Standard - Standard speed[ - tree supports]` | `0.20mm Standard @BBL P2S` |
-    | `0.24mm Draft - High Quality speed[ - tree supports]` | `0.24mm Standard @BBL P2S`, with the High Quality speeds |
-    | `0.24mm Draft - Standard speed[ - tree supports]` | `0.24mm Standard @BBL P2S` |
+      | Nozzle | System presets (each `… @BBL P2S` for 0.4 mm, `… @BBL P2S <d> nozzle` for the others) |
+      | --- | --- |
+      | 0.2 mm | `0.08mm High Quality`, `0.10mm Standard`, `0.12mm Balanced Quality` |
+      | 0.4 mm | `0.16mm High Quality`, `0.16mm Standard`, `0.20mm High Quality`, `0.20mm Standard`, `0.24mm Standard` |
+      | 0.6 mm | `0.18mm Balanced Quality`, `0.24mm Balanced Quality`, `0.30mm Standard` |
+      | 0.8 mm | `0.24mm Balanced Quality`, `0.32mm Balanced Quality`, `0.40mm Standard` |
 
-    2.5.4 has no `0.24mm High Quality @BBL P2S` (and no "Draft" for the P2S; its 0.24 mm preset is `0.24mm
-    Standard`), so the 0.24 mm High Quality variants set what the High Quality presets of 0.16 and 0.20 mm change
-    against their Standard ones: accelerations 4000 (outer wall 2000), outer wall 60, inner wall 150, solid and
-    sparse infill 200 mm/s, top surface 150, the overhang speeds 60/30/10/10 and gyroid infill.
+      For 0.2, 0.6 and 0.8 mm these are all OrcaSlicer 2.5.4 has for the P2S; for 0.4 mm it has `0.08mm` and
+      `0.12mm High Quality` as well, which the owner left out, and no 0.24 mm High Quality. So
+      `0.30mm Standard @BBL P2S 0.6 nozzle - tree supports (server).json` inherits
+      `0.30mm Standard @BBL P2S 0.6 nozzle`. **One setting beside the supports:** the three tree presets of the
+      0.8 mm nozzle set `tree_support_tip_diameter` `0.82`. OrcaSlicer refuses its own defaults there (-51, "Organic
+      support tree tip diameter must not be smaller than support material extrusion width": the tip is 0.8 mm, the
+      support line of that nozzle 0.82 mm), on the desktop as well; 0.82 is the smallest tip it takes.
+    - Every one of the 56 pairs of a printer and a process preset sliced a test model with OrcaSlicer 2.5.4
+      (2026-12-20, on the development machine in a data folder of its own; the server's run is in the README's
+      checks): the right nozzle diameter and flow type in the file, supports only with the tree presets.
   - **`/var/lib/bruno-slicer/profiles.git`**: the bare repository the desktop pushes its OrcaSlicer user folder to
     over SSH, as the server's admin, who owns it (to-do `slicer-profiles-sync`). Its `pre-receive` hook refuses only
     what is unsafe, so that one odd preset never stops the sync: another branch than `main`, deleting `main`, and in
@@ -552,7 +568,7 @@ when they need it. Read the section of the area you change; keep it current in t
     `base/`, `profiles/`, the OrcaSlicer install and `work/<id>/`, and opens what lies in `work/<id>` (the bridge's)
     through directory descriptors without following links. At the end it removes `datadir/`.
   - **Measured on the server** (2026-12-20, N150, with pictures): a small model with overhangs 1.3 s without and
-    1.5–1.7 s with tree supports for each of the twelve presets (0.3 GB), 72–530 KB; a sphere of 640,000 triangles
+    1.5–1.7 s with tree supports for each of the twelve presets of then (0.3 GB), 72–530 KB; a sphere of 640,000 triangles
     with tree supports 15 s, 0.9 GB, 9.8 MB.
   - The spike's OrcaSlicer in `/opt/orca-spike` and `/var/lib/orca-spike` is no longer used; remove it by hand
     when it is not needed any more.
@@ -3248,28 +3264,38 @@ when they need it. Read the section of the area you change; keep it current in t
     folder when the slicing has ended, whatever came of it.
   - **Profiles** (`GET /api/slicing/profiles`): the process presets that fit the printer preset, read from the files
     at every call – the server's (`source: "server"`) and the desktop's, also from sub-folders (`"desktop"`). The
-    printer preset is always the server's own for the P2S with the 0.4 mm nozzle (the first in `base/machine/` whose
-    `inherits` chain ends at `Bambu Lab P2S 0.4 nozzle`), never one of the desktop, which carries the owner's print
-    host. A user preset holds only what differs from the preset it inherits; the chain is followed as far as it is
+    printer preset is the server's own for a nozzle of the P2S (`machinePreset`: the first in `base/machine/` whose
+    `inherits` chain ends at `Bambu Lab P2S <d> nozzle` and whose `default_nozzle_volume_type` is the flow type – a
+    preset that sets none is a standard one, one with a type the bridge does not slice for is nobody's), never one
+    of the desktop, which carries the owner's print host. **Until the bridge takes the nozzle from the printer it is
+    the 0.4 mm standard one** (to-do `slicing-nozzle-profiles`, the next step). A user preset holds only what
+    differs from the preset it inherits; the chain is followed as far as it is
     files, and where it ends at a name no file has, that is a system preset, **packed inside OrcaSlicer and not
     readable by the bridge**. So a profile is listed by what the files say: it fits when its `compatible_printers`
-    names the printer preset or its system preset, else when the system preset it builds on ends in `@BBL P2S`
-    (other nozzles carry theirs); the layer height is the preset's own, else the one in that system preset's name;
+    names the printer preset, its system preset or the server's other preset of the same diameter (a process is
+    for a diameter, whatever the flow type); without such a list, when the system preset it builds on is for that
+    nozzle by its name – OrcaSlicer's for the P2S end in `@BBL P2S` for 0.4 mm and in `@BBL P2S <d> nozzle` for the
+    others (`systemPresetDiameter`; at v2.5.4 all sixteen follow it, each listing exactly that nozzle's printer
+    preset). The layer height is the preset's own, else the one in that system preset's name;
     `supports` is `enable_support` from the files, `false` when they leave it to the system preset. The id is
     `<source>:<preset name>`; a desktop preset with the name of a server preset is not listed, nor is a file the
     unit would not take by its name (hidden, with a `;`, not ending in `.json`, longer than 200 characters), nor one
     the unit would resolve to another file: a desktop file at a path the server's folder has as well (the unit finds
     the server's first), and a top-level `job.json` or `filament.json` (the unit looks into the slicing's own `in/`
-    before anything else). The command line resolves `inherits` itself, so the bridge flattens nothing.
-    **Facets** (to-do `slicing-service-followups`), so that a client chooses without reading names:
-    `layer_height_mm`, `speed` (`standard`, `high_quality`), `tree_supports` (`true`, `false`, `null` for supports
-    of a type the files do not name) and `quality`, the word for the layer height (`extra_fine`, `fine`, `optimal`,
-    `standard`, `draft`, `extra_draft`). The speed is what the preset's own name says (`… - High Quality speed`,
-    `… - Standard speed`: the role names the server's presets so, and its 0.24 mm one inherits a `Standard` preset
-    with the High Quality speeds set in the file), else what the system preset it inherits says
-    (`0.20mm High Quality @BBL P2S`); the quality word is the one after the layer height in the preset's own name.
-    Each is `null` where nothing says it; the server's twelve presets say all of them (a test reads the role's own
-    files).
+    before anything else). The command line resolves `inherits` itself, so the bridge flattens nothing. The list
+    is in the same order on every machine: the server's first, by layer height, then by name, character by
+    character (a preset without supports before the one with them).
+    **Facets,** so that a client chooses without reading names: `layer_height_mm`, `tree_supports` (`true`,
+    `false`, `null` for supports of a type the files do not name) and **`variant`**, OrcaSlicer's word after the
+    layer height in snake case – `high_quality`, `standard`, `balanced_quality` for the presets of the P2S
+    (`0.20mm High Quality @BBL P2S` → `high_quality`). The system preset a profile inherits says it, whatever the
+    profile is called itself (the owner's `0.20mm High Quality @BBL P2S - Thick Walls`), else its own name if that
+    is built the same way; another printer's word comes as it is (`fine`), `null` where no name says one. The
+    server's presets all say it (a test reads the role's own files). Two older facets stay for clients from before
+    `variant` (to-do `slicing-service-followups`): `speed`, the variant where it is `standard` or `high_quality`,
+    else `null`; and `quality`, the word after the layer height in the preset's own name where it is one of
+    `extra_fine`, `fine`, `optimal`, `standard`, `draft`, `extra_draft` – `standard` or `null` for the server's
+    presets, which no longer have the made-up words of before.
   - **The filament:** the slicing names a slot (`target`, as a job's `filament_overrides` do). What is in it comes
     from what the printer reports of the slot first (the pre-flight compares the file with that) and from the spool
     the bridge assigned, while that spool's material is the slot's. The bridge writes a preset of its own for the
@@ -3412,8 +3438,9 @@ when they need it. Read the section of the area you change; keep it current in t
     them) a support column, with time and grams guessed from it, a picture, statistics and `result.json`. A model
     that is no STL ends as OrcaSlicer's -6, a filament preset that inherits an unknown name as -5, and a binary STL
     whose header says `mock:exit=<code>`, `mock:ended=oom-kill|signal` or `mock:delay=<ms>` ends or waits as told
-    (the fake app's `unsliceable.stl`). Into an empty base folder it writes a printer preset and twelve profiles
-    named as the server's.
+    (the fake app's `unsliceable.stl`). Into an empty base folder it writes the server's own presets – the eight
+    printer presets and the 28 profiles, the same files as the role installs (a test compares them) – and its
+    result names the nozzle of the printer preset it was run with, diameter and flow type, as OrcaSlicer's does.
   - **Found on the server (2026-12-20):** real models of the app slice and queue as built; a restart of the bridge
     in the middle of a slicing ends it `interrupted` with the unit stopped; a crash of OrcaSlicer is
     `slicing_failed`, and the memory limit ends one as `too_complex`; the work folder's mode 2750 is enough for

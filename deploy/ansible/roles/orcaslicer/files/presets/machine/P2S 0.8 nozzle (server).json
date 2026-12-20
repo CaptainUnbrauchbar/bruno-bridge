@@ -1,0 +1,8 @@
+{
+  "type": "machine",
+  "from": "User",
+  "name": "P2S 0.8 nozzle (server)",
+  "inherits": "Bambu Lab P2S 0.8 nozzle",
+  "version": "2.5.4.0",
+  "default_nozzle_volume_type": ["Standard"]
+}

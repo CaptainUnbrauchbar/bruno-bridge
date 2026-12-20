@@ -55,27 +55,54 @@ export function writePreset(
   return file;
 }
 
-/** The server's presets as its role installs them: the printer preset and four of the twelve process profiles. */
+/** The server's printer preset for a nozzle, as its role names them. */
+export const serverMachine = (diameter: string, highFlow = false) =>
+  `P2S ${diameter} nozzle${highFlow ? ' HF' : ''} (server)`;
+/** One of the server's process profiles for the 0.4 mm nozzle, and its file. */
+export const SERVER_PROFILE = '0.20mm Standard @BBL P2S (server)';
+export const SERVER_TREE_PROFILE = '0.20mm Standard @BBL P2S - tree supports (server)';
+
+/**
+ * The server's presets as its role installs them, in part: the printer presets of the 0.4, 0.6 and 0.8 mm nozzles
+ * (standard and high flow), four of the ten process profiles of the 0.4 mm nozzle, and one of the 0.6 and one of
+ * the 0.8 mm nozzle.
+ */
 export function writeServerPresets(baseDir: string): void {
-  writePreset(baseDir, 'machine', SERVER_MACHINE, { inherits: SYSTEM_MACHINE });
-  const compatible = { compatible_printers: [SERVER_MACHINE, SYSTEM_MACHINE] };
-  writePreset(baseDir, 'process', '0.20mm Standard - Standard speed', {
+  for (const diameter of ['0.4', '0.6', '0.8']) {
+    const inherits = `Bambu Lab P2S ${diameter} nozzle`;
+    writePreset(baseDir, 'machine', serverMachine(diameter), {
+      inherits,
+      default_nozzle_volume_type: ['Standard'],
+    });
+    writePreset(baseDir, 'machine', serverMachine(diameter, true), {
+      inherits,
+      default_nozzle_volume_type: ['High Flow'],
+    });
+  }
+  writePreset(baseDir, 'process', SERVER_PROFILE, {
     inherits: '0.20mm Standard @BBL P2S',
-    ...compatible,
+    enable_support: '0',
   });
-  writePreset(baseDir, 'process', '0.20mm Standard - Standard speed - tree supports', {
+  writePreset(baseDir, 'process', SERVER_TREE_PROFILE, {
     inherits: '0.20mm Standard @BBL P2S',
     enable_support: '1',
     support_type: 'tree(auto)',
-    ...compatible,
   });
-  writePreset(baseDir, 'process', '0.16mm Fine - High Quality speed', {
+  writePreset(baseDir, 'process', '0.16mm High Quality @BBL P2S (server)', {
     inherits: '0.16mm High Quality @BBL P2S',
-    ...compatible,
+    enable_support: '0',
   });
-  writePreset(baseDir, 'process', '0.24mm Draft - High Quality speed', {
+  writePreset(baseDir, 'process', '0.24mm Standard @BBL P2S (server)', {
     inherits: '0.24mm Standard @BBL P2S',
-    ...compatible,
+    enable_support: '0',
+  });
+  writePreset(baseDir, 'process', '0.30mm Standard @BBL P2S 0.6 nozzle (server)', {
+    inherits: '0.30mm Standard @BBL P2S 0.6 nozzle',
+    enable_support: '0',
+  });
+  writePreset(baseDir, 'process', '0.24mm Balanced Quality @BBL P2S 0.8 nozzle (server)', {
+    inherits: '0.24mm Balanced Quality @BBL P2S 0.8 nozzle',
+    enable_support: '0',
   });
 }
 

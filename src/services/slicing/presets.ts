@@ -11,6 +11,7 @@
 import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
+  SlicingNozzleFlow,
   SlicingProfile,
   SlicingProfileQuality,
   SlicingProfileSource,
@@ -21,10 +22,24 @@ import { FILAMENT_FILE, JOB_FILE } from './workdir.ts';
 export const PRESET_KINDS = ['machine', 'process', 'filament'] as const;
 export type PresetKind = (typeof PRESET_KINDS)[number];
 
-/** The system preset of the P2S with the 0.4 mm nozzle, which the server's printer preset inherits. */
-export const P2S_SYSTEM_MACHINE = 'Bambu Lab P2S 0.4 nozzle';
-/** How OrcaSlicer's system presets for that printer and nozzle end; other nozzles add theirs (`… 0.6 nozzle`). */
-const P2S_PRESET_SUFFIX = /@BBL P2S$/;
+/** The nozzle a slicing is for: its diameter in mm and whether it is a standard or a high-flow one. */
+export type Nozzle = { diameter: number; flow: SlicingNozzleFlow };
+
+/** The printer the server slices for, as OrcaSlicer's presets name its model. */
+export const P2S_MODEL = 'Bambu Lab P2S';
+/** OrcaSlicer's system preset of the P2S with a nozzle (`Bambu Lab P2S 0.4 nozzle`), which a server preset inherits. */
+export const systemMachine = (diameter: number) => `${P2S_MODEL} ${diameter.toFixed(1)} nozzle`;
+const SYSTEM_MACHINE = /^Bambu Lab P2S (\d+(?:\.\d+)?) nozzle$/;
+/**
+ * How OrcaSlicer names its system presets for the P2S: `… @BBL P2S` is the one for the 0.4 mm nozzle, the others
+ * carry theirs (`… @BBL P2S 0.6 nozzle`). Read at tag v2.5.4: all sixteen process presets follow it, and each lists
+ * exactly the printer preset of that nozzle as its `compatible_printers`.
+ */
+const P2S_PRESET = /@BBL P2S(?: (\d+(?:\.\d+)?) nozzle)?$/;
+/** The nozzle of a system preset that names none. */
+const UNNAMED_NOZZLE = 0.4;
+/** Two diameters are the same nozzle: the printer says 0.4, a preset "0.4" or "0.40". */
+export const sameDiameter = (a: number, b: number) => Math.abs(a - b) < 0.005;
 
 /** Bounds for what is read: a preset is a few kilobytes, a user has a few dozen. */
 const MAX_PRESET_BYTES = 512 * 1024;
@@ -203,37 +218,89 @@ function textList(value: unknown): string[] {
 }
 
 /**
- * The printer preset every slicing uses: the server's own preset for the P2S with the 0.4 mm nozzle – the first one
- * in `machine/` of the base folder whose chain ends at that system preset, or that names the printer and the
- * nozzle itself. Never one from the desktop: those carry the owner's print host and are made for sending.
+ * The nozzle diameter a printer preset is for: the one of the system preset its chain ends at
+ * (`Bambu Lab P2S 0.6 nozzle`), else the one a preset names itself together with the printer. `null` for any other
+ * printer.
  */
-export function machinePreset(library: PresetLibrary): PresetFile | null {
+export function machineDiameter(chain: PresetChain): number | null {
+  const named = Number(SYSTEM_MACHINE.exec(chain.system ?? '')?.[1]);
+  if (Number.isFinite(named) && named > 0) return named;
+  const own = Number(firstText(chain.value('nozzle_diameter')));
+  return firstText(chain.value('printer_model')) === P2S_MODEL && Number.isFinite(own) && own > 0
+    ? own
+    : null;
+}
+
+/**
+ * Whether a printer preset slices for a standard or a high-flow nozzle: its `default_nozzle_volume_type`, which
+ * OrcaSlicer's command line takes for a slicing without a project (`Standard`, `High Flow`; tried with 2.5.4:
+ * `High Flow` gives the high-flow values of the process and the filament, and the sliced file says so). A preset
+ * that leaves it to the system preset is a standard one: none of OrcaSlicer's P2S presets sets it. `null` for a
+ * type the bridge does not slice for (`Hybrid`, `TPU High Flow`, …).
+ */
+export function machineFlow(chain: PresetChain): SlicingNozzleFlow | null {
+  const type = firstText(chain.value('default_nozzle_volume_type'));
+  if (type === null || type === 'Standard') return 'standard';
+  return type === 'High Flow' ? 'high_flow' : null;
+}
+
+/**
+ * The printer preset a slicing for a nozzle uses: the server's own preset for the P2S with that diameter and flow
+ * type – the first one in `machine/` of the base folder that is for both. Never one from the desktop: those carry
+ * the owner's print host and are made for sending.
+ */
+export function machinePreset(library: PresetLibrary, nozzle: Nozzle): PresetFile | null {
   for (const preset of library.machine) {
     if (preset.source !== 'server') continue;
     const chain = presetChain(library, preset);
-    if (chain.system === P2S_SYSTEM_MACHINE) return preset;
-    const model = firstText(chain.value('printer_model'));
-    const nozzle = Number(firstText(chain.value('nozzle_diameter')));
-    if (model === 'Bambu Lab P2S' && nozzle === 0.4) return preset;
+    const diameter = machineDiameter(chain);
+    if (diameter !== null && sameDiameter(diameter, nozzle.diameter) && machineFlow(chain) === nozzle.flow)
+      return preset;
   }
   return null;
 }
 
-/** The names a process or filament preset may list as its printer to fit `machine`: its own and its system preset's. */
+/**
+ * The names a process or filament preset may list as its printer to fit `machine`: its own, its system preset's,
+ * and the server's other presets for the same nozzle diameter (the standard one beside the high-flow one: a process
+ * is for a diameter, whatever the flow).
+ */
 export function machineNames(library: PresetLibrary, machine: PresetFile): string[] {
-  const { system } = presetChain(library, machine);
-  return [...new Set([machine.name, system ?? P2S_SYSTEM_MACHINE])];
+  const chain = presetChain(library, machine);
+  const diameter = machineDiameter(chain);
+  const siblings =
+    diameter === null
+      ? []
+      : library.machine.filter((other) => {
+          if (other.source !== 'server') return false;
+          const theirs = machineDiameter(presetChain(library, other));
+          return theirs !== null && sameDiameter(theirs, diameter);
+        });
+  const system = chain.system ?? (diameter === null ? null : systemMachine(diameter));
+  return [...new Set([machine.name, ...(system === null ? [] : [system]), ...siblings.map((m) => m.name)])];
+}
+
+/**
+ * The nozzle diameter one of OrcaSlicer's system presets for the P2S is for, by its name (see `P2S_PRESET`); `null`
+ * for a preset of another printer, and for no name.
+ */
+export function systemPresetDiameter(name: string | null): number | null {
+  const match = P2S_PRESET.exec(name ?? '');
+  if (!match) return null;
+  const named = Number(match[1] ?? UNNAMED_NOZZLE);
+  return Number.isFinite(named) && named > 0 ? named : null;
 }
 
 /**
  * Whether a process preset fits the printer preset, as far as the files say: by its `compatible_printers` when one
- * of its files lists any, else by the system preset it builds on – OrcaSlicer's for the P2S with the 0.4 mm nozzle
- * end in `@BBL P2S`. A preset that says neither is left out; OrcaSlicer would decide, and refuse a wrong one.
+ * of its files lists any, else by the system preset it builds on, which OrcaSlicer names by the nozzle it is for.
+ * A preset that says neither is left out; OrcaSlicer would decide, and refuse a wrong one.
  */
-export function fitsMachine(chain: PresetChain, names: readonly string[]): boolean {
+export function fitsMachine(chain: PresetChain, names: readonly string[], diameter: number): boolean {
   const listed = textList(chain.value('compatible_printers'));
   if (listed.length > 0) return listed.some((name) => names.includes(name));
-  return chain.system !== null && P2S_PRESET_SUFFIX.test(chain.system);
+  const built = systemPresetDiameter(chain.system);
+  return built !== null && sameDiameter(built, diameter);
 }
 
 const enabled = (value: unknown) => {
@@ -243,18 +310,25 @@ const enabled = (value: unknown) => {
 
 export const profileId = (preset: Pick<PresetFile, 'source' | 'name'>) => `${preset.source}:${preset.name}`;
 
-const SPEEDS: Record<string, SlicingProfileSpeed> = { 'high quality': 'high_quality', standard: 'standard' };
-
 /**
- * The speed a profile prints at. The server's presets say it in their name (`0.24mm Draft - High Quality speed`:
- * the role names them so, and the 0.24 mm one inherits a `Standard` preset and sets the High Quality speeds
- * itself); any other preset by the system preset it inherits, which OrcaSlicer names by its line for the P2S
- * (`0.20mm High Quality @BBL P2S`, `0.20mm Standard @BBL P2S`). `null` when neither says.
+ * OrcaSlicer's word after the layer height in a preset's name, in snake case: `0.20mm High Quality @BBL P2S` →
+ * `high_quality`, `0.24mm Balanced Quality @BBL P2S 0.6 nozzle` → `balanced_quality`. `null` for a name that is not
+ * built that way.
  */
-export function profileSpeed(name: string, system: string | null): SlicingProfileSpeed | null {
-  const own = /-\s*(high quality|standard) speed\b/i.exec(name)?.[1];
-  const inherited = /\b(high quality|standard)\s*@/i.exec(system ?? '')?.[1];
-  return SPEEDS[(own ?? inherited ?? '').toLowerCase()] ?? null;
+export function profileVariant(name: string | null): string | null {
+  const words = /^\s*\d+(?:\.\d+)?\s*mm\s+([^@]+?)\s*@/i.exec(name ?? '')?.[1] ?? '';
+  const snake = words
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return snake === '' ? null : snake;
+}
+
+const SPEEDS: Record<string, SlicingProfileSpeed> = { high_quality: 'high_quality', standard: 'standard' };
+
+/** The variant as the two speeds a client from before `variant` knows; `null` for any other (`balanced_quality`). */
+export function profileSpeed(variant: string | null): SlicingProfileSpeed | null {
+  return SPEEDS[variant ?? ''] ?? null;
 }
 
 const QUALITIES: Record<string, SlicingProfileQuality> = {
@@ -266,7 +340,10 @@ const QUALITIES: Record<string, SlicingProfileQuality> = {
   'extra draft': 'extra_draft',
 };
 
-/** The word after the layer height in a preset's name (`0.16mm Fine - …` → `fine`); `null` for any other word. */
+/**
+ * The word after the layer height in a preset's own name where it is one of OrcaSlicer's words for other printers
+ * (`0.12mm Fine …` → `fine`); `null` for any other word. Kept for clients from before `variant`.
+ */
 export function profileQuality(name: string): SlicingProfileQuality | null {
   const word = /^\s*\d+(?:\.\d+)?\s*mm\s+([a-z ]+?)(?:\s*[-@,(]|$)/i.exec(name)?.[1];
   return QUALITIES[(word ?? '').trim().toLowerCase()] ?? null;
@@ -280,38 +357,56 @@ export function describeProfile(library: PresetLibrary, preset: PresetFile): Sli
   const height = Number.isFinite(own) && own > 0 ? own : Number.isFinite(named) && named > 0 ? named : null;
   const supports = enabled(chain.value('enable_support'));
   const supportType = firstText(chain.value('support_type'));
+  // The system preset says it for a preset that builds on one, whatever that preset is called itself.
+  const variant = profileVariant(chain.system) ?? profileVariant(preset.name);
   return {
     id: profileId(preset),
     name: preset.name,
     source: preset.source,
     layer_height_mm: height,
+    variant,
     supports,
     support_type: supportType,
     inherits: chain.system,
-    speed: profileSpeed(preset.name, chain.system),
+    speed: profileSpeed(variant),
     quality: profileQuality(preset.name),
     // Supports of a type the files do not name are of a kind the bridge cannot tell.
     tree_supports: supports ? (supportType === null ? null : /^tree/i.test(supportType)) : false,
   };
 }
 
-/** The process presets that fit the printer preset: the server's first, each group by layer height and name. */
+/** Whether a process preset is for the nozzle of a printer preset. */
+function fits(library: PresetLibrary, machine: PresetFile, preset: PresetFile): boolean {
+  const diameter = machineDiameter(presetChain(library, machine));
+  return (
+    diameter !== null && fitsMachine(presetChain(library, preset), machineNames(library, machine), diameter)
+  );
+}
+
+/**
+ * The process presets that fit the printer preset: the server's first, each group by layer height and name. The
+ * names are compared by their characters, not by a locale's rules: the same order on every machine, and a preset
+ * without supports before the one with them (`… (server)` before `… - tree supports (server)`).
+ */
 export function processProfiles(library: PresetLibrary, machine: PresetFile): SlicingProfile[] {
-  const names = machineNames(library, machine);
   return library.process
-    .filter((preset) => fitsMachine(presetChain(library, preset), names))
+    .filter((preset) => fits(library, machine, preset))
     .map((preset) => describeProfile(library, preset))
     .sort(
       (a, b) =>
         Number(a.source === 'desktop') - Number(b.source === 'desktop') ||
         (a.layer_height_mm ?? Infinity) - (b.layer_height_mm ?? Infinity) ||
-        a.name.localeCompare(b.name),
+        (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
     );
 }
 
-/** The process preset a profile id names, if it is still there and still fits. */
+/** The process preset a profile id names, if it is still there, whatever nozzle it is for. */
+export function findProcess(library: PresetLibrary, id: string): PresetFile | null {
+  return library.process.find((entry) => profileId(entry) === id) ?? null;
+}
+
+/** The process preset a profile id names, if it is still there and fits the printer preset. */
 export function findProfile(library: PresetLibrary, machine: PresetFile, id: string): PresetFile | null {
-  const names = machineNames(library, machine);
-  const preset = library.process.find((entry) => profileId(entry) === id);
-  return preset && fitsMachine(presetChain(library, preset), names) ? preset : null;
+  const preset = findProcess(library, id);
+  return preset && fits(library, machine, preset) ? preset : null;
 }

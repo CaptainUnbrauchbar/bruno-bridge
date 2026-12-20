@@ -6,8 +6,9 @@
 
 # OrcaSlicer, pinned: the same version as on the owner's desktop (keep them equal). The SHA-256 is the one GitHub
 # lists for the asset OrcaSlicer_Linux_AppImage_Ubuntu2404_V<version>.AppImage of the release (spike D, 2026-12-15).
-# A new version: change both values together with the desktop, run with --tags orcaslicer, slice the twelve
-# presets once (README.md), then remove the old /opt/orcaslicer/<version> by hand.
+# A new version: change both values together with the desktop, check that the system presets the base presets
+# inherit still exist under their names (docs/ARCHITECTURE.md, "Slicing on the server"), run with
+# --tags orcaslicer, slice every base preset once (README.md), then remove the old /opt/orcaslicer/<version> by hand.
 # OrcaSlicer is AGPL-3.0: it runs unmodified as a separate process and is never committed (docs/OPEN_SOURCE.md).
 orcaslicer_version: 2.5.4
 orcaslicer_sha256: aea86c5739040cec064a9e39b60ed3ac2eaa9e8955d2f5a72a2dc021cb91f594

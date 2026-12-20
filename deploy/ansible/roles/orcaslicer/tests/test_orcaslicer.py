@@ -1,4 +1,5 @@
-"""Tests of the slicing wrapper (files/slice) and the profile repository's hook (files/profiles-hook).
+"""Tests of the slicing wrapper (files/slice), the profile repository's hook (files/profiles-hook) and the base
+presets (files/presets).
 
     python -I -m unittest discover -s deploy/ansible/roles/orcaslicer/tests -v
 
@@ -106,6 +107,75 @@ class CheckPreset(unittest.TestCase):
                     b'{"name": "a", "version": "1", "from": "User", "type": "machine"}'):
             with self.subTest(raw), self.assertRaises(slice_.Refused):
                 slice_.check_preset(raw, "process", "a.json")
+
+
+class BasePresets(unittest.TestCase):
+    """The presets the role installs into base/: OrcaSlicer 2.5.4's own for the P2S, per nozzle (resources/profiles/
+    BBL/machine and process at tag v2.5.4; for the 0.4 mm nozzle the owner's choice of them)."""
+
+    NOZZLES = ("0.2", "0.4", "0.6", "0.8")
+    PROCESS = {
+        "0.2": ("0.08mm High Quality", "0.10mm Standard", "0.12mm Balanced Quality"),
+        "0.4": ("0.16mm High Quality", "0.16mm Standard", "0.20mm High Quality", "0.20mm Standard",
+                "0.24mm Standard"),
+        "0.6": ("0.18mm Balanced Quality", "0.24mm Balanced Quality", "0.30mm Standard"),
+        "0.8": ("0.24mm Balanced Quality", "0.32mm Balanced Quality", "0.40mm Standard"),
+    }
+
+    @staticmethod
+    def presets(kind):
+        return {path.name: path.read_bytes() for path in sorted((FILES / "presets" / kind).iterdir())}
+
+    def test_every_file_is_a_preset_the_wrapper_takes(self):
+        names = []
+        for kind in ("machine", "process"):
+            for file, raw in self.presets(kind).items():
+                with self.subTest(file):
+                    self.assertTrue(slice_.is_preset_path(file))
+                    slice_.check_preset(raw, kind, file)
+                    preset = json.loads(raw)
+                    # OrcaSlicer knows a preset by its name, the wrapper by its file: one and the same.
+                    self.assertEqual(preset["name"] + ".json", file)
+                    self.assertEqual(preset["from"], "User")
+                    self.assertEqual(preset["type"], kind)
+                    self.assertEqual(preset["version"], "2.5.4.0")
+                    # A user preset with the name of a system preset would stand in its place.
+                    self.assertTrue(preset["name"].endswith(" (server)"))
+                    self.assertNotEqual(preset["name"], preset["inherits"])
+                    self.assertNotIn("post_process", preset)
+                    names.append(preset["name"])
+        self.assertEqual(len(names), len(set(names)))
+        self.assertFalse((FILES / "presets" / "filament").exists())
+
+    def test_a_printer_preset_per_nozzle_and_flow_type(self):
+        expected = {}
+        for nozzle in self.NOZZLES:
+            system = f"Bambu Lab P2S {nozzle} nozzle"
+            expected[f"P2S {nozzle} nozzle (server).json"] = (system, ["Standard"])
+            expected[f"P2S {nozzle} nozzle HF (server).json"] = (system, ["High Flow"])
+        found = {file: (preset["inherits"], preset["default_nozzle_volume_type"])
+                 for file, preset in ((file, json.loads(raw)) for file, raw in self.presets("machine").items())}
+        self.assertEqual(found, expected)
+
+    def test_the_process_presets_of_each_nozzle_without_and_with_tree_supports(self):
+        expected = {}
+        for nozzle, names in self.PROCESS.items():
+            for name in names:
+                # OrcaSlicer names the preset of the 0.4 mm nozzle without the nozzle.
+                system = f"{name} @BBL P2S" + ("" if nozzle == "0.4" else f" {nozzle} nozzle")
+                expected[f"{system} (server).json"] = {"inherits": system, "enable_support": "0"}
+                tree = {"inherits": system, "enable_support": "1", "support_type": "tree(auto)"}
+                if nozzle == "0.8":
+                    # OrcaSlicer 2.5.4 refuses its default tip of 0.8 mm with this nozzle's support line of 0.82 mm.
+                    tree["tree_support_tip_diameter"] = "0.82"
+                expected[f"{system} - tree supports (server).json"] = tree
+        found = {}
+        for file, raw in self.presets("process").items():
+            preset = json.loads(raw)
+            found[file] = {key: value for key, value in preset.items()
+                           if key not in ("type", "from", "name", "version")}
+        self.assertEqual(found, expected)
+        self.assertEqual(len(found), 28)
 
 
 class SanitizePreset(unittest.TestCase):

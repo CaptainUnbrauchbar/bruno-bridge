@@ -115,7 +115,7 @@ upload: on hold, with its pre-flight. Nothing is released or started. Slicing a 
 replaces the earlier result's job while that still waits on hold. `GET /api/slicing/profiles`,
 `POST /api/slicings`, `GET /api/slicings/{id}` and its `/preview` (the layers as a BLP file), `slicing` messages on
 the live WebSocket; admin only. With mock hardware a mock slicer stands in, and the fake app has models to slice:
-`POST /api/slicings` with `{"request_id":1,"file_id":1,"profile_id":"server:0.20mm Standard - Standard speed",
+`POST /api/slicings` with `{"request_id":1,"file_id":1,"profile_id":"server:0.20mm Standard @BBL P2S (server)",
 "target":{"kind":"ams","unit":0,"slot":0}}` after `PUT /api/plate/type` with `{"type":"textured_plate"}`. Details
 in `docs/ARCHITECTURE.md`, "Slicing service" (the bridge) and "Slicing on the server" (the role and the interface).
 
