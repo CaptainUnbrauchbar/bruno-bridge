@@ -226,6 +226,10 @@ export const de = {
     bambuSpoolElsewhere:
       'Das ist eine Original-Bambu-Spule: Das AMS liest sie selbst, sie kommt also nur durch Einschieben in ein Fach. Von Hand geht sie nur auf den externen Spulenhalter.',
     slotInUse: 'Der Drucker zieht gerade Filament aus diesem Fach. Entlade es zuerst.',
+    externalPrinting:
+      'Es läuft ein Druck, der aus dem externen Halter zieht oder ziehen kann. Deshalb setzt die Bridge seine Filament-Einstellung jetzt nicht zurück. Entferne die Zuordnung nach dem Druck.',
+    externalLoaded:
+      'Filament aus dem externen Halter ist im Drucker geladen. Entlade es zuerst, dann entferne die Zuordnung.',
     slotEmpty: 'In diesem Fach steckt keine Spule.',
     slotNotReady: 'Das AMS liest dieses Fach noch. Warte einen Moment und versuch es noch einmal.',
     spoolWithoutMaterial: (name: string) =>

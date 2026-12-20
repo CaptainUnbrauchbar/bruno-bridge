@@ -172,3 +172,26 @@ the screen).
 Every assumption that held is marked confirmed in the header of `src/services/printer/commands.ts`; one that failed
 is corrected there and in scope section 4, and the tests change with it. Not part of the session: whether the touch
 panel gets loading and unloading (an open decision of the owner).
+
+## The release of the external holder resets it (built 2026-12-20, not tried yet)
+
+To-do `external-holder-release-clears-printer`. The bridge's side: `buildExternalHolderResetCommand` in
+`src/services/printer/commands.ts` (the values and their sources), `clearExternalHolder` in `control.ts`, the release
+in `src/services/slots/service.ts` (`docs/ARCHITECTURE.md`, "AMS slots and spool assignment", Release). The question:
+does the P2S take `ams_filament_setting` with empty values for the external holder, and show the holder empty?
+
+**Before you start:** no print running, nothing loaded from the external holder, and the holder showing a filament
+(as after an assignment, or set from the printer's screen). The recorder runs (`--label external-reset`).
+
+1. `curl -s http://127.0.0.1:8788/api/printer` (the kiosk proxy adds the panel token): note `external_spool`
+   (`material`, `filament_id`, `color_hex`).
+2. `curl -s -X DELETE http://127.0.0.1:8788/api/slots/255/254`: the answer comes within about 10 s.
+   - `printer_reset.status` `cleared`, `reported.tray_type` and `reported.tray_info_idx` `null`: the P2S took it.
+   - `not_confirmed`: it ignored or refused the empty values; the bridge's log line `The printer did not show the
+     external holder empty after its reset` names what it kept, and the recorder has its answer
+     (`ams_filament_setting`, `result`, `reason`).
+   - `not_sent` or 409: the precondition above did not hold (the answer's message says which).
+3. `curl -s http://127.0.0.1:8788/api/printer` again: `external_spool.material` and `.filament_id` `null`. Look at
+   the printer's screen: the external holder shows no filament. Note what colour the report keeps (`tray_color` of
+   `vir_slot` in the recording).
+4. A second `DELETE` answers `already_empty` and sends nothing (no new `ams_filament_setting` in the recording).

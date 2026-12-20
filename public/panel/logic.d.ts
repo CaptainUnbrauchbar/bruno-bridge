@@ -597,6 +597,14 @@ export function kProfileOutcome(
     | undefined,
   t: Record<string, unknown>,
 ): { tone: 'ok' | 'warn' | 'muted'; text: string };
+export function releaseConfirmText(
+  amsId: number,
+  trayId: number,
+  name: string,
+  slot: string,
+  t: Record<string, unknown>,
+): string;
+export function releaseDoneText(result: unknown, t: Record<string, unknown>): string;
 export function releaseReasonText(reason: unknown, t: Record<string, unknown>): string;
 export const RELOAD_IDLE_MS: number;
 export const RELOAD_RECHECK_MS: number;

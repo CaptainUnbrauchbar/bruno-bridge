@@ -28,8 +28,8 @@ import {
   SlotAssignResultSchema,
   SlotFeedCheckResultSchema,
   SlotListSchema,
+  SlotReleaseResultSchema,
   SlotRereadResultSchema,
-  SlotSchema,
 } from '../../src/shared/slots.ts';
 import { APP_ORIGIN, as, testApp } from '../helpers.ts';
 
@@ -133,7 +133,37 @@ describe('the slot routes', () => {
 
     const released = await app.request('/api/slots/0/0', { method: 'DELETE', headers: as('panel') });
     expect(released.status).toBe(200);
-    expect(SlotSchema.parse(await released.json())).toMatchObject({ assignment: null, spool: null });
+    expect(SlotReleaseResultSchema.parse(await released.json())).toMatchObject({
+      assignment: null,
+      spool: null,
+      printer_reset: null,
+    });
+  });
+
+  it('release the external holder: its filament setting is reset at the printer too', async () => {
+    const { slots, spools, simulated, printer } = await setup();
+    const app = testApp({}, silentLogger, undefined, { control: simulated.control, spools, slots });
+
+    expect((await app.request('/api/slots/255/254', put(PETG))).status).toBe(200);
+    expect(printer.snapshot().external_spool).toMatchObject({ material: 'PETG' });
+
+    const released = await app.request('/api/slots/255/254', { method: 'DELETE', headers: as('panel') });
+    expect(released.status).toBe(200);
+    const body = SlotReleaseResultSchema.parse(await released.json());
+    expect(body).toMatchObject({
+      external: true,
+      assignment: null,
+      printer_reset: { status: 'cleared' },
+      reported: { tray_type: null, tray_info_idx: null },
+    });
+    expect(printer.snapshot().external_spool).toMatchObject({ material: null, filament_id: null });
+
+    // Nothing left to reset: answered as it is.
+    const again = await app.request('/api/slots/255/254', { method: 'DELETE', headers: as('admin') });
+    expect(SlotReleaseResultSchema.parse(await again.json()).printer_reset).toEqual({
+      status: 'already_empty',
+      at: null,
+    });
   });
 
   it('refuse invalid input, an unknown spool and the slicer', async () => {

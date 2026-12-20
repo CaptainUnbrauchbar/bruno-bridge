@@ -235,6 +235,35 @@ export const SlotAssignResultSchema = z
   .meta({ id: 'SlotAssignResult' });
 export type SlotAssignResult = z.infer<typeof SlotAssignResultSchema>;
 
+/** How the reset of the external holder's filament setting at its release ended. */
+export const EXTERNAL_RESET_STATUSES = ['cleared', 'already_empty', 'not_confirmed', 'not_sent'] as const;
+export type ExternalResetStatus = (typeof EXTERNAL_RESET_STATUSES)[number];
+
+export const ExternalResetSchema = z
+  .object({
+    status: z.enum(EXTERNAL_RESET_STATUSES).meta({
+      description:
+        '`cleared`: a later report showed the holder empty; `already_empty`: it reported no material and no ' +
+        'filament ID, nothing was sent; `not_confirmed`: sent once, but no report within 10 s showed it empty ' +
+        '(the printer ignored or refused it) – not sent again; `not_sent`: the printer could not be reached or ' +
+        'has not reported the holder since the connection was made. The assignment is forgotten in every case',
+    }),
+    at: timestamp()
+      .nullable()
+      .meta({ description: 'When a report showed the holder empty; `null` otherwise' }),
+  })
+  .meta({ id: 'ExternalReset' });
+export type ExternalReset = z.infer<typeof ExternalResetSchema>;
+
+export const SlotReleaseResultSchema = SlotSchema.extend({
+  printer_reset: ExternalResetSchema.nullable().meta({
+    description:
+      'Only the external holder (otherwise `null`): the reset of its filament setting at the printer, which no ' +
+      'sensor resets',
+  }),
+}).meta({ id: 'SlotReleaseResult' });
+export type SlotReleaseResult = z.infer<typeof SlotReleaseResultSchema>;
+
 export const SlotEventSchema = z
   .object({
     kind: z.enum(['assigned', 'released']),

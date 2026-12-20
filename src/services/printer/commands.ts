@@ -21,6 +21,9 @@
 //     (spike B, `send-ams-filament-setting`). The external holder (the bridge's address 255/254) is written as
 //     `ams_id` 255, `tray_id` 0, `slot_id` 0: Bambu Studio did so in the recording `print-external` (00:07:02, the
 //     printer's echo), answered with success, and `vir_slot` changed. Not sent by the bridge yet.
+//   - The reset of the external holder (its release): the same command and address with empty values
+//     (`EXTERNAL_RESET_SETTING`: Bambu Studio's reset values, facts only; OpenBambuAPI's empty `vt_tray`). NOT TRIED
+//     AT THE P2S YET: whether it takes the empty values is the live test in docs/ARCHITECTURE.md.
 //   - `extrusion_cali_get`: `filament_id: ""` (every profile) and `nozzle_diameter` as a string (`"0.4"`); the
 //     answer lists the K profiles in `filaments` (spike B, `send-cali-get`).
 //   - `extrusion_cali_sel`: as Bambu Studio sends it (`tray_id` global, `ams_id`, `slot_id`, `cali_idx`,
@@ -399,6 +402,44 @@ export function buildAmsFilamentSettingCommand(
         nozzle_temp_min: valid.nozzle_temp_min,
         nozzle_temp_max: valid.nozzle_temp_max,
         tray_type: valid.tray_type,
+      },
+    },
+  };
+}
+
+/**
+ * What the reset of the external holder writes: no material, no filament ID, temperatures 0 – the values Bambu Studio
+ * sends for its "Reset" of a position (protocol facts only, no code: `tray_info_idx` "", `tray_type` "",
+ * `nozzle_temp_min`/`max` 0, `tray_color` `FFFFFF00`), and how an empty holder reports itself (OpenBambuAPI
+ * `mqtt.md`: `vt_tray` with `tray_type` "", `tray_info_idx` "", temperatures "0"). NOT TRIED AT THE P2S YET
+ * (docs/ARCHITECTURE.md, "AMS slots and spool assignment": the live test).
+ */
+export const EXTERNAL_RESET_SETTING = {
+  tray_info_idx: '',
+  tray_color: 'FFFFFF00',
+  nozzle_temp_min: 0,
+  nozzle_temp_max: 0,
+  tray_type: '',
+} as const;
+
+/**
+ * `ams_filament_setting` with empty values for the external holder only (the release of its spool, which no sensor
+ * ends): addressed as the assignment writes it (`ams_id` 255, `tray_id` 0, `slot_id` 0) with
+ * `EXTERNAL_RESET_SETTING`. An AMS slot is never reset: the AMS reports its spool by itself.
+ */
+export function buildExternalHolderResetCommand(sequenceId: string): PrinterCommand {
+  return {
+    namespace: 'print',
+    command: 'ams_filament_setting',
+    sequenceId,
+    payload: {
+      print: {
+        sequence_id: sequenceId,
+        command: 'ams_filament_setting',
+        ams_id: EXTERNAL_AMS,
+        tray_id: 0,
+        slot_id: 0,
+        ...EXTERNAL_RESET_SETTING,
       },
     },
   };

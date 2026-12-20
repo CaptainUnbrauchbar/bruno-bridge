@@ -463,6 +463,12 @@ export const TEXTS = {
     retry: 'Try again',
     releaseTitle: 'Remove assignment',
     releaseBody: (name, slot) => `The bridge forgets ${name} in ${slot}. Nothing changes at the printer.`,
+    releaseBodyExternal: (name) =>
+      `The bridge forgets ${name} on the external holder and resets the holder at the printer to empty: no material, no colour.`,
+    releaseExternalNotCleared:
+      'Assignment removed, but the printer still shows the filament of the external holder. Reset it at the printer.',
+    releaseExternalNotSent:
+      'Assignment removed. The printer could not be reached, so it still shows the filament of the external holder.',
     releaseConfirm: 'Remove',
     releaseReasons: {
       released: 'Assignment removed.',
@@ -937,6 +943,12 @@ export const TEXTS = {
     retry: 'Erneut',
     releaseTitle: 'Zuordnung entfernen',
     releaseBody: (name, slot) => `Die Bridge vergisst ${name} in ${slot}. Am Drucker ändert sich nichts.`,
+    releaseBodyExternal: (name) =>
+      `Die Bridge vergisst ${name} am externen Halter und setzt den Halter am Drucker auf leer zurück: kein Material, keine Farbe.`,
+    releaseExternalNotCleared:
+      'Zuordnung entfernt, aber der Drucker zeigt noch das Filament des externen Halters. Setze es am Drucker zurück.',
+    releaseExternalNotSent:
+      'Zuordnung entfernt. Der Drucker war nicht erreichbar und zeigt daher noch das Filament des externen Halters.',
     releaseConfirm: 'Entfernen',
     releaseReasons: {
       released: 'Zuordnung entfernt.',
@@ -3330,6 +3342,27 @@ export function kProfileOutcome(kProfile, t) {
     return { tone: 'muted', text: reason ? t.kResultDefault(reason) : t.kResult(t.kDefault) };
   }
   return { tone: 'warn', text: t.kResultFailed };
+}
+
+/**
+ * The confirm text of removing an assignment: the external holder is also reset at the printer (no sensor resets
+ * it), an AMS slot only forgotten.
+ */
+export function releaseConfirmText(amsId, trayId, name, slot, t) {
+  return amsId === EXTERNAL_AMS_ID && trayId === EXTERNAL_TRAY_ID
+    ? t.releaseBodyExternal(name)
+    : t.releaseBody(name, slot);
+}
+
+/**
+ * The line after the panel removed an assignment (`DELETE /api/slots/…`): the external holder's `printer_reset` says
+ * whether the printer shows it empty now; anything else, and an older bridge without it, reads as removed.
+ */
+export function releaseDoneText(result, t) {
+  const status = result?.printer_reset?.status;
+  if (status === 'not_confirmed') return t.releaseExternalNotCleared;
+  if (status === 'not_sent') return t.releaseExternalNotSent;
+  return t.releaseReasons.released;
 }
 
 /** The line for a release the panel did not start (a live `released` event); unknown reasons read as `released`. */

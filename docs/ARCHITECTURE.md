@@ -1881,7 +1881,36 @@ when they need it. Read the section of the area you change; keep it current in t
       AMS recognises it itself, and the watcher would take it back to the slot that shows its ID). Any other slot is
       written first and assigned only when the write was confirmed; a spool assigned elsewhere moves (the other
       slot is released with `moved`), and another spool the slot held is released with `replaced`.
-    - **Release** (`DELETE`): forgets the assignment; nothing is sent to the printer.
+    - **Release** (`DELETE`): forgets the assignment. For an AMS slot nothing is sent to the printer (the AMS
+      reports its spool by itself). **The external holder** (to-do `external-holder-release-clears-printer`, owner
+      2026-12-19) has no sensor, so the printer kept the filament setting the assignment wrote, and the panel and the
+      app showed it as an unassigned spool: its release first resets the holder at the printer
+      (`clearExternalHolder`) – with or without an assignment – and only then forgets. The reset sends
+      `ams_filament_setting` addressed as the assignment writes the holder (`ams_id` 255, `tray_id` 0, `slot_id` 0)
+      with `tray_info_idx` "", `tray_type` "", `tray_color` `FFFFFF00`, `nozzle_temp_min` 0 and `nozzle_temp_max` 0
+      (`EXTERNAL_RESET_SETTING`), once, and counts it as done when a later report shows the holder with neither a
+      material nor a filament ID (10 s). Nothing is sent to a holder that reports empty already (`already_empty`).
+      **Refused** (409, the assignment stays, `requireClearableExternalHolder`, shared with the mock) while the printer
+      feeds from the holder – loaded (`externalLoaded`: unload first) or printing from it – and during any print
+      (preparing, printing, paused) that does not feed from an AMS slot (`externalPrinting`: after the print), since a
+      print about to load the holder must keep its values; also during a filament change and while another command
+      waits. **A printer that ignores or refuses it** (the report still shows a material or a filament ID after 10 s,
+      a `FAIL` answer, a lost connection) is logged with what the holder still shows and answered `not_confirmed`;
+      the bridge never sends it again by itself. A printer that cannot be reached, or whose reports since the connect
+      have not carried the slot values, gets nothing (`not_sent`). In both cases the assignment is forgotten all the
+      same; `printer_reset` in the answer says how it ended, and the panel says so. **Sources of the values:** the
+      reset Bambu Studio sends for a position (its AMS material settings' "Reset", and its own reset of a holder
+      with an unknown preset: empty `tray_info_idx`, `setting_id` and `tray_type`, colour `FFFFFF00` or `FFFFFFFF`,
+      temperatures 0 – read as protocol facts only, AGPL, no code taken), and the empty external tray OpenBambuAPI
+      documents in `mqtt.md` (`tray_type` "", `tray_info_idx` "", `tray_color` `00000000`, temperatures "0").
+      The bridge leaves out `setting_id`, as for every slot write (spike B), and the colour has no meaning without a
+      material: the model shows no material and no colour for the holder then. **Not tried at the P2S yet.**
+      **Live test** (on the server after a print, the external holder unloaded, through the kiosk proxy, which adds
+      the panel token): `curl -s -X DELETE http://127.0.0.1:8788/api/slots/255/254` – `printer_reset.status`
+      `cleared` with `reported.tray_type` and `reported.tray_info_idx` `null` means the P2S took it; then
+      `curl -s http://127.0.0.1:8788/api/printer` shows `external_spool.material` and `.filament_id` `null`, and the
+      printer's screen shows the holder empty. `not_confirmed` means it ignored the empty values: the log line `The
+      printer did not show the external holder empty after its reset` names what it kept.
     - **Read-only** for the replay (`MOCK_PRINTER=replay`, the service's `readOnly`): the slots of a recording are
       no printer's now, so the watcher does not start and `PUT` and `DELETE` answer 503.
     - **Watcher** (fresh slot values only: every status report of a reachable printer once its connection's
@@ -1916,7 +1945,8 @@ when they need it. Read the section of the area you change; keep it current in t
     name is listed while it has an assignment; `reported.remain_percent` is a Bambu spool's fill level as the AMS
     estimates it (`null` for any other spool and while it estimates). `PUT /api/slots/{ams_id}/{tray_id}` with
     `{ spool_id }` – `{ slot, k_profile }`.
-    `DELETE /api/slots/{ams_id}/{tray_id}` – the slot afterwards. `POST /api/slots/{ams_id}/{tray_id}/check` –
+    `DELETE /api/slots/{ams_id}/{tray_id}` – the slot afterwards with `printer_reset` (`{ status, at }` for the
+    external holder: `cleared`, `already_empty`, `not_confirmed` or `not_sent`; `null` for an AMS slot). `POST /api/slots/{ams_id}/{tray_id}/check` –
     `{ moved_at, finished_at, slot }`; `POST /api/slots/{ams_id}/{tray_id}/reread` – `{ started_at, finished_at,
     slot }` (under `/api/slots`, not `/api/printer`: they act on one slot, answer with its `Slot` view and its
     assignment, and need the same token kinds as the slot routes). The live WebSocket sends `slots` messages to the
