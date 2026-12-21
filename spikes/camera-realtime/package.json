@@ -1,0 +1,21 @@
+{
+  "name": "bruno-bridge-spike-camera-realtime",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Camera-realtime spike: the home server publishes the camera over WebRTC to Cloudflare Realtime (SFU), viewers subscribe. Own package so that wrangler and werift stay out of the other spikes.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "wrangler dev --port 8788"
+  },
+  "dependencies": {
+    "werift": "^0.29.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "wrangler": "^4.176.1"
+  }
+}

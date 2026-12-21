@@ -1,0 +1,14 @@
+// The spike's throw-away Worker. Never the app's Worker: its own name, deleted after the owner's measurement
+// (README). Secrets (wrangler secret put): SPIKE_KEY, RT_APP_ID, RT_APP_SECRET; for wrangler dev they come from
+// .dev.vars, which git ignores.
+{
+  "name": "bruno-realtime-spike",
+  "main": "worker.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "REGISTRY", "class_name": "Registry" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Registry"] }],
+}
