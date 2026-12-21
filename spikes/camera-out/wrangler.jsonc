@@ -1,0 +1,14 @@
+// The spike's throw-away Worker. Never the app's Worker: its own name, deployed only for the measured windows and
+// deleted afterwards (README). The shared key is a Worker secret (wrangler secret put SPIKE_KEY); for wrangler dev
+// it comes from .dev.vars, which git ignores.
+{
+  "name": "bruno-camera-spike",
+  "main": "worker.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "RELAY", "class_name": "CameraRelay" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CameraRelay"] }],
+}

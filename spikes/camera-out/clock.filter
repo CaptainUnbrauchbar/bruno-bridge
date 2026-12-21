@@ -1,0 +1,1 @@
+drawtext=fontfile='C\:/Windows/Fonts/consola.ttf':fontsize=110:fontcolor=white:box=1:boxcolor=black:x=40:y=40:text='%{localtime\:%H\\\:%M\\\:%S.%3N}'

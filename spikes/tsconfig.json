@@ -5,5 +5,5 @@
     "noEmit": true
   },
   "include": ["**/*.ts"],
-  "exclude": ["node_modules", "nfc/node/node_modules"]
+  "exclude": ["node_modules", "nfc/node/node_modules", "camera-out"]
 }

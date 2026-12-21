@@ -1,0 +1,247 @@
+<!doctype html>
+<!-- The spike's viewer: an MSE player for the relay's bundles that logs its timing. Open
+     /?join=gop&acks=0&edge=go2rtc#key=<the shared key>. Throw-away, English only. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>camera-out spike viewer</title>
+    <style>
+      body {
+        margin: 0;
+        background: #111;
+        color: #eee;
+        font:
+          14px/1.4 ui-monospace,
+          Consolas,
+          monospace;
+      }
+      #wrap {
+        display: flex;
+        gap: 12px;
+        padding: 8px;
+        align-items: flex-start;
+      }
+      video {
+        width: 960px;
+        height: 540px;
+        background: #000;
+      }
+      #clock {
+        font-size: 56px;
+        background: #000;
+        color: #fff;
+        padding: 4px 12px;
+      }
+      pre {
+        margin: 0;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <video id="video" muted autoplay playsinline></video>
+      <div>
+        <div id="clock">--:--:--.---</div>
+        <pre id="stats">connecting…</pre>
+      </div>
+    </div>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const key = new URLSearchParams(location.hash.slice(1)).get('key') ?? '';
+      const acks = params.get('acks') === '1';
+      // edge=go2rtc: the live-edge rule of go2rtc's player as the bridge vendors it; edge=tight: seek to 0.3 s before
+      // the live edge at the start and after a stall, then play up to 1.25 times faster while more than 0.5 s behind.
+      const tight = params.get('edge') === 'tight';
+      const video = document.getElementById('video');
+      const clock = document.getElementById('clock');
+      const statsEl = document.getElementById('stats');
+      const pad = (n, w = 2) => String(n).padStart(w, '0');
+      const fmt = (t) => {
+        const d = new Date(t);
+        return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+      };
+      (function tick() {
+        clock.textContent = fmt(Date.now());
+        requestAnimationFrame(tick);
+      })();
+
+      const s = (window.spikeStats = {
+        opened: 0,
+        firstMessage: null,
+        firstFrame: null,
+        messages: 0,
+        bytes: 0,
+        keys: 0,
+        seqGaps: 0,
+        transit: [],
+        hold: [],
+        toScreen: [],
+        gap: [],
+        seeks: 0,
+        errors: [],
+      });
+      const started = performance.now();
+      let lastSeq = 0;
+      let ms, sb;
+      const queue = [];
+      const spans = []; // media time span of each appended bundle → when its first frame reached the sender
+
+      function header(buf) {
+        const v = new DataView(buf);
+        return {
+          kind: v.getUint8(0),
+          key: (v.getUint8(1) & 1) === 1,
+          frames: v.getUint16(2),
+          seq: v.getUint32(4),
+          tFirst: v.getFloat64(8),
+          tSend: v.getFloat64(16),
+        };
+      }
+      function pump() {
+        if (!sb || sb.updating || queue.length === 0) return;
+        const item = queue.shift();
+        item.before = sb.buffered.length ? sb.buffered.end(sb.buffered.length - 1) : 0;
+        pending = item;
+        try {
+          sb.appendBuffer(item.data);
+        } catch (e) {
+          s.errors.push(String(e));
+        }
+      }
+      let pending = null;
+      function setup(codecs) {
+        ms = new MediaSource();
+        video.src = URL.createObjectURL(ms);
+        ms.addEventListener(
+          'sourceopen',
+          () => {
+            // go2rtc answers with the whole MIME type, e.g. video/mp4; codecs="avc1.640028".
+            sb = ms.addSourceBuffer(codecs.startsWith('video/') ? codecs : `video/mp4; codecs="${codecs}"`);
+            sb.addEventListener('updateend', () => {
+              if (pending && pending.tFirst && sb.buffered.length) {
+                const end = sb.buffered.end(sb.buffered.length - 1);
+                if (end > pending.before) spans.push({ start: pending.before, end, tFirst: pending.tFirst });
+                if (spans.length > 200) spans.shift();
+              }
+              pending = null;
+              follow();
+              pump();
+            });
+            pump();
+          },
+          { once: true },
+        );
+      }
+      // The live-edge rule of go2rtc's player (video-rtc.js): into a buffered range after a gap, a little faster when
+      // more than 2 s behind.
+      function follow() {
+        const r = sb.buffered;
+        if (!r.length || video.seeking) return;
+        for (let i = 0; i < r.length; i++) {
+          if (video.currentTime < r.start(i)) {
+            video.currentTime = r.start(i);
+            s.seeks++;
+            break;
+          }
+          if (video.currentTime < r.end(i)) break;
+        }
+        const end = r.end(r.length - 1);
+        let gap = end - video.currentTime;
+        if (tight) {
+          if (gap > 1.5) {
+            video.currentTime = end - 0.3;
+            s.seeks++;
+            gap = 0.3;
+          }
+          video.playbackRate = gap > 0.5 ? Math.min(1.25, 1 + gap / 2) : 1;
+        } else {
+          video.playbackRate = gap > 2 ? 1.1 : gap < 1 ? 1 : video.playbackRate;
+        }
+        s.gap.push(gap);
+        if (video.paused) video.play().catch(() => {});
+      }
+      function onFrame(now, meta) {
+        if (s.firstFrame === null) s.firstFrame = Math.round(performance.now() - started);
+        const span = spans.find((x) => meta.mediaTime >= x.start - 0.001 && meta.mediaTime < x.end);
+        if (span)
+          s.toScreen.push(
+            performance.timeOrigin +
+              meta.expectedDisplayTime -
+              (span.tFirst + (meta.mediaTime - span.start) * 1000),
+          );
+        video.requestVideoFrameCallback(onFrame);
+      }
+      video.requestVideoFrameCallback(onFrame);
+
+      const wsUrl = new URL('/viewer', location.href);
+      wsUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      wsUrl.search = new URLSearchParams({ key, join: params.get('join') ?? 'gop', acks: acks ? '1' : '0' });
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => (s.opened = Math.round(performance.now() - started));
+      ws.onclose = (e) => s.errors.push(`closed ${e.code}`);
+      ws.onmessage = (e) => {
+        const now = Date.now();
+        if (typeof e.data === 'string') {
+          const msg = JSON.parse(e.data);
+          if (msg.type === 'init') setup(msg.codecs);
+          else s.errors.push(msg.type);
+          return;
+        }
+        const h = header(e.data);
+        const data = new Uint8Array(e.data, 24);
+        if (s.firstMessage === null) s.firstMessage = Math.round(performance.now() - started);
+        s.messages++;
+        s.bytes += e.data.byteLength;
+        if (h.kind === 1) {
+          if (lastSeq && h.seq !== lastSeq + 1) s.seqGaps++;
+          lastSeq = h.seq;
+          s.transit.push(now - h.tSend);
+          s.hold.push(h.tSend - h.tFirst);
+          if (h.key) {
+            s.keys++;
+            if (acks) ws.send(JSON.stringify({ type: 'ack', seq: h.seq }));
+          }
+        }
+        queue.push({ data, tFirst: h.kind === 1 ? h.tFirst : 0 });
+        pump();
+      };
+
+      const sum = (a) => {
+        if (!a.length) return '-';
+        const x = [...a].sort((p, q) => p - q);
+        const q = (f) => x[Math.min(x.length - 1, Math.floor(f * x.length))];
+        return `p50 ${q(0.5).toFixed(0)} p95 ${q(0.95).toFixed(0)} max ${x[x.length - 1].toFixed(0)} (n ${x.length})`;
+      };
+      window.spikeSummary = () => ({
+        opened: s.opened,
+        firstMessage: s.firstMessage,
+        firstFrame: s.firstFrame,
+        messages: s.messages,
+        mbit: ((s.bytes * 8) / 1e6 / ((performance.now() - started) / 1000)).toFixed(2),
+        keys: s.keys,
+        seqGaps: s.seqGaps,
+        seeks: s.seeks,
+        transitMs: sum(s.transit),
+        holdMs: sum(s.hold),
+        senderToScreenMs: sum(s.toScreen),
+        bufferGapMs: sum(s.gap.map((g) => g * 1000)),
+        dropped: video.getVideoPlaybackQuality?.().droppedVideoFrames,
+        errors: s.errors.slice(-5),
+      });
+      window.spikeReset = () => {
+        for (const k of ['transit', 'hold', 'toScreen', 'gap']) s[k] = [];
+      };
+      setInterval(() => {
+        statsEl.textContent = JSON.stringify(window.spikeSummary(), null, 1);
+      }, 1000);
+      // Keep only the latest 2000 samples of each kind.
+      setInterval(() => {
+        for (const k of ['transit', 'hold', 'toScreen', 'gap'])
+          if (s[k].length > 2000) s[k] = s[k].slice(-2000);
+      }, 10000);
+    </script>
+  </body>
+</html>
