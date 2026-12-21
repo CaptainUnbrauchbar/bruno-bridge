@@ -46,12 +46,14 @@ import {
   SLICING_MAX_MODEL_BYTES,
   SLICING_MODEL_FORMATS,
   type SlicingNozzleState,
+  type SlicingOrigin,
   type SlicingProfileList,
   type SlicingRefusalCode,
   type SlicingStatus,
   type StartSlicingBody,
 } from '../../shared/slicing.ts';
 import type { Slot, SlotList } from '../../shared/slots.ts';
+import type { Spool } from '../../shared/spools.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID } from '../printer/model.ts';
 import { isFilamentUsed } from '../preflight/mapping.ts';
 import type { JobFileStore } from '../queue/files.ts';
@@ -62,9 +64,11 @@ import { readThreeMfText, withPlateGcode } from '../threemf/index.ts';
 import { readFilamentPresets } from './bundle.ts';
 import {
   filamentIdOfPreset,
+  materialFilament,
   planFilamentPresets,
   readFilamentIds,
   slotFilament,
+  spoolFilament,
   spoolPreset,
   type FilamentChoice,
   type FilamentIds,
@@ -130,6 +134,27 @@ export interface SlicingService {
    * known filament (409).
    */
   start(input: StartSlicingBody): Promise<SlicingRecord>;
+  /**
+   * Begins a slicing as `start` does, for any origin: the admin's slicing view names a slot, a slicing a person
+   * started through the app (docs/SLICING_CHANNEL.md of the main repository) a spool or a material, and only the
+   * server's presets. A refusal carries its code (`refusalCodeOf`).
+   */
+  begin(input: BeginSlicing): Promise<SlicingRecord>;
+  /** Whether a slicing runs or is being started: a new one would be refused. */
+  busy(): boolean;
+  /** What a person may choose for a slicing through the app now: the server's presets for the nozzle in the printer. */
+  catalog(): Promise<SlicingCatalog>;
+  /** A slicing through the app, by the app's id. */
+  findByAppId(appSlicingId: string): SlicingRecord | null;
+  /**
+   * Deletes the job a slicing through the app became, while it still waits on hold for its request; otherwise it
+   * stays. `true` when it was deleted.
+   */
+  discardResult(appSlicingId: string): boolean;
+  /** Notes that the end of a slicing went into the outbox. */
+  markReported(id: string): void;
+  /** Ended slicings through the app whose end is not in the outbox yet. */
+  unreported(): SlicingRecord[];
   /** Throws `notFound`. */
   get(id: string): SlicingRecord;
   /** The newest first, with the id of the one under way. */
@@ -175,11 +200,80 @@ export type SlicingServiceOptions = {
   nozzle: () => SlicingNozzleState;
   /** Brings the spools' copy up to the app's state before a slot is read (`SpoolService.fresh`). */
   freshSpools?: () => Promise<unknown>;
+  /** A spool of the app's copy (`SpoolService.find`), for a slicing through the app; read after `freshSpools`. */
+  spool?: (id: number) => Spool | null;
   /** Builds the preview from a plate's G-code; `buildPreview` unless given. */
   preview?: PreviewBuilder;
   now?: () => Date;
   newId?: () => string;
 };
+
+/** Where the filament of a slicing comes from. */
+export type SlicingFilamentSource =
+  | { kind: 'slot'; target: FilamentTarget }
+  | { kind: 'spool'; spoolId: number }
+  | { kind: 'material'; material: string; colorHex: string | null };
+
+/** A slicing to begin, whoever asks for it. */
+export type BeginSlicing = {
+  requestId: number;
+  fileId: number;
+  profileId: string;
+  filament: SlicingFilamentSource;
+  rotate?: { x: number; y: number; z: number };
+  orient: boolean;
+  replacesJobId?: number | null;
+  origin: SlicingOrigin;
+  /** The app's id of a slicing through the app. */
+  appSlicingId?: string | null;
+  requestedBy?: number | null;
+};
+
+/** What the app offers a person to slice with (`slicing.catalog` of docs/SLICING_CHANNEL.md). */
+export type SlicingCatalog = {
+  available: boolean;
+  reason: 'nozzle_unknown' | 'no_machine_preset' | 'plate_unknown' | null;
+  nozzle: { diameter_mm: number; flow: string } | null;
+  plate_type: string | null;
+  max_model_bytes: number;
+  mock: boolean;
+  profiles: {
+    id: string;
+    name: string;
+    layer_height_mm: number | null;
+    variant: string | null;
+    tree_supports: boolean | null;
+    supports: boolean;
+  }[];
+};
+
+/** Why a start was refused, for a slicing through the app, whose refusal is no HTTP answer. */
+export type RefusalCode =
+  | 'busy'
+  | 'already_released'
+  | 'spool_unknown'
+  | 'profile_unknown'
+  | 'profile_wrong_nozzle'
+  | 'nozzle_unknown'
+  | 'no_machine_preset'
+  | 'plate_unknown'
+  | 'other';
+
+const refusalCodes = new WeakMap<object, RefusalCode>();
+
+function tagged<E extends Error>(error: E, code: RefusalCode): E {
+  refusalCodes.set(error, code);
+  return error;
+}
+
+/** The code of a refused start; `other` for any other refusal, `null` for no refusal at all. */
+export function refusalCodeOf(error: unknown): RefusalCode | null {
+  if (typeof error !== 'object' || error === null) return null;
+  return refusalCodes.get(error) ?? (error instanceof AppError ? 'other' : null);
+}
+
+/** The server's own presets: a person slicing through the app never gets the owner's desktop presets. */
+const SERVER_PROFILE = 'server:';
 
 /** A slicing that cannot go on: becomes its `error`. */
 class Failed extends Error {
@@ -321,6 +415,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   /** Removes the rows and previews of the ended slicings beyond the newest few. */
   async function prune(): Promise<void> {
     for (const old of store.endedBeyond(SLICINGS_KEPT)) {
+      // A slicing through the app stays while its end is not reported or its job waits: a later slicing of the same
+      // model replaces that job only through this row.
+      if (old.origin === 'app' && (old.reportedAt === null || (old.jobId !== null && jobExists(old.jobId))))
+        continue;
       if (old.previewPath) await rm(previewFile(old.previewPath), { force: true }).catch(() => undefined);
       store.remove(old.id);
     }
@@ -571,13 +669,25 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         });
       }
       const filament = queued.filaments.filter(isFilamentUsed)[0] ?? queued.filaments[0];
-      if (filament) {
+      // A slicing through the app names no slot: the release pre-flight maps one by material and colour.
+      const target = record.params.target;
+      if (filament && target) {
         try {
-          const overrides = [{ filament_id: filament.id, target: record.params.target }];
+          const overrides = [{ filament_id: filament.id, target }];
           queued = queue.edit(queued.id, { filamentOverrides: overrides }, check);
         } catch (err) {
           // The job exists: it keeps its pre-flight pending, and a person or the re-check runs it.
           log.warn('The filament of a sliced job could not be given its slot', {
+            slicing: record.id,
+            job_id: queued.id,
+            err,
+          });
+        }
+      } else if (!target) {
+        try {
+          queued = queue.checkPreflight(queued.id, check);
+        } catch (err) {
+          log.warn('The pre-flight of a sliced job could not run', {
             slicing: record.id,
             job_id: queued.id,
             err,
@@ -703,168 +813,323 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
     await prune();
   }
 
-  return {
-    jobExists,
+  async function profiles(): Promise<SlicingProfileList> {
+    const nozzle = options.nozzle();
+    const known = nozzleOf(nozzle);
+    const library = known ? await readPresetLibrary(dirs) : null;
+    const machine = library && known ? machinePreset(library, known) : null;
+    return {
+      profiles: library && machine ? processProfiles(library, machine) : [],
+      nozzle,
+      machine: machine?.name ?? null,
+      max_model_bytes: SLICING_MAX_MODEL_BYTES,
+      formats: [...SLICING_MODEL_FORMATS],
+      mock: slicer.kind === 'mock',
+    };
+  }
 
-    async profiles() {
-      const nozzle = options.nozzle();
-      const known = nozzleOf(nozzle);
-      const library = known ? await readPresetLibrary(dirs) : null;
-      const machine = library && known ? machinePreset(library, known) : null;
-      return {
-        profiles: library && machine ? processProfiles(library, machine) : [],
-        nozzle,
-        machine: machine?.name ?? null,
-        max_model_bytes: SLICING_MAX_MODEL_BYTES,
-        formats: [...SLICING_MODEL_FORMATS],
-        mock: slicer.kind === 'mock',
-      };
-    },
-
-    async start(input) {
-      if (closing) throw unavailable((m) => m.slicing.stopping);
-      if (starting || store.active()) throw conflict((m) => m.slicing.busy);
-      starting = true;
-      try {
-        await recovered;
-        // The nozzle in the printer decides the printer preset, the profiles and the filament preset. One that is
-        // not known – never reported, or of a kind the bridge cannot read – is no nozzle to slice for.
-        const nozzleState = options.nozzle();
-        const nozzle = nozzleOf(nozzleState);
-        if (!nozzle) {
-          // Two reasons, one code: no nozzle was ever reported, or one of a kind the bridge cannot read.
-          const diameter = nozzleState.diameter_mm;
-          throw refusal(
+  async function begin(input: BeginSlicing): Promise<SlicingRecord> {
+    const app = input.origin === 'app';
+    if (closing)
+      throw tagged(
+        unavailable((m) => m.slicing.stopping),
+        'busy',
+      );
+    if (starting || store.active())
+      throw tagged(
+        conflict((m) => m.slicing.busy),
+        'busy',
+      );
+    starting = true;
+    try {
+      await recovered;
+      // The nozzle in the printer decides the printer preset, the profiles and the filament preset. One that is
+      // not known – never reported, or of a kind the bridge cannot read – is no nozzle to slice for.
+      const nozzleState = options.nozzle();
+      const nozzle = nozzleOf(nozzleState);
+      if (!nozzle) {
+        // Two reasons, one code: no nozzle was ever reported, or one of a kind the bridge cannot read.
+        const diameter = nozzleState.diameter_mm;
+        throw tagged(
+          refusal(
             'nozzle_unknown',
             diameter === null
               ? (m) => m.slicing.nozzleUnknown
               : (m) => m.slicing.nozzleKindUnknown(millimetres(diameter)),
-          );
-        }
-        const library = await readPresetLibrary(dirs);
-        const machine = machinePreset(library, nozzle);
-        if (!machine) {
-          const highFlow = nozzle.flow === 'high_flow';
-          throw unavailable((m) => m.slicing.noMachinePreset(millimetres(nozzle.diameter), highFlow));
-        }
-        if (!findProcess(library, input.profile_id)) {
-          throw validationError(
+          ),
+          'nozzle_unknown',
+        );
+      }
+      const library = await readPresetLibrary(dirs);
+      const machine = machinePreset(library, nozzle);
+      if (!machine) {
+        const highFlow = nozzle.flow === 'high_flow';
+        throw tagged(
+          unavailable((m) => m.slicing.noMachinePreset(millimetres(nozzle.diameter), highFlow)),
+          'no_machine_preset',
+        );
+      }
+      // Through the app only the server's presets: the owner's desktop presets stay his.
+      if (!findProcess(library, input.profileId) || (app && !input.profileId.startsWith(SERVER_PROFILE))) {
+        throw tagged(
+          validationError(
             (m) => m.slicing.unknownProfile,
             [{ path: 'profile_id', message: (m) => m.slicing.unknownProfile }],
-          );
-        }
-        // There, but for another nozzle (or for no nozzle of this printer): the list was read before a nozzle
-        // change, or the id was typed.
-        const process = findProfile(library, machine, input.profile_id);
-        if (!process) {
-          throw refusal('profile_wrong_nozzle', (m) =>
-            m.slicing.profileWrongNozzle(millimetres(nozzle.diameter)),
-          );
-        }
-        const plateType = queue.plate().type;
-        if (!plateType) throw conflict((m) => m.slicing.plateTypeUnknown);
-        await options.freshSpools?.();
-        const slot = options.slots()?.slots.find((entry) => sameTarget(entry, input.target));
+          ),
+          'profile_unknown',
+        );
+      }
+      // There, but for another nozzle (or for no nozzle of this printer): the list was read before a nozzle
+      // change, or the id was typed.
+      const process = findProfile(library, machine, input.profileId);
+      if (!process) {
+        throw tagged(
+          refusal('profile_wrong_nozzle', (m) => m.slicing.profileWrongNozzle(millimetres(nozzle.diameter))),
+          'profile_wrong_nozzle',
+        );
+      }
+      const plateType = queue.plate().type;
+      if (!plateType)
+        throw tagged(
+          conflict((m) => m.slicing.plateTypeUnknown),
+          'plate_unknown',
+        );
+      await options.freshSpools?.();
+      let filament: SlotFilament | 'empty' | 'material_unknown';
+      const source = input.filament;
+      if (source.kind === 'slot') {
+        const slot = options.slots()?.slots.find((entry) => sameTarget(entry, source.target));
         if (!slot) throw conflict((m) => m.slicing.slotUnknown);
-        const filament = slotFilament(slot);
+        filament = slotFilament(slot);
         if (filament === 'empty') throw conflict((m) => m.slicing.slotEmpty);
         if (filament === 'material_unknown') throw conflict((m) => m.slicing.slotMaterialUnknown);
-        const ids = await readFilamentIds(slicer.filamentIdsFile);
-        const known = await readFilamentPresets(slicer.systemPresetsFile);
-        if (known.size === 0 && slicer.kind !== 'mock') {
-          // Still sliced, by the names alone: said every time, because a preset for another nozzle may be taken.
-          log.warn("OrcaSlicer's filament presets could not be read from its bundle", {
-            file: slicer.systemPresetsFile,
-          });
-        }
-        const filaments = planFilamentPresets({ filament, ids, library, nozzle, known });
-        // Never empty: the plan ends at a generic preset.
-        const choice = filaments.candidates[0] as FilamentChoice;
-        // The checks above waited for files and the app: another start or the stop may have come meanwhile.
-        if (closing) throw unavailable((m) => m.slicing.stopping);
-        if (store.active()) throw conflict((m) => m.slicing.busy);
-
-        const at = isoNow(now());
-        const record: SlicingRecord = {
-          id: newId(),
-          requestId: input.request_id,
-          fileId: input.file_id,
-          filename: null,
-          status: 'fetching',
-          statusSince: at,
-          createdAt: at,
-          endedAt: null,
-          params: {
-            profile: { id: input.profile_id, name: process.name },
-            nozzle: { diameter_mm: nozzle.diameter, flow: nozzle.flow },
-            target: input.target,
-            spoolId: filament.spoolId,
-            filament: {
-              ...choice,
-              filament_id: filament.filamentId,
-              material: filament.material,
-              color_hex: filament.colorHex,
-            },
-            // OrcaSlicer's own orientation takes the place of a turn.
-            rotate: input.orient ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0, z: 0, ...input.rotate },
-            orient: input.orient,
-            plateType,
-            // Only the job an earlier slicing of this very model became may be replaced – never a file somebody
-            // uploaded for the request, whatever id comes. A job that is not there is nothing to replace either,
-            // and an id of no job must not come to name a later one: all of these are stored as none.
-            replacesJobId:
-              input.replaces_job_id != null &&
-              jobExists(input.replaces_job_id) &&
-              store.becameJob(input.replaces_job_id, input.request_id, input.file_id)
-                ? input.replaces_job_id
-                : null,
-          },
-          fetchedBytes: null,
-          totalBytes: null,
-          error: null,
-          warnings: [],
-          result: null,
-          jobId: null,
-          previewPath: null,
-        };
-        store.insert(record);
-        emit(record);
-        log.info('Slicing a model', {
-          slicing: record.id,
-          request_id: record.requestId,
-          file_id: record.fileId,
-          profile: process.name,
-          nozzle: nozzle.diameter,
-          nozzle_flow: nozzle.flow,
-          machine_preset: machine.name,
-          filament_preset: choice.preset,
-          preset_source: choice.preset_source,
-          filament_presets_known: known.size,
-        });
-        const abort = new AbortController();
-        const plan: Plan = {
-          machine,
-          machines: machineNames(library, machine),
-          process,
-          filament,
-          ids,
-          candidates: filaments.candidates,
-          wanted: filaments.wanted,
-          unverified: filaments.unverified,
-          skipped: filaments.skipped,
-        };
-        const done = run(record, plan, abort).finally(() => {
-          if (current?.id === record.id) current = null;
-          unfinished.delete(done);
-        });
-        unfinished.add(done);
-        current = { id: record.id, abort, done };
-        // A slicing without access to the app has failed by now.
-        return store.find(record.id) ?? record;
-      } finally {
-        starting = false;
+      } else if (source.kind === 'spool') {
+        const spool = options.spool?.(source.spoolId) ?? null;
+        filament = spool ? spoolFilament(spool) : 'material_unknown';
+        if (filament === 'material_unknown')
+          throw tagged(
+            notFound((m) => m.slicing.notFound),
+            'spool_unknown',
+          );
+      } else {
+        filament = materialFilament(source.material, source.colorHex);
+        if (filament === 'material_unknown')
+          throw tagged(
+            notFound((m) => m.slicing.notFound),
+            'spool_unknown',
+          );
       }
+      // Only the job an earlier slicing of this very model became may be replaced – never a file somebody
+      // uploaded for the request, whatever id comes. A job that is not there is nothing to replace either, and an
+      // id of no job must not come to name a later one: all of these are stored as none.
+      const replacesJobId =
+        input.replacesJobId != null &&
+        jobExists(input.replacesJobId) &&
+        store.becameJob(input.replacesJobId, input.requestId, input.fileId)
+          ? input.replacesJobId
+          : null;
+      if (app && replacesJobId !== null) {
+        // A person never adds a second job: an earlier result that was released meanwhile is the admin's.
+        const old = queue.job(replacesJobId);
+        if (old.status !== 'QUEUED' || !old.onHold) {
+          throw tagged(
+            conflict((m) => m.slicing.notCancellable),
+            'already_released',
+          );
+        }
+      }
+      const ids = await readFilamentIds(slicer.filamentIdsFile);
+      const known = await readFilamentPresets(slicer.systemPresetsFile);
+      if (known.size === 0 && slicer.kind !== 'mock') {
+        // Still sliced, by the names alone: said every time, because a preset for another nozzle may be taken.
+        log.warn("OrcaSlicer's filament presets could not be read from its bundle", {
+          file: slicer.systemPresetsFile,
+        });
+      }
+      const filaments = planFilamentPresets({ filament, ids, library, nozzle, known });
+      // Never empty: the plan ends at a generic preset.
+      const choice = filaments.candidates[0] as FilamentChoice;
+      // The checks above waited for files and the app: another start or the stop may have come meanwhile.
+      if (closing)
+        throw tagged(
+          unavailable((m) => m.slicing.stopping),
+          'busy',
+        );
+      if (store.active())
+        throw tagged(
+          conflict((m) => m.slicing.busy),
+          'busy',
+        );
+
+      const at = isoNow(now());
+      const record: SlicingRecord = {
+        id: newId(),
+        requestId: input.requestId,
+        fileId: input.fileId,
+        filename: null,
+        status: 'fetching',
+        statusSince: at,
+        createdAt: at,
+        endedAt: null,
+        params: {
+          profile: { id: input.profileId, name: process.name },
+          nozzle: { diameter_mm: nozzle.diameter, flow: nozzle.flow },
+          target: source.kind === 'slot' ? source.target : null,
+          spoolId: filament.spoolId,
+          filament: {
+            ...choice,
+            filament_id: filament.filamentId,
+            material: filament.material,
+            color_hex: filament.colorHex,
+          },
+          // OrcaSlicer's own orientation takes the place of a turn.
+          rotate: input.orient ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0, z: 0, ...input.rotate },
+          orient: input.orient,
+          plateType,
+          replacesJobId,
+        },
+        fetchedBytes: null,
+        totalBytes: null,
+        error: null,
+        warnings: [],
+        result: null,
+        jobId: null,
+        previewPath: null,
+        origin: input.origin,
+        appSlicingId: input.appSlicingId ?? null,
+        requestedBy: input.requestedBy ?? null,
+        reportedAt: null,
+      };
+      store.insert(record);
+      emit(record);
+      log.info('Slicing a model', {
+        slicing: record.id,
+        origin: record.origin,
+        request_id: record.requestId,
+        file_id: record.fileId,
+        profile: process.name,
+        nozzle: nozzle.diameter,
+        nozzle_flow: nozzle.flow,
+        machine_preset: machine.name,
+        filament_preset: choice.preset,
+        preset_source: choice.preset_source,
+        filament_presets_known: known.size,
+      });
+      const abort = new AbortController();
+      const plan: Plan = {
+        machine,
+        machines: machineNames(library, machine),
+        process,
+        filament,
+        ids,
+        candidates: filaments.candidates,
+        wanted: filaments.wanted,
+        unverified: filaments.unverified,
+        skipped: filaments.skipped,
+      };
+      const done = run(record, plan, abort).finally(() => {
+        if (current?.id === record.id) current = null;
+        unfinished.delete(done);
+      });
+      unfinished.add(done);
+      current = { id: record.id, abort, done };
+      // A slicing without access to the app has failed by now.
+      return store.find(record.id) ?? record;
+    } finally {
+      starting = false;
+    }
+  }
+
+  return {
+    jobExists,
+
+    profiles,
+
+    start(input) {
+      return begin({
+        requestId: input.request_id,
+        fileId: input.file_id,
+        profileId: input.profile_id,
+        filament: { kind: 'slot', target: input.target },
+        rotate: input.rotate,
+        orient: input.orient,
+        replacesJobId: input.replaces_job_id ?? null,
+        origin: 'admin',
+      });
     },
+
+    begin,
+
+    busy: () => starting || store.active() !== null,
+
+    async catalog() {
+      const list = await profiles();
+      const nozzle = nozzleOf(list.nozzle);
+      const plateType = queue.plate().type;
+      const reason: SlicingCatalog['reason'] = !nozzle
+        ? 'nozzle_unknown'
+        : list.machine === null
+          ? 'no_machine_preset'
+          : !plateType
+            ? 'plate_unknown'
+            : null;
+      return {
+        available: reason === null,
+        reason,
+        nozzle: nozzle ? { diameter_mm: nozzle.diameter, flow: nozzle.flow } : null,
+        plate_type: plateType ?? null,
+        max_model_bytes: list.max_model_bytes,
+        mock: list.mock,
+        profiles:
+          reason === null
+            ? list.profiles
+                .filter((profile) => profile.source === 'server')
+                .map((profile) => ({
+                  id: profile.id,
+                  name: profile.name,
+                  layer_height_mm: profile.layer_height_mm,
+                  variant: profile.variant,
+                  tree_supports: profile.tree_supports,
+                  supports: profile.supports,
+                }))
+            : [],
+      };
+    },
+
+    findByAppId: (appSlicingId) => store.findByAppId(appSlicingId),
+
+    discardResult(appSlicingId) {
+      const record = store.findByAppId(appSlicingId);
+      if (!record || record.jobId === null) return false;
+      let job: JobRecord;
+      try {
+        job = queue.job(record.jobId);
+      } catch {
+        return false;
+      }
+      // Only a result that still waits on hold for its request: a released one is the admin's to decide.
+      if (job.status !== 'QUEUED' || !job.onHold || job.requestId !== record.requestId) return false;
+      try {
+        queue.remove(job.id);
+        removeJobFiles(queue, files, job);
+      } catch (err) {
+        log.warn('The job of a discarded slicing could not be deleted', {
+          slicing: record.id,
+          job_id: job.id,
+          err,
+        });
+        return false;
+      }
+      log.info('The job of a slicing through the app was discarded', { slicing: record.id, job_id: job.id });
+      return true;
+    },
+
+    markReported(id) {
+      const record = store.find(id);
+      if (record) store.save({ ...record, reportedAt: isoNow(now()) });
+    },
+
+    unreported: () => store.unreported(),
 
     get(id) {
       const record = store.find(id);

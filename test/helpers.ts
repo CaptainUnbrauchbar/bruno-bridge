@@ -44,6 +44,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     appSyncMinutes: 10,
     appSendBookings: false,
     cameraRealtime: false,
+    slicingForUsers: false,
     endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
     plug: null,
     slicer: null,

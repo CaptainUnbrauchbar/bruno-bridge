@@ -43,7 +43,10 @@ import { createNoticeWatch, noticeHintsFrom } from './services/channel/notices.t
 import { createProgressReporter } from './services/channel/progress.ts';
 import { createChannel } from './services/camera-realtime/channel.ts';
 import { createPublisherControl } from './services/camera-realtime/publisher.ts';
+import { createControlHub } from './services/camera-realtime/hub.ts';
 import { createCameraService } from './services/camera-realtime/service.ts';
+import { createAppSlicing } from './services/slicing/app.ts';
+import { SLICING_FEATURE } from './shared/slicing-channel.ts';
 import { createPrintHistory } from './services/history/service.ts';
 import { createMqttPlugTransport } from './adapters/plug/mqtt.ts';
 import { createSimulatedPlugTransport } from './adapters/plug/simulation.ts';
@@ -475,33 +478,7 @@ const progress = appAccess.delivery
     })
   : null;
 progress?.start();
-// The camera for viewers outside the VPN (camera contract 1): the control channel to the app, the printer status on
-// it, and the publisher to Cloudflare Realtime while the app asks for it. Needs the app access and a camera.
-const appForCamera = config.app;
-const cameraForViewers =
-  config.cameraRealtime && appForCamera && config.camera
-    ? createCameraService({
-        log,
-        reading: () => printerSource.current(),
-        activeJob: () => queue.activeJob(),
-        channel: (handlers) =>
-          createChannel({ appUrl: appForCamera.url, token: appForCamera.token, log, ...handlers }),
-        publisher: (onState) =>
-          createPublisherControl({
-            log,
-            onState,
-            config: {
-              appUrl: appForCamera.url,
-              token: appForCamera.token,
-              // go2rtc's RTSP re-stream: the playbook's port on the host of its API.
-              rtspUrl: `rtsp://${new URL(config.camera!.url).hostname}:8554`,
-              streams: config.camera!.streams,
-              ffmpeg: 'ffmpeg',
-            },
-          }),
-      })
-    : null;
-cameraForViewers?.start();
+
 // The notices for push messages (AP-40): a finished print, a pause, an HMS error, into the outbox with a time to live;
 // off without app access and in the replay, whose prints are no printer's now.
 const noticeHints =
@@ -640,6 +617,57 @@ function openSlicing(): SlicingService | null {
   return service;
 }
 const slicing = openSlicing();
+// The bridge's control channel to the app (camera contract 1): one WebSocket shared by its areas – the camera for
+// viewers outside the VPN (the printer status on it, and the publisher to Cloudflare Realtime while the app asks for
+// it; needs the app access and a camera) and slicing for users (docs/SLICING_CHANNEL.md of the main repository;
+// needs the app access and the slicer).
+const appForChannel = config.app;
+const controlHub =
+  appForChannel && ((config.cameraRealtime && config.camera) || (config.slicingForUsers && slicing))
+    ? createControlHub((handlers) =>
+        createChannel({ appUrl: appForChannel.url, token: appForChannel.token, log, ...handlers }),
+      )
+    : null;
+const cameraForViewers =
+  controlHub && config.cameraRealtime && appForChannel && config.camera
+    ? createCameraService({
+        log,
+        reading: () => printerSource.current(),
+        activeJob: () => queue.activeJob(),
+        hello: false,
+        channel: (handlers) => controlHub.area('camera', handlers),
+        publisher: (onState) =>
+          createPublisherControl({
+            log,
+            onState,
+            config: {
+              appUrl: appForChannel.url,
+              token: appForChannel.token,
+              // go2rtc's RTSP re-stream: the playbook's port on the host of its API.
+              rtspUrl: `rtsp://${new URL(config.camera!.url).hostname}:8554`,
+              streams: config.camera!.streams,
+              ffmpeg: 'ffmpeg',
+            },
+          }),
+      })
+    : null;
+// Every slicing's end goes to the app as `slicing_ended` (a push); with the channel, people slice through the app.
+const appSlicing =
+  slicing && appAccess.delivery
+    ? createAppSlicing({
+        log,
+        slicing,
+        channel:
+          controlHub && config.slicingForUsers
+            ? (handlers) => controlHub.area(SLICING_FEATURE, handlers)
+            : null,
+        outbox,
+        previews: appAccess.models,
+      })
+    : null;
+cameraForViewers?.start();
+appSlicing?.start();
+controlHub?.start();
 // Changes of the snapshot, the NFC events, the changes of the slot assignment, the load window, the queue's revision,
 // the plug and the slicings over a WebSocket (step 1.10).
 const live = createPrinterLive({
@@ -732,6 +760,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
     mock_hardware: config.mockHardware,
     camera: camera !== null,
     camera_for_viewers: cameraForViewers !== null,
+    slicing_for_users: controlHub !== null && config.slicingForUsers && slicing !== null,
     nfc: nfc !== null,
     plug: plugConfig?.connection.kind ?? 'off',
     slicer: config.slicer?.kind ?? 'off',
@@ -761,6 +790,8 @@ const shutdown = createShutdown({
     ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
     // The publisher removes its publication at the app and ends; the channel closes.
     ...(cameraForViewers ? [{ name: 'camera for viewers', run: () => cameraForViewers.close() }] : []),
+    ...(appSlicing ? [{ name: 'slicing for the app', run: () => appSlicing.close() }] : []),
+    ...(controlHub ? [{ name: 'control channel', run: () => controlHub.stop() }] : []),
     // Before the HTTP server: a write request that waits for a tag holds its request open.
     ...(nfc ? [{ name: 'nfc reader', run: () => nfc.close() }] : []),
     // A snapshot under way is cut off; it is never sent again.

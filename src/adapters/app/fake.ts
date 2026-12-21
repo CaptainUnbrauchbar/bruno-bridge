@@ -215,6 +215,8 @@ export type FakeAppControls = {
   setDownloadsHang(hang: boolean): void;
   /** Every download that was asked for, in order. */
   downloads(): { requestId: number; fileId: number }[];
+  /** The previews uploaded for slicings through the app, by the app's id. */
+  previews(): Map<string, Buffer>;
 };
 
 /** A snapshot is older than the stored one of its request: not stored (contract, section 6). */
@@ -616,6 +618,7 @@ export function createFakeApp(
   let modelRoutes = true;
   let downloadsHang = false;
   const downloads: { requestId: number; fileId: number }[] = [];
+  const previews = new Map<string, Buffer>();
   /** The model files of a request, or the app's 404 for a request it does not have. */
   function filesOf(requestId: number): readonly FakeModel[] {
     if (!modelRoutes) throw noEndpoint();
@@ -652,6 +655,12 @@ export function createFakeApp(
       onProgress?.(file.data.length, file.data.length);
       return { bytes: file.data.length };
     },
+
+    async putSlicingPreview(appSlicingId, gzipped) {
+      check();
+      if (!modelRoutes) throw noEndpoint();
+      previews.set(appSlicingId, Buffer.from(gzipped));
+    },
   };
 
   const controls: FakeAppControls = {
@@ -665,6 +674,7 @@ export function createFakeApp(
       downloadsHang = hang;
     },
     downloads: () => downloads.map((entry) => ({ ...entry })),
+    previews: () => new Map(previews),
     setFailure(next) {
       failure = next;
     },

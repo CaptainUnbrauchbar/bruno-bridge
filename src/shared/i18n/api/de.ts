@@ -448,6 +448,19 @@ export const de = {
       interrupted:
         'Dieser Slicing-Vorgang wurde unterbrochen: Die Bridge wurde neu gestartet, oder der Slicer wurde auf dem Server gestoppt. Starte ihn noch einmal.',
       internal: 'In der Bridge ist etwas schiefgegangen. Details stehen in ihrem Log.',
+      already_released:
+        'Das frühere Ergebnis dieses Modells wurde inzwischen zum Druck freigegeben, deshalb wurde nicht neu gesliced. Frag den Admin.',
+      spool_unknown:
+        'Die gewählte Spule ist nicht mehr im Inventar, oder sie nennt kein Material. Wähl eine andere.',
+      profile_unknown: 'Dieses Profil gibt es auf dem Server nicht mehr. Wähl das Profil noch einmal.',
+      profile_wrong_nozzle:
+        'Dieses Profil ist für eine andere Düse als die, die jetzt im Drucker steckt. Wähl das Profil noch einmal.',
+      nozzle_unknown:
+        'Der Drucker hat noch nicht gemeldet, welche Düse in ihm steckt, deshalb kann gerade nichts gesliced werden. Versuch es später noch einmal.',
+      no_machine_preset: 'Der Server hat kein Druckerprofil für die Düse im Drucker. Frag den Admin.',
+      plate_unknown:
+        'Am Drucker ist keine Druckplatte eingestellt, deshalb kann gerade nichts gesliced werden. Frag den Admin.',
+      queue_full: 'Zu viele Modelle warten auf den Slicer. Versuch es in ein paar Minuten noch einmal.',
     },
     warnings: {
       filament_preset_fallback: (preset: string, used: string) =>

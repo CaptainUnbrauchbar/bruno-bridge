@@ -28,6 +28,7 @@
 
 import { readFile } from 'node:fs/promises';
 import type { Slot } from '../../shared/slots.ts';
+import type { Spool } from '../../shared/spools.ts';
 import type { SlicingFilament } from '../../shared/slicing.ts';
 import type { P2sFilamentPresets } from './bundle.ts';
 import {
@@ -118,6 +119,43 @@ export function slotFilament(slot: Slot): SlotFilament | SlotProblem {
     nozzleTempMax: temperature(reported?.nozzle_temp_max) ?? temperature(spool?.nozzle_temp_max),
     spoolId: spool?.id ?? null,
     slicerPreset: spool?.slicer_preset?.trim() || null,
+  };
+}
+
+/**
+ * The filament of a spool of the app, for a slicing a person started through the app (docs/SLICING_CHANNEL.md of the
+ * main repository): the spool alone says what it is, as a slot's assigned spool does when the printer says nothing.
+ * No slot is given: the job's release pre-flight maps one by material and colour.
+ */
+export function spoolFilament(spool: Spool): SlotFilament | 'material_unknown' {
+  const material = upper(spool.material);
+  if (material === null) return 'material_unknown';
+  return {
+    material,
+    filamentId: upper(spool.filament_id),
+    colorHex: rgb(spool.color_hex),
+    nozzleTempMin: temperature(spool.nozzle_temp_min),
+    nozzleTempMax: temperature(spool.nozzle_temp_max),
+    spoolId: spool.id,
+    slicerPreset: spool.slicer_preset?.trim() || null,
+  };
+}
+
+/** A material without a spool (the app has no filament in its inventory): OrcaSlicer's generic preset of it. */
+export function materialFilament(
+  material: string,
+  colorHex: string | null,
+): SlotFilament | 'material_unknown' {
+  const name = upper(material);
+  if (name === null) return 'material_unknown';
+  return {
+    material: name,
+    filamentId: null,
+    colorHex: rgb(colorHex),
+    nozzleTempMin: null,
+    nozzleTempMax: null,
+    spoolId: null,
+    slicerPreset: null,
   };
 }
 

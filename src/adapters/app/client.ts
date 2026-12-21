@@ -270,7 +270,16 @@ export interface AppModels {
     destination: string,
     options: DownloadOptions,
   ): Promise<{ bytes: number }>;
+  /**
+   * Uploads the layer preview of a slicing a person started through the app (`PUT /api/bridge/slicings/{id}/preview`,
+   * section 13 of the contract): the BLP file, gzipped. Rejects with an `AppRequestError` – `not_found` when the app
+   * has no such slicing.
+   */
+  putSlicingPreview(appSlicingId: string, gzipped: Buffer, options?: CallOptions): Promise<void>;
 }
+
+export const slicingPreviewPath = (appSlicingId: string) =>
+  `/api/bridge/slicings/${encodeURIComponent(appSlicingId)}/preview`;
 
 export type AppClientOptions = {
   /** Origin of the app. */
@@ -348,6 +357,8 @@ type RequestSpec = {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH';
   path: string;
   body?: unknown;
+  /** A body that is no JSON, sent as it is (`application/octet-stream`); `body` is then left out. */
+  raw?: Uint8Array;
   /** Whether sending the request twice does no harm (GET, the PATCH of spool fields). */
   idempotent: boolean;
   /**
@@ -387,6 +398,7 @@ export function createAppClient(options: AppClientOptions): AppClient {
     };
     if (callOptions.language) headers['Accept-Language'] = callOptions.language;
     if (spec.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (spec.raw !== undefined) headers['Content-Type'] = 'application/octet-stream';
     if (spec.idempotencyKey !== undefined) headers[IDEMPOTENCY_KEY_HEADER] = spec.idempotencyKey;
     if (spec.path.startsWith(CHANNEL_PREFIX)) headers[BRIDGE_TIME_HEADER] = isoNow(now());
 
@@ -396,7 +408,7 @@ export function createAppClient(options: AppClientOptions): AppClient {
       const res = await fetchImpl(`${origin}${spec.path}`, {
         method: spec.method,
         headers,
-        body: spec.body === undefined ? undefined : JSON.stringify(spec.body),
+        body: spec.raw ?? (spec.body === undefined ? undefined : JSON.stringify(spec.body)),
         signal,
         redirect: 'error',
       });
@@ -561,6 +573,14 @@ export function createAppClient(options: AppClientOptions): AppClient {
           await sleep(backoffMs * 2 ** attemptNo, downloadOptions.signal);
         }
       }
+    },
+
+    async putSlicingPreview(appSlicingId, gzipped, callOptions) {
+      // A repeat replaces the same file: as harmless as a GET.
+      await request(
+        { method: 'PUT', path: slicingPreviewPath(appSlicingId), raw: gzipped, idempotent: true },
+        { timeoutMs: 60_000, ...callOptions },
+      );
     },
 
     async hello(callOptions) {

@@ -39,6 +39,11 @@ export type CameraServiceDeps = {
   }) => Channel;
   /** Made with the service's state handler (see `createPublisherControl`). */
   publisher: (onState: (state: PublisherState) => void) => PublisherControl;
+  /**
+   * Whether the service says `hello` itself (default): not when it is an area of the shared channel
+   * (`createControlHub`), which says it once for every area.
+   */
+  hello?: boolean;
   now?: () => number;
 };
 
@@ -65,7 +70,8 @@ export function createCameraService(deps: CameraServiceDeps): CameraService {
     onOpen() {
       if (orphanTimer) clearTimeout(orphanTimer);
       orphanTimer = null;
-      send({ type: 'hello', contract: CAMERA_CONTRACT, bridge_version: VERSION, features: ['camera'] });
+      if (deps.hello !== false)
+        send({ type: 'hello', contract: CAMERA_CONTRACT, bridge_version: VERSION, features: ['camera'] });
       const state = publisher.state();
       send({ type: 'camera.state', publishing: state.publishing, feeds: state.feeds, error: state.error });
       sendStatus(true);

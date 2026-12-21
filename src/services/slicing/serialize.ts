@@ -14,12 +14,12 @@ import type { SlicingRecord, StoredError, StoredWarning } from './store.ts';
 /** The limit for a model as the text names it: whole megabytes. */
 const MAX_MODEL_MB = String(Math.floor(SLICING_MAX_MODEL_BYTES / (1024 * 1024)));
 
-function errorText(error: StoredError, m: ApiMessages): string {
+export function errorText(error: StoredError, m: ApiMessages): string {
   const text = m.slicing.failures[error.code];
   return typeof text === 'function' ? text(MAX_MODEL_MB) : text;
 }
 
-function warningText(warning: StoredWarning, m: ApiMessages): string {
+export function warningText(warning: StoredWarning, m: ApiMessages): string {
   const texts = m.slicing.warnings;
   if (warning.code === 'filament_preset_fallback') {
     // Kept as "the preset tried → the preset used".
@@ -60,6 +60,7 @@ export function serializeSlicing(
     nozzle: params.nozzle ?? { diameter_mm: 0.4, flow: 'standard' },
     target: params.target,
     spool_id: params.spoolId,
+    origin: record.origin,
     filament: params.filament,
     rotate: params.rotate,
     orient: params.orient,

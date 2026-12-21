@@ -7,6 +7,7 @@ import type { FilamentTarget } from '../../shared/preflight.ts';
 import {
   ACTIVE_SLICING_STATUSES,
   type SlicingErrorCode,
+  type SlicingOrigin,
   type SlicingFilament,
   type SlicingNozzle,
   type SlicingResult,
@@ -19,7 +20,8 @@ export type SlicingParams = {
   profile: { id: string; name: string };
   /** The nozzle it is sliced for; not there in rows from before the nozzle was taken from the printer. */
   nozzle?: SlicingNozzle;
-  target: FilamentTarget;
+  /** The slot the job is given; `null` for a slicing through the app, which names a spool or a material. */
+  target: FilamentTarget | null;
   spoolId: number | null;
   filament: SlicingFilament | null;
   rotate: { x: number; y: number; z: number };
@@ -52,6 +54,12 @@ export type SlicingRecord = {
   jobId: number | null;
   /** Relative to the data folder. */
   previewPath: string | null;
+  origin: SlicingOrigin;
+  /** The app's id of a slicing through the app (migration 0025). */
+  appSlicingId: string | null;
+  requestedBy: number | null;
+  /** When its end went into the outbox (`slicing_ended`). */
+  reportedAt: string | null;
 };
 
 type Row = {
@@ -71,11 +79,16 @@ type Row = {
   result_json: string | null;
   job_id: number | null;
   preview_path: string | null;
+  origin: SlicingOrigin;
+  app_slicing_id: string | null;
+  requested_by: number | null;
+  reported_at: string | null;
 };
 
 const SELECT =
   'SELECT id, request_id, file_id, filename, status, status_since, created_at, ended_at, params_json, ' +
-  'fetched_bytes, total_bytes, error_json, warnings_json, result_json, job_id, preview_path FROM slicings';
+  'fetched_bytes, total_bytes, error_json, warnings_json, result_json, job_id, preview_path, origin, app_slicing_id, ' +
+  'requested_by, reported_at FROM slicings';
 
 const ACTIVE = ACTIVE_SLICING_STATUSES.map((status) => `'${status}'`).join(', ');
 
@@ -117,6 +130,10 @@ function toRecord(row: Row): SlicingRecord {
     result: json<StoredResult | null>(row.result_json, null),
     jobId: row.job_id,
     previewPath: row.preview_path,
+    origin: row.origin,
+    appSlicingId: row.app_slicing_id,
+    requestedBy: row.requested_by,
+    reportedAt: row.reported_at,
   };
 }
 
@@ -173,8 +190,9 @@ export function createSlicingStore(db: Database) {
     insert(record: SlicingRecord): void {
       db.run(
         'INSERT INTO slicings (id, request_id, file_id, filename, status, status_since, created_at, ended_at, ' +
-          'params_json, fetched_bytes, total_bytes, error_json, warnings_json, result_json, job_id, preview_path) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'params_json, fetched_bytes, total_bytes, error_json, warnings_json, result_json, job_id, preview_path, ' +
+          'origin, app_slicing_id, requested_by, reported_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         record.id,
         record.requestId,
         record.fileId,
@@ -191,6 +209,10 @@ export function createSlicingStore(db: Database) {
         record.result ? JSON.stringify(record.result) : null,
         record.jobId,
         record.previewPath,
+        record.origin,
+        record.appSlicingId,
+        record.requestedBy,
+        record.reportedAt,
       );
     },
 
@@ -199,7 +221,7 @@ export function createSlicingStore(db: Database) {
       db.run(
         'UPDATE slicings SET filename = ?, status = ?, status_since = ?, ended_at = ?, params_json = ?, ' +
           'fetched_bytes = ?, total_bytes = ?, error_json = ?, warnings_json = ?, result_json = ?, job_id = ?, ' +
-          'preview_path = ? WHERE id = ?',
+          'preview_path = ?, reported_at = ? WHERE id = ?',
         record.filename,
         record.status,
         record.statusSince,
@@ -212,6 +234,7 @@ export function createSlicingStore(db: Database) {
         record.result ? JSON.stringify(record.result) : null,
         record.jobId,
         record.previewPath,
+        record.reportedAt,
         record.id,
       );
     },
@@ -222,6 +245,21 @@ export function createSlicingStore(db: Database) {
         .all<Row>(
           `${SELECT} WHERE status NOT IN (${ACTIVE}) ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?`,
           keep,
+        )
+        .map(toRecord);
+    },
+
+    /** A slicing through the app, by the app's id. */
+    findByAppId(appSlicingId: string): SlicingRecord | null {
+      const row = db.get<Row>(`${SELECT} WHERE app_slicing_id = ?`, appSlicingId);
+      return row ? toRecord(row) : null;
+    },
+
+    /** Ended slicings through the app whose end is not in the outbox yet (a restart came between). */
+    unreported(): SlicingRecord[] {
+      return db
+        .all<Row>(
+          `${SELECT} WHERE origin = 'app' AND reported_at IS NULL AND status NOT IN (${ACTIVE}) ORDER BY created_at`,
         )
         .map(toRecord);
     },

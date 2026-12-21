@@ -644,9 +644,12 @@ when they need it. Read the section of the area you change; keep it current in t
     `GET /api/bridge/channel` with `APP_API_TOKEN` in `Authorization` (`ws`, no redirects, 16 KiB per message), a
     ping every 30 s (no pong by the next one: closed), opened again after 1 s doubling to 60 s with ±20 % jitter (1 s
     again after a connection held 60 s; 15 minutes after a `401`/`403`, 10 minutes after a `404`). The channel is
-    general (`<area>.<name>` messages, unknown types ignored); its first area is the camera. Shapes in
-    `src/shared/camera-channel.ts`.
-  - **The service** (`service.ts`): after the app's socket opens, `hello` (`features: ["camera"]`), the publisher's
+    general (`<area>.<name>` messages, unknown types ignored); its first area is the camera, its second slicing for
+    users ("Slicing service" below). Shapes in `src/shared/camera-channel.ts`. **One channel for every area**
+    (`hub.ts`, `createControlHub`): the hub says `hello` once with every area's feature (`"camera"`, `"slicing"`),
+    then hands each open, close and message to every area; an area sends on the hub's socket. It is open when one
+    of its areas is on (`CAMERA_REALTIME` with a camera, `SLICING_FOR_USERS` with the slicer; both need the app access).
+  - **The service** (`service.ts`): after the app's socket opens (and the hub's `hello`), the publisher's
     `camera.state` and `printer.status` (`status.ts`: the printer's state, `offline` without a report for 60 s, the
     figures of the print it shows, the queue's active job and its request, the colour of the spool it feeds from as
     `#RRGGBB`); the status again every 30 s and within 2 s of a change of state, job, request or colour.
@@ -3559,6 +3562,31 @@ when they need it. Read the section of the area you change; keep it current in t
     key: the job may be deleted, and the API then shows `job_id: null`) and the preview's path; a partial unique
     index holds it to one slicing under way. The bridge keeps the **20 latest ended** slicings; older rows go with
     their previews, the jobs stay.
+  - **Slicing for users** (to-do `slicing-for-users`; `docs/SLICING_CHANNEL.md` of the main repository, the contract;
+    `src/services/slicing/app.ts`, shapes in `src/shared/slicing-channel.ts`; migration `0025_slicing_origin.sql`):
+    a person with the app's permission `slicing.own` slices their own request through the app, which asks over the
+    control channel (area `slicing`, on with `SLICING_FOR_USERS`, default `true`, when the app access and the slicer
+    are set up). `slicing.start` puts it into a **line in memory** (at most 8, `queue_full` beyond; a restart loses
+    it, and the app starts again what never began after `slicing.sync`); whenever no slicing runs the first of the
+    line begins through `SlicingService.begin` with `origin: "app"` – the admin's slicing, but **with the
+    filament of a spool of the app** (`spoolFilament`, read fresh from the copy) or of a material
+    (`materialFilament`), **no slot** (`target: null`: the job's release pre-flight runs at once and maps a slot by
+    material and colour; a spool not loaded keeps it blocked until it is), **only the server's presets**
+    (`server:…`), and a replaced job that is no longer on hold refuses the start (`already_released`) instead of
+    adding a second job. An admin's start never waits behind the line, only behind the one that runs (409, as
+    before). What `begin` refuses goes back on the channel as an ended slicing with its code (`refusalCodeOf`:
+    `profile_unknown`, `spool_unknown`, `nozzle_unknown`, …; new failure codes of the API). `slicing.state` tells
+    the app every change of its slicings and the places in the line; `slicing.catalog` (after `hello` and when it
+    changes, looked at every 30 s) the server's presets for the nozzle, the plate type and whether a slicing can
+    start. `slicing.cancel` cancels a waiting or running one, `slicing.discard` deletes the job of a result while it
+    still waits on hold for its request. **Every slicing that ends** – through the app or the admin's – becomes the
+    event `slicing_ended` in the outbox (`expires_at` 7 days; texts in English and German; the app pushes it, to-do
+    `slicing-done-push`), after the preview of one through the app was uploaded to the app
+    (`PUT /api/bridge/slicings/{app_slicing_id}/preview`, gzipped BLP; one that fails is `result.preview: false`).
+    `reported_at` notes it, so that an end a restart cut off before the outbox is written at the next start. Rows
+    of app slicings whose end is not reported or whose job still waits are kept beyond the 20, so that a later
+    slicing of the same model can replace that job. The API shows `origin` (`admin`, `app`) and `target: null` on
+    every slicing.
   - **Start and stop:** at its start the bridge fails what a restart cut off (`interrupted`), runs the stop command
     for it and for every folder of a slicing left in the work folder, removes those folders (never one whose name
     is no slicing's id) and previews no row names; a new slicing waits for that. At its stop the slicing under way

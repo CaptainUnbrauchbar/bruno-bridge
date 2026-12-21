@@ -428,6 +428,18 @@ export const en = {
       interrupted:
         'This slicing was interrupted: the bridge was restarted, or the slicer was stopped on the server. Start it again.',
       internal: 'Something went wrong in the bridge. Its log has the details.',
+      already_released:
+        'The earlier result of this model was released for printing meanwhile, so it was not sliced again. Ask the admin.',
+      spool_unknown:
+        'The chosen spool is not in the inventory any more, or it names no material. Choose another one.',
+      profile_unknown: 'This profile is not on the server any more. Choose the profile again.',
+      profile_wrong_nozzle:
+        'This profile is for another nozzle than the one in the printer now. Choose the profile again.',
+      nozzle_unknown:
+        'The printer has not said yet which nozzle is in it, so nothing can be sliced now. Try again later.',
+      no_machine_preset: 'The server has no printer preset for the nozzle in the printer. Ask the admin.',
+      plate_unknown: 'No plate type is set at the printer, so nothing can be sliced now. Ask the admin.',
+      queue_full: 'Too many models are waiting for the slicer. Try again in a few minutes.',
     },
     /** What a finished slicing has to say, by the code the API names (`warnings[].code`). */
     warnings: {
