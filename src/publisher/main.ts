@@ -90,6 +90,8 @@ interface Feed {
   lastPacket: number;
   packets: number;
   keyRequests: number;
+  /** Failed ffmpeg runs in a row (no packet). */
+  failures: number;
 }
 
 let stopping = false;
@@ -150,9 +152,11 @@ function startFfmpeg(feed: Feed): void {
     { stdio: ['ignore', 'ignore', 'pipe'] },
   );
   feed.ffmpeg = ff;
+  const startedAt = Date.now();
   let reported = false;
   ff.stderr?.on('data', (d: Buffer) => {
-    if (stopping || reported) return;
+    // Only the first error of a row of failed starts: the camera away (a printer switched off) is no log flood.
+    if (stopping || reported || feed.failures > 0) return;
     reported = true;
     // ffmpeg's first error line, without the RTSP address (loopback, but kept out of the log anyway).
     log('warn', 'Camera publisher: ffmpeg reported an error', {
@@ -167,12 +171,18 @@ function startFfmpeg(feed: Feed): void {
   ff.on('exit', () => {
     feed.ffmpeg = null;
     if (stopping || !feed.wanted) return;
+    // A run that delivered packets ends a row of failures; otherwise the pause grows from 2 s to 30 s.
+    if (feed.lastPacket > startedAt) feed.failures = 0;
+    feed.failures += 1;
+    const delay = Math.min(2_000 * 2 ** (feed.failures - 1), 30_000);
+    if (feed.failures === 2)
+      log('info', 'Camera publisher: ffmpeg keeps failing; trying less often', { feed: feed.quality });
     feed.restartTimer = setTimeout(() => {
       feed.restartTimer = null;
       // A new ffmpeg starts its own sequence numbers and timestamps; the track continues its own.
       feed.track.notifySourceChanged({ sequenceNumber: 0, timestamp: 0 }, { timestampStep: 3000 });
       startFfmpeg(feed);
-    }, 2_000);
+    }, delay);
   });
 }
 
@@ -190,6 +200,7 @@ function applyFeeds(wanted: CameraQuality[]): void {
     if (want && !feed.wanted) {
       feed.wanted = true;
       feed.wantedSince = Date.now();
+      feed.failures = 0;
       startFfmpeg(feed);
       log('info', 'Camera publisher: feed started', { feed: feed.quality });
     } else if (!want && feed.wanted) {
@@ -248,6 +259,7 @@ async function publish(cfg: PublisherConfig): Promise<void> {
       lastPacket: 0,
       packets: 0,
       keyRequests: 0,
+      failures: 0,
     };
     socket.on('message', (buf) => {
       feed.packets += 1;
