@@ -155,6 +155,12 @@ export type Config = {
    */
   cameraRealtime: boolean;
   /**
+   * Slicing for users (docs/SLICING_CHANNEL.md of the main repository): people with the app's permission slice their
+   * own requests through the app, over the control channel. On by default whenever the app access and the slicer are
+   * both set up; `SLICING_FOR_USERS=false` turns it off.
+   */
+  slicingForUsers: boolean;
+  /**
    * The files of ended jobs that stay on the disk (`docs/QUEUE.md`, "The files of ended jobs"): those of the newest
    * `keep` ended jobs (`ENDED_JOB_FILES_KEEP`, default 100), together at most `maxBytes`
    * (`ENDED_JOB_FILES_MAX_GIB`, default 20 GiB). The files of queued and active jobs are never removed.
@@ -358,6 +364,7 @@ const EnvSchema = z.object({
     .default(10),
   APP_SEND_BOOKINGS: z.enum(['true', 'false'], { error: 'must be true or false' }).default('false'),
   CAMERA_REALTIME: z.enum(['true', 'false'], { error: 'must be true or false' }).default('true'),
+  SLICING_FOR_USERS: z.enum(['true', 'false'], { error: 'must be true or false' }).default('true'),
   ENDED_JOB_FILES_KEEP: z.coerce
     .number({ error: ENDED_KEEP_FORM })
     .int({ error: ENDED_KEEP_FORM })
@@ -497,6 +504,10 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     // The camera for viewers outside the VPN needs both the app access and a camera.
     cameraRealtime:
       data.CAMERA_REALTIME === 'true' && go2rtc !== null && Boolean(data.APP_URL && data.APP_API_TOKEN),
+    slicingForUsers:
+      data.SLICING_FOR_USERS === 'true' &&
+      slicerConfig(data, mockHardware) !== null &&
+      Boolean(data.APP_URL && data.APP_API_TOKEN),
     endedJobFiles: { keep: data.ENDED_JOB_FILES_KEEP, maxBytes: data.ENDED_JOB_FILES_MAX_GIB * GIB },
     plug: plugConfig(data, mockHardware),
     slicer: slicerConfig(data, mockHardware),

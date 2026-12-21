@@ -779,6 +779,7 @@ describe('the slicings in the live feed', () => {
         nozzle: { diameter_mm: 0.4, flow: 'standard' },
         target: { kind: 'external' },
         spool_id: null,
+        origin: 'admin',
         filament: null,
         rotate: { x: 0, y: 0, z: 0 },
         orient: false,

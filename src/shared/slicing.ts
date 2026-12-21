@@ -252,6 +252,9 @@ export type StartSlicingBody = z.infer<typeof StartSlicingBodySchema>;
 /** `fetching` → `slicing` → `importing` → `done`; from the first two also `cancelled`; from any of the three `failed`. */
 export const SLICING_STATUSES = ['fetching', 'slicing', 'importing', 'done', 'failed', 'cancelled'] as const;
 export type SlicingStatus = (typeof SLICING_STATUSES)[number];
+/** Who started a slicing: an admin in the slicing view, or a person through the app's control channel. */
+export const SLICING_ORIGINS = ['admin', 'app'] as const;
+export type SlicingOrigin = (typeof SLICING_ORIGINS)[number];
 export const ACTIVE_SLICING_STATUSES = ['fetching', 'slicing', 'importing'] as const;
 
 export function isActiveSlicing(status: SlicingStatus): boolean {
@@ -279,6 +282,16 @@ export const SLICING_ERROR_CODES = [
   'result_invalid',
   'interrupted',
   'internal',
+  // Only for a slicing a person started through the app (docs/SLICING_CHANNEL.md of the main repository): what the
+  // bridge refuses before it begins, answered on the channel instead of as an HTTP error.
+  'already_released',
+  'spool_unknown',
+  'profile_unknown',
+  'profile_wrong_nozzle',
+  'nozzle_unknown',
+  'no_machine_preset',
+  'plate_unknown',
+  'queue_full',
 ] as const;
 export type SlicingErrorCode = (typeof SLICING_ERROR_CODES)[number];
 
@@ -310,7 +323,10 @@ export const SlicingErrorSchema = z
         'reaches over its edge; `too_complex`: memory, triangle count or OrcaSlicer’s own time limit; `timeout`; ' +
         '`slicer_busy`; `slicer_unavailable`: the server could not run the slicer; `slicing_failed`: any other ' +
         'error of OrcaSlicer; `result_invalid`: the result is missing or cannot be read; `interrupted`: the ' +
-        'bridge was restarted, or the slicer was stopped on the server; `internal`',
+        'bridge was restarted, or the slicer was stopped on the server; `internal`. Only for a slicing started ' +
+        'through the app, refused before it began: `already_released` (the earlier result to replace was released ' +
+        'meanwhile), `spool_unknown`, `profile_unknown`, `profile_wrong_nozzle`, `nozzle_unknown`, ' +
+        '`no_machine_preset`, `plate_unknown`, `queue_full`',
     }),
     message: z.string().meta({ description: 'In the language of the request (or of the live connection)' }),
     detail: z.string().nullable().meta({
@@ -417,9 +433,19 @@ export const SlicingSchema = z
         'The nozzle the model is sliced for: the one in the printer when the slicing began. The job is for that ' +
         'nozzle alone; its pre-flight blocks it while another one is in the printer',
     }),
-    target: FilamentTargetSchema,
+    target: FilamentTargetSchema.nullable().meta({
+      description:
+        'The slot the job is given; `null` for a slicing a person started through the app (`origin` `app`): it ' +
+        'names a spool or a material, and the release pre-flight maps the slot',
+    }),
     spool_id: z.number().int().positive().nullable().meta({
-      description: 'The spool of the app in that slot when the slicing began; `null` without an assigned one',
+      description:
+        'The spool of the app in that slot when the slicing began, or the one the person chose; `null` without one',
+    }),
+    origin: z.enum(SLICING_ORIGINS).meta({
+      description:
+        '`admin`: started in the slicing view (`POST /api/slicings`); `app`: a person with the permission to slice ' +
+        'their own request started it through the app (the control channel)',
     }),
     filament: SlicingFilamentSchema.nullable().meta({
       description: 'What the model is sliced with; `null` until the bridge has read the slot',

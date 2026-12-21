@@ -210,6 +210,7 @@ describe('preflight_result on jobs', () => {
       [22, 'slicings'],
       [23, 'printer_nozzle'],
       [24, 'job_nozzle_flow'],
+      [25, 'slicing_origin'],
     ]);
     openApp();
 

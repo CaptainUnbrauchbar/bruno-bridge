@@ -48,6 +48,7 @@ describe('loadConfig', () => {
       appSyncMinutes: 10,
       appSendBookings: false,
       cameraRealtime: false,
+      slicingForUsers: false,
       endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
       plug: null,
       slicer: null,
@@ -153,6 +154,19 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: 'true' }).appSendBookings).toBe(true);
     expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: 'false' }).appSendBookings).toBe(false);
     expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: '' }).appSendBookings).toBe(false);
+  });
+
+  it('slices for users with the app access and the slicer, unless SLICING_FOR_USERS=false', () => {
+    const app = { APP_URL: 'https://app.example', APP_API_TOKEN: `pq_${'a'.repeat(43)}` };
+    expect(loadConfig({ ...PRINTER, ...app, SLICER_ENABLED: 'true' }).slicingForUsers).toBe(true);
+    expect(
+      loadConfig({ ...PRINTER, ...app, SLICER_ENABLED: 'true', SLICING_FOR_USERS: 'false' }).slicingForUsers,
+    ).toBe(false);
+    expect(loadConfig({ ...PRINTER, ...app }).slicingForUsers).toBe(false);
+    expect(loadConfig({ ...PRINTER, SLICER_ENABLED: 'true' }).slicingForUsers).toBe(false);
+    expect(problemsOf({ ...PRINTER, SLICING_FOR_USERS: 'yes' })).toEqual([
+      'SLICING_FOR_USERS: must be true or false',
+    ]);
   });
 
   it('has the camera for viewers with the app access and a camera, unless CAMERA_REALTIME=false', () => {

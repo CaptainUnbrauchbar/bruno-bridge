@@ -841,6 +841,7 @@ describe('a slicing that fails', () => {
       downloadRequestFile: async (_request, _file, _destination, { maxBytes }) => {
         throw new AppDownloadTooLargeError(maxBytes);
       },
+      putSlicingPreview: async () => {},
     });
 
     service = create({ models: listing(SLICING_MAX_MODEL_BYTES + 1) });
