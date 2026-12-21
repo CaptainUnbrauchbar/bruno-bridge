@@ -34,8 +34,15 @@ bridge_plug_mqtt_url: mqtt://127.0.0.1:1883
 # the bridge's defaults, which are that role's paths. false: the bridge slices nothing and its slicing API answers 503.
 bridge_slicer_enabled: true
 
-# Upper limit of the service's memory; systemd stops it beyond (and starts it again).
-bridge_memory_max: 512M
+# The camera for viewers outside the VPN (camera contract 1 of the main repository): the control channel to the app
+# and, while someone watches, the publisher to Cloudflare Realtime (a child process of the bridge with one ffmpeg per
+# fed stream, reading go2rtc's RTSP on loopback; ffmpeg comes with the role go2rtc). Written to CAMERA_REALTIME in the
+# environment file at every run; it only acts when the app access and the camera are both set up. false: off.
+bridge_camera_realtime: true
+
+# Upper limit of the service's memory; systemd stops it beyond (and starts it again). It covers the camera
+# publisher too (about 110 MB, and some 50 MB per ffmpeg while someone watches) beside the bridge (about 130 MB).
+bridge_memory_max: 768M
 
 # Seconds the play waits for the bridge's port after a (re)start.
 bridge_start_timeout: 30

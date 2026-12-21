@@ -637,6 +637,36 @@ when they need it. Read the section of the area you change; keep it current in t
   `webrtc/answer` and `webrtc/candidate`; for MSE send `{"type":"mse","value":"avc1.640029"}`, create a
   `SourceBuffer` with the MIME type of the `mse` answer and append every binary message. Close codes: 1014 the
   camera is away (retry after a growing delay), 1013 too many viewers.
+- Camera for viewers outside the VPN (to-do `camera-for-friends`; camera contract 1, `docs/CAMERA_CHANNEL.md` of
+  the main repository): people outside the VPN watch through Cloudflare Realtime (the SFU); the app decides who and
+  holds the Realtime secret, the bridge only publishes. Three parts in `src/services/camera-realtime/` (no Hono):
+  - **The control channel** (`channel.ts`): a WebSocket the bridge opens to the app's Durable Object at
+    `GET /api/bridge/channel` with `APP_API_TOKEN` in `Authorization` (`ws`, no redirects, 16 KiB per message), a
+    ping every 30 s (no pong by the next one: closed), opened again after 1 s doubling to 60 s with ±20 % jitter (1 s
+    again after a connection held 60 s; 15 minutes after a `401`/`403`, 10 minutes after a `404`). The channel is
+    general (`<area>.<name>` messages, unknown types ignored); its first area is the camera. Shapes in
+    `src/shared/camera-channel.ts`.
+  - **The service** (`service.ts`): after the app's socket opens, `hello` (`features: ["camera"]`), the publisher's
+    `camera.state` and `printer.status` (`status.ts`: the printer's state, `offline` without a report for 60 s, the
+    figures of the print it shows, the queue's active job and its request, the colour of the spool it feeds from as
+    `#RRGGBB`); the status again every 30 s and within 2 s of a change of state, job, request or colour.
+    `camera.start { feeds }` and `camera.stop` from the app set the publisher's feeds. The channel gone for 60 s:
+    the publisher stops by itself.
+  - **The publisher** (`publisher.ts` runs `src/publisher/main.ts` as a child process with an IPC channel, so that a
+    crash of the WebRTC stack cannot take the bridge down; its settings, the token among them, come in the first IPC
+    message, never in its environment or arguments; it logs through the bridge). One werift (MIT) `RTCPeerConnection`
+    with two sendonly H.264 tracks, `1080p` (`GO2RTC_STREAM`) and `720p` (`GO2RTC_STREAM_720P`), always both, but
+    only the asked feeds carry packets: one ffmpeg per fed track pulls go2rtc's RTSP re-stream on loopback (port
+    8554 of `GO2RTC_URL`'s host) and passes the H.264 on unchanged (`-c copy`, `dump_extra`) as RTP to a loopback UDP
+    port read by werift. No STUN (the SFU is ICE-lite), only NACK, PLI and FIR (no congestion control on a stream it
+    cannot shrink). Signalling through the app: `PUT /api/bridge/camera/publication` with the offer, the SFU's answer
+    back; `DELETE …?publication_id=` at the end. It reports `camera.state` (publishing, the feeds with a packet in the
+    last 3 s, `go2rtc_unreachable` after 15 s of a wanted feed without packets) and exits 1 on a failed connection
+    (started again after 5 s doubling to 60 s) or 3 when the app refused (no Realtime set up: again after 10
+    minutes). Measured (2026-12-21): about 9 % of one core and 110 MB with the 1080p feed, plus about 50 MB per
+    ffmpeg; nothing while nobody watches.
+  - **Configuration:** `CAMERA_REALTIME` (`true`/`false`, default `true`): on when `APP_URL`, `APP_API_TOKEN` and a
+    camera are set up. The playbook writes it (`bridge_camera_realtime`).
 - Device page (`orca-device-tab-page`, done 2026-12-18): `GET /device` serves a read-only page with the camera
   and the print status for OrcaSlicer's Device tab. In OrcaSlicer 2.5.4 a Bambu printer preset with a third-party
   print host turns the Device tab into a web view (WebView2 on Windows) of the host's "Device UI" URL
