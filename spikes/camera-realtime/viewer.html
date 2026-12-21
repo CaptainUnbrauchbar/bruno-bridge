@@ -1,0 +1,317 @@
+<!doctype html>
+<!-- The spike's viewer: subscribes to the home server's camera track at Cloudflare Realtime through the Worker and
+     shows what getStats() says. Open /#key=<the spike key>; ?q=720 starts with the 720p track. Throw-away, English
+     only. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>camera-realtime spike</title>
+    <style>
+      body {
+        margin: 0;
+        background: #111;
+        color: #eee;
+        font:
+          14px/1.4 ui-monospace,
+          Consolas,
+          monospace;
+      }
+      main {
+        max-width: 1000px;
+        margin: 0 auto;
+        padding: 8px;
+      }
+      #clock {
+        font-size: clamp(28px, 9vw, 64px);
+        font-variant-numeric: tabular-nums;
+        background: #000;
+        color: #fff;
+        padding: 2px 10px;
+        text-align: center;
+      }
+      video {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        background: #000;
+        margin: 8px 0;
+      }
+      #bar {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      button {
+        font: inherit;
+        padding: 8px 14px;
+        background: #333;
+        color: #eee;
+        border: 1px solid #555;
+        border-radius: 6px;
+      }
+      button[aria-pressed='true'] {
+        background: #0a5;
+        border-color: #0a5;
+      }
+      #stats {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 2px 12px;
+        margin-top: 8px;
+      }
+      #stats dt {
+        color: #9aa;
+      }
+      #stats dd {
+        margin: 0;
+        word-break: break-all;
+      }
+      #log {
+        margin-top: 8px;
+        color: #9aa;
+        white-space: pre-wrap;
+        max-height: 30vh;
+        overflow: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div id="clock">--:--:--.---</div>
+      <video id="video" muted autoplay playsinline></video>
+      <div id="bar">
+        <button id="b1080" aria-pressed="false">1080p</button>
+        <button id="b720" aria-pressed="false">720p</button>
+        <button id="reconnect">Reconnect</button>
+        <span id="state">idle</span>
+      </div>
+      <dl id="stats"></dl>
+      <div id="log"></div>
+    </main>
+    <script>
+      'use strict';
+      const KEY = new URLSearchParams(location.hash.slice(1)).get('key') || '';
+      const TRACKS = { 1080: 'p1080', 720: 'p720' };
+      const $ = (id) => document.getElementById(id);
+      const video = $('video');
+      const logEl = $('log');
+
+      function log(msg) {
+        const line = new Date().toISOString().slice(11, 23) + ' ' + msg;
+        logEl.textContent = line + '\n' + logEl.textContent.slice(0, 4000);
+      }
+
+      // The wall clock, in milliseconds, for a glass-to-glass check against a clock filmed by the camera.
+      function tick() {
+        const d = new Date();
+        const p = (n, w = 2) => String(n).padStart(w, '0');
+        $('clock').textContent =
+          `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+
+      async function api(path, body) {
+        const res = await fetch(path, {
+          method: body ? 'POST' : 'GET',
+          headers: { 'X-Spike-Key': KEY, 'Content-Type': 'application/json' },
+          body: body ? JSON.stringify(body) : undefined,
+          keepalive: path.endsWith('/close'),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok)
+          throw Object.assign(new Error(data.error || 'HTTP ' + res.status), { status: res.status });
+        return data;
+      }
+
+      let quality = new URLSearchParams(location.search).get('q') === '720' ? 720 : 1080;
+      let current = null; // { pc, sessionId, mids, started, firstFrame }
+      let generation = 0;
+      let retryTimer = 0;
+
+      function setState(s) {
+        $('state').textContent = s;
+      }
+
+      function closeCurrent() {
+        if (!current) return;
+        const { pc, sessionId, mids } = current;
+        current = null;
+        pc.close();
+        if (sessionId && mids.length) api('/api/view/close', { sessionId, mids }).catch(() => {});
+      }
+
+      async function connect() {
+        clearTimeout(retryTimer);
+        closeCurrent();
+        const gen = ++generation;
+        $('b1080').setAttribute('aria-pressed', String(quality === 1080));
+        $('b720').setAttribute('aria-pressed', String(quality === 720));
+        if (!KEY) {
+          setState('no key in the address (#key=…)');
+          return;
+        }
+        const started = performance.now();
+        const pc = new RTCPeerConnection({
+          iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
+          bundlePolicy: 'max-bundle',
+        });
+        const me = { pc, sessionId: '', mids: [], started, firstFrame: 0, prev: null };
+        current = me;
+        pc.ontrack = (ev) => {
+          video.srcObject = new MediaStream([ev.track]);
+          video.play().catch(() => {});
+          // The first decoded frame, from getStats every 100 ms: a frame callback of the video element would wait
+          // until the page is painted, which a background tab never is.
+          const poll = setInterval(async () => {
+            if (current !== me) return clearInterval(poll);
+            const report = await pc.getStats(ev.track).catch(() => null);
+            report?.forEach((s) => {
+              if (s.type === 'inbound-rtp' && s.framesDecoded > 0 && !me.firstFrame) {
+                me.firstFrame = performance.now();
+                clearInterval(poll);
+                log(`first frame decoded ${Math.round(me.firstFrame - started)} ms after connect`);
+              }
+            });
+          }, 100);
+        };
+        pc.onconnectionstatechange = () => {
+          if (current !== me) return;
+          setState(pc.connectionState);
+          log('connection ' + pc.connectionState);
+          if (pc.connectionState === 'failed') retryTimer = setTimeout(connect, 2000);
+        };
+        try {
+          setState('asking the Worker');
+          const offer = await api('/api/view', { trackName: TRACKS[quality] });
+          if (gen !== generation) return;
+          me.sessionId = offer.sessionId;
+          me.mids = (offer.tracks || []).map((t) => t.mid).filter((m) => m != null);
+          await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+          await pc.setLocalDescription(await pc.createAnswer());
+          await api('/api/view/answer', { sessionId: offer.sessionId, sdp: pc.localDescription.sdp });
+          log(`${TRACKS[quality]}: answered after ${Math.round(performance.now() - started)} ms`);
+        } catch (err) {
+          if (gen !== generation) return;
+          setState(err.status === 409 ? 'publisher offline, retrying' : 'error: ' + err.message);
+          log('error: ' + err.message);
+          retryTimer = setTimeout(connect, err.status === 409 ? 1000 : 3000);
+        }
+      }
+
+      const fmt = {
+        ms: (s) => (s == null ? '–' : (s * 1000).toFixed(0) + ' ms'),
+        bytes: (b) =>
+          b == null ? '–' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : (b / 1e3).toFixed(0) + ' kB',
+      };
+
+      async function stats() {
+        const me = current;
+        if (!me || me.pc.connectionState === 'closed') return;
+        const report = await me.pc.getStats();
+        let inb, pair, local, codec, transport;
+        report.forEach((s) => {
+          if (s.type === 'inbound-rtp' && s.kind === 'video') inb = s;
+          if (s.type === 'transport') transport = s;
+        });
+        report.forEach((s) => {
+          if (
+            s.type === 'candidate-pair' &&
+            (transport ? s.id === transport.selectedCandidatePairId : s.nominated && s.state === 'succeeded')
+          )
+            pair = s;
+        });
+        if (pair) local = report.get(pair.localCandidateId);
+        if (inb && inb.codecId) codec = report.get(inb.codecId);
+        const now = performance.now();
+        const prev = me.prev;
+        me.prev = { t: now, inb };
+        // A new publication (the publisher restarted) leaves this session connected but without media: start over.
+        if (!inb || !prev || !prev.inb || inb.bytesReceived !== prev.inb.bytesReceived) me.lastMedia = now;
+        if (now - (me.lastMedia || me.started) > 8000) {
+          log('no media for 8 s, reconnecting');
+          connect();
+          return;
+        }
+        let rate = null;
+        let jbNow = null;
+        if (prev && prev.inb && inb) {
+          rate = ((inb.bytesReceived - prev.inb.bytesReceived) * 8) / ((now - prev.t) / 1000);
+          const dCount = inb.jitterBufferEmittedCount - prev.inb.jitterBufferEmittedCount;
+          if (dCount > 0) jbNow = (inb.jitterBufferDelay - prev.inb.jitterBufferDelay) / dCount;
+        }
+        const rows = [
+          ['track', TRACKS[quality]],
+          ['state', `${me.pc.connectionState} / ICE ${me.pc.iceConnectionState}`],
+          ['first frame decoded', me.firstFrame ? Math.round(me.firstFrame - me.started) + ' ms' : '–'],
+          ['RTT', fmt.ms(pair && pair.currentRoundTripTime)],
+          ['jitter buffer (now)', fmt.ms(jbNow)],
+          [
+            'jitter buffer (avg)',
+            inb && inb.jitterBufferEmittedCount
+              ? fmt.ms(inb.jitterBufferDelay / inb.jitterBufferEmittedCount)
+              : '–',
+          ],
+          ['fps', inb && inb.framesPerSecond != null ? String(inb.framesPerSecond) : '–'],
+          ['resolution', inb && inb.frameWidth ? `${inb.frameWidth} × ${inb.frameHeight}` : '–'],
+          ['bitrate', rate == null ? '–' : (rate / 1e6).toFixed(2) + ' Mbit/s'],
+          ['bytes received', fmt.bytes(inb && inb.bytesReceived)],
+          [
+            'frames decoded / dropped',
+            inb ? `${inb.framesDecoded ?? '–'} / ${inb.framesDropped ?? '–'}` : '–',
+          ],
+          [
+            'packets lost / NACK / PLI',
+            inb ? `${inb.packetsLost ?? '–'} / ${inb.nackCount ?? '–'} / ${inb.pliCount ?? '–'}` : '–',
+          ],
+          [
+            'freezes',
+            inb && inb.freezeCount != null
+              ? `${inb.freezeCount} (${(inb.totalFreezesDuration || 0).toFixed(1)} s)`
+              : '–',
+          ],
+          ['codec', codec ? `${codec.mimeType} ${codec.sdpFmtpLine || ''}` : '–'],
+          [
+            'decoder',
+            inb && inb.decoderImplementation
+              ? inb.decoderImplementation + (inb.powerEfficientDecoder ? ' (hardware)' : '')
+              : '–',
+          ],
+          [
+            'path',
+            local
+              ? `${local.candidateType} ${local.protocol}${local.relayProtocol ? ' via ' + local.relayProtocol : ''}`
+              : '–',
+          ],
+        ];
+        const dl = $('stats');
+        dl.replaceChildren(
+          ...rows.flatMap(([k, v]) => {
+            const dt = document.createElement('dt');
+            dt.textContent = k;
+            const dd = document.createElement('dd');
+            dd.textContent = v;
+            return [dt, dd];
+          }),
+        );
+        window.__spikeStats = Object.fromEntries(rows);
+      }
+      setInterval(() => stats().catch(() => {}), 1000);
+
+      $('b1080').onclick = () => {
+        quality = 1080;
+        connect();
+      };
+      $('b720').onclick = () => {
+        quality = 720;
+        connect();
+      };
+      $('reconnect').onclick = () => connect();
+      addEventListener('pagehide', closeCurrent);
+      connect();
+    </script>
+  </body>
+</html>

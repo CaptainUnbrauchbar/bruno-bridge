@@ -42,6 +42,7 @@ is wrong (`SPIKE_DEBUG=1` shows the stack trace).
 | `printer/scrub.ts` | turns raw recordings into fixtures, `--check` checks them |
 | `camera/go2rtc.yaml.example` | go2rtc configuration for the camera |
 | `camera-out/` | the camera sent out to a Durable Object: sender, Worker, viewers, measurements (spike F, own package and README) |
+| `camera-realtime/` | the camera published over WebRTC to Cloudflare Realtime (SFU): publisher, Worker, viewer (spike G, own package and README) |
 | `nfc/py/openspool.py` | NFC with `pyscard` (spike C) |
 | `nfc/node/openspool.ts` | NFC with `nfc-pcsc`, own package (spike C) |
 | `slicer/setup.sh` | OrcaSlicer's command line on Debian 13: packages, OrcaSlicer, data folder (spike D) |
@@ -998,6 +999,14 @@ Only if E2 fails, and with the wall described first.
 
 Own package with wrangler, own README with how to run it and the results of 2026-12-21:
 [camera-out/README.md](camera-out/README.md). Uses a simulated camera only, never the printer's.
+
+---
+
+## Spike G – the camera through Cloudflare Realtime (camera-realtime-spike)
+
+Own package with wrangler and werift, own README with how to run it and the results of 2026-12-21:
+[camera-realtime/README.md](camera-realtime/README.md). Publishes the printer's real camera from the home server
+(read-only: it pulls go2rtc's RTSP like any viewer and never touches the printer).
 
 ---
 
