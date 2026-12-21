@@ -242,8 +242,8 @@
       diff: false
 
 # The role's own values: Tailscale Serve, the backup and the unit's ReadWritePaths depend on them; the plug's broker
-# and the slicer (role orcaslicer) are the server's own.
-- name: Keep the listen address, port, data folder, plug broker and slicer in the environment file
+# and the slicer (role orcaslicer) are the server's own, and so is the switch of the camera for viewers.
+- name: Keep the listen address, port, data folder, plug broker, slicer and camera for viewers in the environment file
   ansible.builtin.lineinfile:
     path: '{{ bridge_env_file }}'
     regexp: '^{{ item.key }}='
@@ -255,6 +255,7 @@
     - { key: PLUG_MQTT_URL, value: '{{ bridge_plug_mqtt_url }}' }
     - { key: SLICER_ENABLED, value: "{{ 'true' if (bridge_slicer_enabled | bool) else 'false' }}" }
     - { key: SLICER_WORK_DIR, value: '{{ slicer_work_dir }}' }
+    - { key: CAMERA_REALTIME, value: "{{ 'true' if (bridge_camera_realtime | bool) else 'false' }}" }
   loop_control:
     label: '{{ item.key }}'
   diff: false

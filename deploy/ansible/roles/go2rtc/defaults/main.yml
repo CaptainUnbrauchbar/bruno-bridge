@@ -38,6 +38,9 @@ go2rtc_stream_source: 'rtspx://bblp:${PRINTER_ACCESS_CODE}@${PRINTER_HOST}:322/s
 # as output, and the filter chain has no `hwupload`: frames that were decoded in software reach `scale_vaapi`,
 # which refuses them, so ffmpeg ends and the viewer gets go2rtc's error instead of a picture made on the processor.
 # `-low_power 1`: the N150 offers H.264 encoding only as VAEntrypointEncSliceLP (`vainfo`, ../docs/HARDWARE.md).
+# `-g 30`: a key frame every second, as the camera's own stream has it (it was 60 until 2026-12-21): a phone viewer of
+# the camera through Cloudflare Realtime starts at the next key frame (the publisher passes the stream on and cannot
+# answer the SFU's key frame requests), so its first picture comes up to 1 s sooner, for about 0.1 Mbit/s more.
 # `{output}` is go2rtc's own: the RTSP address it lets ffmpeg publish to.
 go2rtc_stream_720p_name: printer_720p
 go2rtc_render_device: /dev/dri/renderD128
@@ -47,7 +50,7 @@ go2rtc_stream_720p_source: >-
   -fflags nobuffer -flags low_delay -timeout 5000000 -rtsp_transport tcp
   -i rtsp://{{ go2rtc_rtsp_listen }}/{{ go2rtc_stream_name }}?video
   -an -vf scale_vaapi=w=1280:h=720:format=nv12
-  -c:v h264_vaapi -low_power 1 -rc_mode VBR -b:v 1100k -maxrate 1600k -bufsize 2200k -g 60 -bf 0
+  -c:v h264_vaapi -low_power 1 -rc_mode VBR -b:v 1100k -maxrate 1600k -bufsize 2200k -g 30 -bf 0
   -profile:v high -sei 0
   -user_agent ffmpeg/go2rtc -rtsp_transport tcp -f rtsp {output}
 

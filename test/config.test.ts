@@ -47,6 +47,7 @@ describe('loadConfig', () => {
       appMissing: null,
       appSyncMinutes: 10,
       appSendBookings: false,
+      cameraRealtime: false,
       endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
       plug: null,
       slicer: null,
@@ -152,6 +153,18 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: 'true' }).appSendBookings).toBe(true);
     expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: 'false' }).appSendBookings).toBe(false);
     expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: '' }).appSendBookings).toBe(false);
+  });
+
+  it('has the camera for viewers with the app access and a camera, unless CAMERA_REALTIME=false', () => {
+    const app = { APP_URL: 'https://app.example', APP_API_TOKEN: `pq_${'a'.repeat(43)}` };
+    expect(loadConfig({ ...PRINTER, ...app }).cameraRealtime).toBe(true);
+    expect(loadConfig({ ...PRINTER, ...app, CAMERA_REALTIME: '' }).cameraRealtime).toBe(true);
+    expect(loadConfig({ ...PRINTER, ...app, CAMERA_REALTIME: 'false' }).cameraRealtime).toBe(false);
+    expect(loadConfig({ ...PRINTER, ...app, GO2RTC_URL: 'off' }).cameraRealtime).toBe(false);
+    expect(loadConfig({ ...PRINTER, CAMERA_REALTIME: 'true' }).cameraRealtime).toBe(false);
+    expect(problemsOf({ ...PRINTER, CAMERA_REALTIME: 'yes' })).toEqual([
+      'CAMERA_REALTIME: must be true or false',
+    ]);
     expect(problemsOf({ ...PRINTER, APP_SEND_BOOKINGS: 'yes' })).toEqual([
       'APP_SEND_BOOKINGS: must be true or false',
     ]);
