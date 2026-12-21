@@ -41,6 +41,7 @@ is wrong (`SPIKE_DEBUG=1` shows the stack trace).
 | `printer/upload.ts` | FTPS to the USB stick: `list`, `info`, `put`, `rm` |
 | `printer/scrub.ts` | turns raw recordings into fixtures, `--check` checks them |
 | `camera/go2rtc.yaml.example` | go2rtc configuration for the camera |
+| `camera-out/` | the camera sent out to a Durable Object: sender, Worker, viewers, measurements (spike F, own package and README) |
 | `nfc/py/openspool.py` | NFC with `pyscard` (spike C) |
 | `nfc/node/openspool.ts` | NFC with `nfc-pcsc`, own package (spike C) |
 | `slicer/setup.sh` | OrcaSlicer's command line on Debian 13: packages, OrcaSlicer, data folder (spike D) |
@@ -993,10 +994,17 @@ Only if E2 fails, and with the wall described first.
 
 ---
 
+## Spike F – the camera out to a Durable Object (camera-out-stream-spike)
+
+Own package with wrangler, own README with how to run it and the results of 2026-12-21:
+[camera-out/README.md](camera-out/README.md). Uses a simulated camera only, never the printer's.
+
+---
+
 ## Tests without hardware
 
 ```
-npm test                                  # node:test: scrubber, payloads, NDEF, reader choice, slots server, smoke tests
+npm test                                  # node:test: scrubber, payloads, NDEF, reader choice, slots server, camera-out framing, smoke tests
 cd nfc/py && python3 -m unittest -v       # Python NDEF and reader choice
 cd orca-plugin && python3 -m unittest -v  # the OrcaSlicer plug-in (Python 3.12+; on Windows py -3)
 ```

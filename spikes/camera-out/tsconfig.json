@@ -1,0 +1,9 @@
+{
+  // Type-checks the spike's Node scripts (npx tsc -p .). worker.ts runs in workerd and is only bundled by wrangler.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["*.ts"],
+  "exclude": ["node_modules", "worker.ts"]
+}

@@ -1,0 +1,16 @@
+# go2rtc for the camera-out spike: a simulated camera, never the printer's. Copy to go2rtc.yaml (git ignores it) and
+# replace FFMPEG and FILTER with the absolute paths of ffmpeg.exe and of clock.filter (forward slashes, no spaces).
+# The test pattern is close to the P2S camera (docs/HARDWARE.md in the umbrella): H.264, 1920 × 1080, 30 frames a
+# second, a key frame every 30 frames, about 1.9 Mbit/s, with the wall clock burned in (milliseconds).
+# go2rtc starts ffmpeg when the first consumer connects and stops it after the last one left, like its RTSP source.
+# Ports differ from a production go2rtc (1984, 8554, 8555) so both can run on one machine.
+
+api:
+  listen: '127.0.0.1:11984'
+rtsp:
+  listen: '127.0.0.1:18554'
+webrtc:
+  listen: ''
+
+streams:
+  test: exec:FFMPEG -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=1920x1080:rate=30 -/vf FILTER -c:v libx264 -preset veryfast -tune zerolatency -b:v 1900k -maxrate 2000k -bufsize 1000k -g 30 -keyint_min 30 -sc_threshold 0 -pix_fmt yuv420p -an -f rtsp {output}
