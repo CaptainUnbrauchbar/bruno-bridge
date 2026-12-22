@@ -13,7 +13,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, inflateRawSync } from 'node:zlib';
+import { XMLParser } from 'fast-xml-parser';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AppDownloadTooLargeError, type AppModels } from '../../src/adapters/app/client.ts';
 import { createFakeApp, type FakeAppControls } from '../../src/adapters/app/fake.ts';
@@ -48,6 +49,8 @@ import {
   type SlicingNozzleState,
   type StartSlicingBody,
 } from '../../src/shared/slicing.ts';
+import { ProjectError } from '../../src/services/slicing/project/error.ts';
+import { colourMapOf, type copyInProcess } from '../../src/services/slicing/project/process.ts';
 import { writeCleanCopy } from '../../src/services/slicing/project/copy.ts';
 import { EXAMPLE_PROJECTS, exampleProject } from '../../src/shared/example-projects.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
@@ -105,6 +108,15 @@ function listOf(): SlotList {
   };
 }
 
+/** The clean copy without a process for each: `process.test.ts` and `entry.test.ts` have the real one. */
+const copyHere: typeof copyInProcess = async ({ filaments, ...input }) => {
+  const { plate, ...copy } = await writeCleanCopy({
+    ...input,
+    colours: (used) => colourMapOf(filaments, used),
+  });
+  return { ...copy, plate: plate.number, colours: plate.colours };
+};
+
 function create(overrides: Partial<SlicingServiceOptions> = {}): SlicingService {
   const printer = createPrinterService({
     source: readyP2sSource(),
@@ -127,6 +139,7 @@ function create(overrides: Partial<SlicingServiceOptions> = {}): SlicingService 
     slots: listOf,
     spool: () => null,
     nozzle: () => nozzle,
+    copyProject: copyHere,
     ...overrides,
   });
   events = [];
@@ -2033,6 +2046,30 @@ describe('a 3MF project', () => {
     ]),
   });
 
+  it('is turned in its copy, after the turn its author gave it: OrcaSlicer mixes the two up', async () => {
+    let copy: Buffer | null = null;
+    const jobs: Record<string, unknown>[] = [];
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        run(id, options) {
+          const file = (name: string) => readFileSync(join(dirs.slicer.workDir, id, 'in', name));
+          copy = file('model.3mf');
+          jobs.push(JSON.parse(file('job.json').toString()) as Record<string, unknown>);
+          return mock.run(id, options);
+        },
+      },
+    });
+
+    // The block is 40 x 40 x 20 mm.
+    const done = await sliced(project('cut-out.3mf', { rotate: { x: 90, y: 0, z: 90 } }));
+
+    expect(done).toMatchObject({ status: 'done', params: { rotate: { x: 90, y: 0, z: 90 } } });
+    expect(jobs).toMatchObject([{ rotate: { x: 0, y: 0, z: 0 }, orient: false }]);
+    const block = partsInCopy(copy!)[0]!;
+    expect(block.max.map((value: number, axis: number) => value - block.min[axis]!)).toEqual([20, 40, 40]);
+  });
+
   it('keeps the author’s arrangement, and lets OrcaSlicer arrange when it leaves the prime tower no room', async () => {
     const arranged: unknown[] = [];
     service = create({
@@ -2046,8 +2083,78 @@ describe('a 3MF project', () => {
       },
     });
 
-    expect((await sliced(twoOnPlate)).status).toBe('done');
+    const done = await sliced(twoOnPlate);
+    expect(done).toMatchObject({ status: 'done', warnings: [{ code: 'objects_arranged', detail: null }] });
     expect(arranged).toEqual([false, true]);
+    // The author's arrangement kept, or a single object: nothing to say.
+    for (const input of [twoOnPlate, project('cut-out.3mf')])
+      expect((await sliced(input)).warnings).toEqual([]);
+  });
+
+  it('can be cancelled while its copy is made, and a copy that broke off is no fault of the slicer', async () => {
+    service = create({
+      copyProject: (_input, { signal } = {}) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true });
+          setTimeout(() => void service.cancel(service.list().slicings[0]!.id), 20);
+        }),
+    });
+    expect(await sliced(project('cut-out.3mf'))).toMatchObject({ status: 'cancelled', error: null });
+
+    service = create({
+      copyProject: () => Promise.reject(new ProjectError('project_too_large', 'too long')),
+    });
+    expect(await sliced(project('cut-out.3mf'))).toMatchObject({
+      status: 'failed',
+      error: { code: 'project_too_large', detail: 'too long' },
+    });
+    expect(mock.runs()).toEqual([]);
+  });
+
+  it('says that an object was set onto the bed, and keeps the bodies of a plain 3MF on each other', async () => {
+    const floating = await sliced(project('floating.3mf'));
+    expect(floating).toMatchObject({ status: 'done', warnings: [{ code: 'objects_set_down' }] });
+    const { warnings } = serializeSlicing(floating, API_MESSAGES.en, () => true);
+    expect(warnings[0]!.message).toContain('set onto the bed');
+
+    const stacked = await sliced(project('stacked.3mf'));
+    expect(stacked).toMatchObject({ status: 'done', warnings: [] });
+    expect(queue.job(stacked.jobId!).objects).toHaveLength(1);
+  });
+
+  it('gives the slicer what the project holds, read here by other means than the bridge’s own', async () => {
+    let copy: Buffer | null = null;
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        run(id, options) {
+          copy = readFileSync(join(dirs.slicer.workDir, id, 'in', 'model.3mf'));
+          return mock.run(id, options);
+        },
+      },
+    });
+    const two = colours([
+      { colour: 1, filament: inSlot(0) },
+      { colour: 2, filament: inSlot(1) },
+    ]);
+
+    // A block, the same rod cut out of it and standing beside it in colour 2: 70 mm together, their middle at 100.
+    await sliced(project('mesh-twice.3mf', two));
+    expect(partsInCopy(copy!)).toEqual([
+      { kind: 'normal_part', extruder: '1', min: [65, 80, 0], max: [105, 120, 20] },
+      { kind: 'negative_part', extruder: undefined, min: [75, 90, -5], max: [95, 110, 25] },
+      { kind: 'normal_part', extruder: '2', min: [115, 90, 0], max: [135, 110, 30] },
+    ]);
+
+    // Three blocks as their author placed them, and not the one that is not to be printed.
+    await sliced(twoOnPlate);
+    const block = (x: number, y: number, extruder: string) => ({
+      kind: 'normal_part',
+      extruder,
+      min: [x, y, 0],
+      max: [x + 40, y + 40, 20],
+    });
+    expect(partsInCopy(copy!)).toEqual([block(30, 30, '1'), block(30, 130, '1'), block(130, 30, '2')]);
   });
 
   it('puts a wide object into the middle when OrcaSlicer finds no room for it beside the prime tower', async () => {
@@ -2129,10 +2236,60 @@ describe('a 3MF project', () => {
       ),
     );
 
-    expect(done).toMatchObject({ status: 'failed', jobId: null, error: { code: 'colours_lost' } });
+    // The project's colour 2 was filament 1 of the slicing.
+    expect(done).toMatchObject({
+      status: 'failed',
+      jobId: null,
+      error: { code: 'colours_lost', detail: '2' },
+    });
     expect(queue.openJobs()).toEqual([]);
+    const said = (m: typeof API_MESSAGES.en) => serializeSlicing(done, m, () => true).error!.message;
+    expect(said(API_MESSAGES.en)).toMatch(/^Colour 2 of the project .* the same filament/);
+    expect(said(API_MESSAGES.de)).toMatch(/^Von Farbe 2 des Projekts .* dasselbe Filament/);
   });
 });
+
+/** Every part of a clean copy where it is placed, by an XML parser and an unzipping of the test's own. */
+function partsInCopy(copy: Buffer) {
+  const texts: Record<string, string> = {};
+  for (let at = 0; copy.readUInt32LE(at) === 0x04034b50;) {
+    const [packed, name] = [copy.readUInt32LE(at + 18), copy.readUInt16LE(at + 26)];
+    const data = at + 30 + name + copy.readUInt16LE(at + 28);
+    texts[copy.toString('utf8', at + 30, at + 30 + name)] = inflateRawSync(
+      copy.subarray(data, data + packed),
+    ).toString('utf8');
+    at = data + packed;
+  }
+  const list = ['object', 'item', 'component', 'part', 'metadata', 'vertex'];
+  const parser = new XMLParser({
+    ignoreAttributes: false,
+    attributeNamePrefix: '',
+    isArray: (name) => list.includes(name),
+  });
+  const { model } = parser.parse(texts['3D/3dmodel.model']!) as any;
+  const { config } = parser.parse(texts['Metadata/model_settings.config']!) as any;
+  const byId = (objects: any[], id: string) => objects.find((entry) => entry.id === id);
+  const move = (p: number[], text: string) => {
+    const m = text.split(' ').map(Number);
+    return [0, 1, 2].map((c) => p[0]! * m[c]! + p[1]! * m[3 + c]! + p[2]! * m[6 + c]! + m[9 + c]!);
+  };
+  return model.build.item.flatMap((item: any) =>
+    byId(model.resources.object, item.objectid).components.component.map((component: any) => {
+      const points = byId(model.resources.object, component.objectid).mesh.vertices.vertex.map((v: any) =>
+        move(move([v.x, v.y, v.z].map(Number), component.transform), item.transform),
+      );
+      const said = byId(byId(config.object, item.objectid).part, component.objectid);
+      const edge = (of: (...values: number[]) => number) =>
+        [0, 1, 2].map((axis) => of(...points.map((point: number[]) => point[axis]!)));
+      return {
+        kind: said.subtype,
+        extruder: said.metadata.find((entry: any) => entry.key === 'extruder')?.value,
+        min: edge(Math.min),
+        max: edge(Math.max),
+      };
+    }),
+  );
+}
 
 describe('the statistics of a plate', () => {
   it('give the time, the grams, the layers, and per filament the length and the supports', () => {

@@ -1,14 +1,26 @@
 // Slices made-up 3MF projects on the home server with this checkout's wrapper `slice`, beside the installed one, and
 // says how long each takes and how much memory. Run by hand before a release that changes the wrapper or the clean copy:
 //
-//   node --no-warnings scripts/slicer-trial/run.mjs <ssh target> [--triangles 1500000]
+//   node --no-warnings scripts/slicer-trial/run.mjs <ssh target> [--triangles 1500000] [--read <folder>]
+//
+// `--read`: the projects in that folder, such as ones made to hold the bridge up, are only read, all in one unit with
+// the limits and the hardening of the bridge's own (this checkout's template), and once more in one too small for it.
 //
 // Everything goes into one new folder on the server, which is removed again, also after a failure. The installed
 // wrapper, the bridge's service, its work folder and its data are not touched: OrcaSlicer, the base presets and the
 // packages of the running release are only read. `server.py` looks before every step and stops when the printer prints
 // or the bridge slices. Needs `sudo` without a password there.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +30,7 @@ import { writeLargeProject } from './large.mjs';
 
 const { values: args, positionals } = parseArgs({
   allowPositionals: true,
-  options: { triangles: { type: 'string', default: '1500000' } },
+  options: { triangles: { type: 'string', default: '1500000' }, read: { type: 'string' } },
 });
 const [target] = positionals;
 if (!target || target.startsWith('-')) {
@@ -47,7 +59,20 @@ try {
   );
   copyFileSync(join(root, 'scripts', 'slicer-trial', 'server.py'), join(folder, 'server.py'));
   const bridge = join(folder, 'bridge');
-  for (const part of [['package.json'], ['src'], ['scripts', 'slicer-trial', 'clean.mjs']])
+  mkdirSync(join(folder, 'read'));
+  if (args.read)
+    for (const name of readdirSync(args.read).filter((entry) => entry.endsWith('.3mf')))
+      copyFileSync(join(args.read, name), join(folder, 'read', name));
+  copyFileSync(
+    join(root, 'deploy', 'ansible', 'roles', 'bridge', 'templates', 'bridge.service.j2'),
+    join(folder, 'bridge.service.j2'),
+  );
+  for (const part of [
+    ['package.json'],
+    ['src'],
+    ['scripts', 'slicer-trial', 'clean.mjs'],
+    ['scripts', 'slicer-trial', 'read.mjs'],
+  ])
     cpSync(join(root, ...part), join(bridge, ...part), { recursive: true });
   const archive = execFileSync('tar', ['-cf', '-', '.'], { cwd: folder, maxBuffer: 512 * 1024 * 1024 });
 

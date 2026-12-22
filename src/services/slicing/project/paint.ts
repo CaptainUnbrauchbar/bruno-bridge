@@ -8,53 +8,49 @@
 // With the lower two bits 1, 2 or 3 it is divided along that many sides into one piece more than that, which follow
 // each in the same way; the upper two bits then name the side.
 
-/** One piece: a colour (0: the part's own), or a division (the digit) with its pieces. */
-type Piece = number | { digit: number; pieces: Piece[] };
-
+/** The longest value: the longest of 61 real projects has 1,944 digits. */
+const MAX_DIGITS = 64 * 1024;
 /** No painting tool divides deeper; the pieces are read by a function calling itself. */
 const MAX_LEVELS = 64;
 /** The digit 15 after a "higher colour" would begin a longer form, which the trials did not settle. */
 const MAX_EXTENDED = 14;
 
-/** The pieces of a painted triangle; `null` for a value the bridge cannot read. */
-function parse(value: string): Piece | null {
-  if (!/^[0-9A-Fa-f]+$/.test(value)) return null;
+/**
+ * Goes through the pieces of a painted triangle in their order, keeping none: `painted` for each with its colour (0:
+ * the part's own), `divided` with the digit of each division before its pieces. `false`: the bridge cannot read the
+ * value, whatever was told by then.
+ */
+function walk(value: string, painted: (colour: number) => void, divided: (digit: number) => void): boolean {
+  if (value.length > MAX_DIGITS || !/^[0-9A-Fa-f]+$/.test(value)) return false;
   let at = value.length;
   const next = () => (at === 0 ? -1 : Number.parseInt(value[(at -= 1)]!, 16));
-  const piece = (level: number): Piece | null => {
+  const piece = (level: number): boolean => {
     const digit = next();
-    if (digit === -1 || level > MAX_LEVELS) return null;
+    if (digit === -1 || level > MAX_LEVELS) return false;
     const sides = digit & 3;
     if (sides === 0) {
       const colour = digit >> 2;
-      if (colour < 3) return colour;
-      const more = next();
-      return more === -1 || more > MAX_EXTENDED ? null : 3 + more;
+      const more = colour < 3 ? 0 : next();
+      if (more === -1 || more > MAX_EXTENDED) return false;
+      painted(colour + more);
+      return true;
     }
-    const pieces: Piece[] = [];
-    for (let index = 0; index <= sides; index += 1) {
-      const child = piece(level + 1);
-      if (child === null) return null;
-      pieces.push(child);
-    }
-    return { digit, pieces };
+    divided(digit);
+    for (let index = 0; index <= sides; index += 1) if (!piece(level + 1)) return false;
+    return true;
   };
-  const whole = piece(0);
-  return at === 0 ? whole : null;
-}
-
-function collect(piece: Piece, into: Set<number>): void {
-  if (typeof piece === 'number') into.add(piece);
-  else for (const child of piece.pieces) collect(child, into);
+  return piece(0) && at === 0;
 }
 
 /** The colours in a value, 0 for the part's own; `null` when it cannot be read. */
 export function paintedColours(value: string): Set<number> | null {
-  const piece = parse(value);
-  if (piece === null) return null;
   const colours = new Set<number>();
-  collect(piece, colours);
-  return colours;
+  const readable = walk(
+    value,
+    (colour) => colours.add(colour),
+    () => {},
+  );
+  return readable ? colours : null;
 }
 
 /**
@@ -62,25 +58,22 @@ export function paintedColours(value: string): Set<number> | null {
  * cannot be read has none: `null`.
  */
 export function repaint(value: string, to: (colour: number) => number): string | null {
-  const whole = parse(value);
-  if (whole === null) return null;
   const digits: string[] = [];
   let painted = false;
   const put = (digit: number) => digits.push(digit.toString(16).toUpperCase());
-  const write = (piece: Piece): void => {
-    if (typeof piece !== 'number') {
-      put(piece.digit);
-      piece.pieces.forEach(write);
-      return;
-    }
-    const colour = piece === 0 ? 0 : to(piece);
-    if (colour > 0) painted = true;
-    if (colour < 3) put(colour << 2);
-    else {
-      put(12);
-      put(colour - 3);
-    }
-  };
-  write(whole);
+  const readable = walk(
+    value,
+    (from) => {
+      const colour = from === 0 ? 0 : to(from);
+      if (colour > 0) painted = true;
+      if (colour < 3) put(colour << 2);
+      else {
+        put(12);
+        put(colour - 3);
+      }
+    },
+    put,
+  );
+  if (!readable) return null;
   return painted ? digits.reverse().join('') : '';
 }

@@ -102,6 +102,16 @@ describe('a hostile archive', () => {
     expect(await read(twice)).toBe('project_invalid');
   });
 
+  it('has names or a directory that go on and on', async () => {
+    const started = Date.now();
+    const names = Array.from({ length: 20 }, (_, index) => `Metadata/${index}${'slic'.repeat(15_000)}`);
+    expect(await read(project(model(mesh(1)), Object.fromEntries(names.map((name) => [name, '']))))).toBe(
+      'project_invalid',
+    );
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(await read(project(model(mesh(1)), { ['x'.repeat(250)]: '' }))).toBeNull();
+  });
+
   it('has settings that are too large', async () => {
     const large = Buffer.alloc(PROJECT_LIMITS.configBytes + 1, 0x20);
     expect(await read(project(model(mesh(1)), { [SETTINGS]: large }))).toBe('project_too_large');
@@ -167,6 +177,40 @@ describe('a hostile model', () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
+  it('places many parts many times: each is looked at once', async () => {
+    const ids = Array.from({ length: 2400 }, (_, index) => index + 1);
+    const all = `<object id="9000"><components>${ids.map((id) => `<component objectid="${id}"/>`).join('')}</components></object>`;
+    const data = project(
+      model(ids.map((id) => mesh(id)).join('') + all, '<item objectid="9000"/>'.repeat(5000)),
+    );
+    const started = Date.now();
+    expect(await read(data)).toBe('project_unsupported');
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('has objects no plate uses: counted together, and not looked for', async () => {
+    const parts = '<component objectid="1"/>'.repeat(3000);
+    const unused = (count: number) =>
+      Array.from(
+        { length: count },
+        (_, index) => `<object id="${index + 2}"><components>${parts}</components></object>`,
+      ).join('');
+    expect(await read(project(model(mesh(1) + unused(6))))).toBeNull();
+    expect(await read(project(model(mesh(1) + unused(7))))).toBe('project_unsupported');
+    const elsewhere =
+      '<object id="2"><components><component p:path="/3D/Objects/x.model" objectid="1"/></components></object>';
+    const evil = { '3D/Objects/x.model': '<!DOCTYPE x>' };
+    expect(await read(project(model(mesh(1) + elsewhere), evil))).toBeNull();
+    expect(await read(project(model(mesh(1) + elsewhere, '<item objectid="2"/>'), evil))).toBe(
+      'project_invalid',
+    );
+  });
+
+  it('has a comment longer than any tag may be, or one that never ends', async () => {
+    expect(await read(project(model(`<!--${'- '.repeat(4_000_000)}-->${mesh(1)}`)))).toBeNull();
+    expect(await read(project(model(mesh(1)) + `<!--${'-'.repeat(300_000)}`))).toBe('project_invalid');
+  });
+
   it('names objects, items or parts without an end', async () => {
     const objects = Array.from({ length: 30_000 }, (_, index) => `<object id="${index + 2}"/>`).join('');
     expect(await read(project(model(mesh(1) + objects)))).toBe('project_unsupported');
@@ -204,9 +248,26 @@ describe('hostile settings', () => {
       'project_invalid',
     ],
     ['nothing but a cut-out', `<object id="1">${part(1, 'negative_part')}</object>`, 'project_invalid'],
+    [
+      'a part the object does not have',
+      `<object id="1">${part(1, 'normal_part')}${part(2, 'negative_part')}</object>`,
+      'project_invalid',
+    ],
+    [
+      'a part said twice and there once',
+      `<object id="1">${part(1, 'normal_part')}${part(1, 'negative_part')}</object>`,
+      'project_invalid',
+    ],
   ])('are refused for %s', async (_what, settings, code) => {
     const data = project(model(mesh(1)), { [SETTINGS]: `<config>${settings}</config>` });
     expect(await read(data)).toBe(code);
+  });
+
+  it('are found under a name in any case, and refused when there are two', async () => {
+    const said = `<config><object id="1">${part(1, 'negative_part')}</object></config>`;
+    expect(await read(project(model(mesh(1)), { [SETTINGS.toUpperCase()]: said }))).toBe('project_invalid');
+    const two = { [SETTINGS]: '<config/>', [SETTINGS.toLowerCase()]: '<config/>' };
+    expect(await read(project(model(mesh(1)), two))).toBe('project_invalid');
   });
 
   it('are read past objects the model lacks: nothing of them is printed', async () => {
@@ -223,6 +284,10 @@ describe('a painted triangle', () => {
     expect(paintedColours('3C')).toEqual(new Set([6]));
     // Divided along one side: two pieces, colour 2 and the part's own.
     expect(paintedColours('081')).toEqual(new Set([0, 2]));
+    // Divided into 4096 pieces, and into 262,144: more than any painting tool makes.
+    const divided = (levels: number): string => (levels === 0 ? '4' : `${divided(levels - 1).repeat(4)}3`);
+    expect(paintedColours(divided(6))).toEqual(new Set([1]));
+    expect(paintedColours(divided(9))).toBeNull();
   });
 
   it.each(['', 'x', '1', '81', 'C', 'FC', '88', '-8', ' 8', '3'.repeat(100), '8'.repeat(1_000_000)])(
@@ -241,6 +306,46 @@ describe('a painted triangle', () => {
     expect(repaint('8', () => 4)).toBe('1C');
     expect(repaint('081', () => 3)).toBe('00C1');
     expect(repaint('8', () => 0)).toBe('');
+  });
+});
+
+describe('objects one on the other', () => {
+  const at = (id: number, x: number, z: number, turn = '1 0 0 0 1 0 0 0 1') =>
+    `<item objectid="${id}" transform="${turn} ${x} 0 ${z}"/>`;
+  const placedOf = async (items: string, more = {}) =>
+    (await readProject(file('p.3mf', project(model(mesh(1) + mesh(2), items), more)))).plates[0]!;
+
+  it('become the parts of one object in a plain 3MF, where they are', async () => {
+    const plate = await placedOf(at(1, 100, -5) + at(2, 100, 5) + at(2, 130, -5));
+    expect(plate.placed).toHaveLength(1);
+    expect(plate.placed[0]!.object.parts.map((part) => part.matrix.slice(9))).toEqual([
+      [100, 0, -5],
+      [100, 0, 5],
+      [130, 0, -5],
+    ]);
+    expect(plate.placed[0]!.box).toEqual({ min: [100, 0, -5], max: [140, 10, 15] });
+    expect(plate.offBed).toBe(false);
+  });
+
+  it('stay objects of their own when all stand at one height, and become one when it cannot be told', async () => {
+    expect((await placedOf(at(1, 100, 3) + at(2, 130, 3.01))).placed).toHaveLength(2);
+    const upside = '1 0 0 0 0 1 0 -1 0';
+    expect((await placedOf(at(1, 100, 0) + at(2, 130, 10, upside))).placed).toHaveLength(1);
+    expect((await placedOf(at(1, 100, 0) + at(2, 130, 0, '1 0 0 0 0 1 0 1 0'))).placed).toHaveLength(2);
+    const tilted = '1 0 0 0 0.6 0.8 0 -0.8 0.6';
+    expect((await placedOf(at(1, 100, 0) + at(2, 130, 0, tilted))).placed).toHaveLength(1);
+  });
+
+  it('stay objects of their own in a project with settings, which says who is off the bed', async () => {
+    const settings = { [SETTINGS]: '<config></config>' };
+    const off = async (items: string) => {
+      const plate = await placedOf(items, settings);
+      expect(plate.placed).toHaveLength(2);
+      return plate.offBed;
+    };
+    expect(await off(at(1, 100, 0) + at(2, 130, 0))).toBe(false);
+    expect(await off(at(1, 100, 0) + at(2, 100, 10))).toBe(true);
+    expect(await off(at(1, 100, 0) + at(2, 130, -4))).toBe(true);
   });
 });
 
@@ -286,6 +391,48 @@ describe('the clean copy', () => {
         expect(cuts).toHaveLength(wanted.negativeParts);
       }
     }
+  });
+
+  it('leaves a single object no turn of its own: the slicer would turn it before that one', async () => {
+    const turn = '0 1 0 -2 0 0 0 0 -1';
+    const items = (count: number) =>
+      Array.from({ length: count }, (_, i) => `<item objectid="1" transform="${turn} ${i * 40} 0 9"/>`);
+    for (const count of [1, 2]) {
+      const from = file('from.3mf', project(model(mesh(1), items(count).join(''))));
+      const to = join(dir, `to-${count}`);
+      await writeCleanCopy({ from, to, plate: null, colours: one });
+      const text = (await textsOf(to))['3D/3dmodel.model']!;
+      const turns = (tag: string) =>
+        [...text.matchAll(new RegExp(`<${tag} [^>]*transform="([^"]*)"`, 'g'))].map((found) =>
+          found[1]!.split(' ').slice(0, 9).map(Number),
+        );
+      const [none, own] = [[1, 0, 0, 0, 1, 0, 0, 0, 1], turn.split(' ').map(Number)];
+      const mirrored = [-1, ...none.slice(1)];
+      expect(turns('item')).toEqual(count === 1 ? [none] : [own, own]);
+      expect(turns('component')).toEqual([count === 1 ? mirrored : none]);
+      const { box } = (await readProject(to)).plates[0]!.placed[0]!;
+      expect(box.max.map((value, axis) => value - box.min[axis]!)).toEqual([20, 10, 10]);
+    }
+  });
+
+  it('turns a single object about x, y and z in this order, after the turn it has', async () => {
+    // Scaled to three different sides, and turned by its author by 90° about x and then about z.
+    const from = file(
+      'from.3mf',
+      project(model(mesh(1), '<item objectid="1" transform="0 2 0 0 0 1 3 0 0 7 7 7"/>')),
+    );
+    const sizeWith = async (turn: { x: number; y: number; z: number }) => {
+      const to = join(dir, `${JSON.stringify(turn).replace(/\W/g, '')}.3mf`);
+      await writeCleanCopy({ from, to, plate: null, colours: one, turn });
+      const { box } = (await readProject(to)).plates[0]!.placed[0]!;
+      return box.max.map((value, axis) => Math.round((value - box.min[axis]!) * 1000) / 1000);
+    };
+    const [x, y, z] = (await readProject(from)).plates[0]!.placed[0]!.box.max.map((value) => value - 7);
+    expect(await sizeWith({ x: 0, y: 0, z: 0 })).toEqual([x, y, z]);
+    expect([x, y, z]).toEqual([30, 20, 10]);
+    expect(await sizeWith({ x: 90, y: 0, z: 0 })).toEqual([x, z, y]);
+    expect(await sizeWith({ x: 0, y: 90, z: 0 })).toEqual([z, y, x]);
+    expect(await sizeWith({ x: 90, y: 0, z: 90 })).toEqual([z, x, y]);
   });
 
   it('takes no text of the project along: no name, setting, script or picture', async () => {

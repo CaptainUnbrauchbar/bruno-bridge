@@ -12,8 +12,10 @@ export type XmlHandler = {
   close(name: string): void | Promise<void>;
 };
 
-/** The longest tag: a triangle with a finely painted side carries a long value, nothing else comes near. */
-const MAX_TAG_CHARS = 4 * 1024 * 1024;
+/** The longest tag: a triangle with a finely painted side (`paint.ts`), nothing else comes near. */
+const MAX_TAG_CHARS = 256 * 1024;
+/** More than any element of a 3MF has. */
+const MAX_ATTRIBUTES = 64;
 const MAX_DEPTH = 32;
 
 const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
@@ -38,6 +40,7 @@ export function attributes(raw: string): Map<string, string> {
     const name = equals === -1 ? '' : raw.slice(at, equals).trimEnd();
     if (name.length > 200 || !ATTRIBUTE_NAME.test(name)) throw invalid('an attribute is none');
     if (found.has(name)) throw invalid('an attribute stands twice in one element');
+    if (found.size >= MAX_ATTRIBUTES) throw invalid('an XML element has too many attributes');
     at = equals + 1;
     space();
     const quote = raw[at];
@@ -77,10 +80,22 @@ export async function readXml(chunks: AsyncIterable<Uint8Array>, handler: XmlHan
   let rest = '';
   /** Of the tag `rest` begins with, once its end was looked for in vain. */
   let search: Search | null = null;
+  /** The end of the comment or instruction the reader is in: what comes before it is dropped as it arrives. */
+  let skipTo: string | null = null;
 
   const take = async (last: boolean): Promise<void> => {
     let at = 0;
     for (;;) {
+      if (skipTo !== null) {
+        const end = rest.indexOf(skipTo, at);
+        if (end === -1) {
+          // Its last characters may be the first of the mark.
+          at = Math.max(at, rest.length - skipTo.length + 1);
+          break;
+        }
+        at = end + skipTo.length;
+        skipTo = null;
+      }
       const start = rest.indexOf('<', at);
       if (start === -1) {
         at = rest.length;
@@ -94,10 +109,8 @@ export async function readXml(chunks: AsyncIterable<Uint8Array>, handler: XmlHan
           if (!last && rest.length - start < 4) break;
           throw invalid('an XML file with a DOCTYPE or CDATA');
         }
-        const mark = special === '?' ? '?>' : '-->';
-        const end = rest.indexOf(mark, start + (special === '?' ? 2 : 4));
-        if (end === -1) break;
-        at = end + mark.length;
+        skipTo = special === '?' ? '?>' : '-->';
+        at = start + (special === '?' ? 2 : 4);
         continue;
       }
       const looking: Search = search ?? { at: start + 1, quote: 0 };
@@ -143,5 +156,6 @@ export async function readXml(chunks: AsyncIterable<Uint8Array>, handler: XmlHan
   }
   rest += decoder.decode();
   await take(true);
-  if (!rootSeen || stack.length > 0 || rest.includes('<')) throw invalid('an XML file is cut off');
+  if (!rootSeen || stack.length > 0 || skipTo !== null || rest.includes('<'))
+    throw invalid('an XML file is cut off');
 }

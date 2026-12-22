@@ -5,9 +5,30 @@
 
 import { createArchive, openArchive, PROJECT_LIMITS, type Archive, type ProjectLimits } from './archive.ts';
 import { ProjectError, tooLarge, unsupported } from './error.ts';
-import { addBox, combine, emptyBox, finite, matrixText, type Box, type Matrix } from './matrix.ts';
+import {
+  addBox,
+  combine,
+  emptyBox,
+  finite,
+  IDENTITY,
+  matrixText,
+  turnMatrix,
+  type Box,
+  type Matrix,
+  type Turn,
+} from './matrix.ts';
 import { repaint } from './paint.ts';
-import { choosePlate, plateBox, readProjectFrom, whole, type Mesh, type Placed, type Plate } from './read.ts';
+import {
+  asOne,
+  choosePlate,
+  plateBox,
+  readProjectFrom,
+  whole,
+  type Mesh,
+  type Placed,
+  type Plate,
+  type ProjectObject,
+} from './read.ts';
 import { attributes, readXml } from './xml.ts';
 
 /**
@@ -60,6 +81,8 @@ export type CleanCopy = {
    * goes to the middle anyway.
    */
   arrange: boolean;
+  /** An object floated above the bed or reached below it, and is set onto it: OrcaSlicer prints none in the air. */
+  setDown: boolean;
   /** The filaments that have to be in the sliced result, and all that may be. */
   shown: number[];
   used: number[];
@@ -68,7 +91,25 @@ export type CleanCopy = {
 const middleOf = ({ min, max }: Box) => [0, 1, 2].map((axis) => (min[axis]! + max[axis]!) / 2);
 const moved = (by: readonly number[]): Matrix => [1, 0, 0, 0, 1, 0, 0, 0, 1, ...by];
 
-type Use = { mesh: Mesh; id: number };
+/**
+ * The turn and the scale of a part, for its vertices, and what stays as its transform: a mirroring, which would turn
+ * the triangles inside out, or nothing.
+ */
+function baked(m: Matrix): { vertices: Matrix; left: Matrix } {
+  const det =
+    m[0]! * (m[4]! * m[8]! - m[5]! * m[7]!) -
+    m[1]! * (m[3]! * m[8]! - m[5]! * m[6]!) +
+    m[2]! * (m[3]! * m[7]! - m[4]! * m[6]!);
+  const side = det < 0 ? -1 : 1;
+  const mirror: Matrix = [side, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+  return {
+    vertices: combine([...m.slice(0, 9), 0, 0, 0], mirror),
+    left: [...mirror.slice(0, 9), ...m.slice(9)],
+  };
+}
+
+/** `turn`: what the vertices are written after, around the middle of the mesh. */
+type Use = { mesh: Mesh; id: number; turn: Matrix | null };
 type Put = (text: string) => Promise<void> | void;
 
 /** Reads a model file once more and writes the meshes `ids` names, each under its new id. */
@@ -92,10 +133,15 @@ async function writeMeshes(
       } else if (name === 'vertex' && use) {
         const at = attributes(raw);
         const middle = middleOf(use.mesh.box);
-        const [x, y, z] = ['x', 'y', 'z'].map((axis, index) =>
-          // As exact as a slicer's numbers are; the difference alone would drag digits of the machine along.
-          String(Number((finite(at.get(axis)) * use.mesh.unit - middle[index]!).toFixed(6))),
+        const own = ['x', 'y', 'z'].map(
+          (axis, index) => finite(at.get(axis)) * use.mesh.unit - middle[index]!,
         );
+        const { turn } = use;
+        const point = turn
+          ? [0, 1, 2].map((to) => own[0]! * turn[to]! + own[1]! * turn[3 + to]! + own[2]! * turn[6 + to]!)
+          : own;
+        // As exact as a slicer's numbers are; the difference alone would drag digits of the machine along.
+        const [x, y, z] = point.map((value) => String(Number(value.toFixed(6))));
         return put(`<vertex x="${x}" y="${y}" z="${z}"/>\n`);
       } else if (name === 'triangles' && use) {
         return put('</vertices>\n<triangles>\n');
@@ -137,8 +183,10 @@ export async function writeCleanCopy(input: {
   plate: number | null;
   /** Asked with the colours the chosen plate uses. */
   colours: (used: readonly number[]) => ColourMap;
-  /** A turn or laying down was asked for: refused for a plate with several objects. */
-  turned?: boolean;
+  /** The slicer lays the object down: refused for a plate with several objects, as a turn is. */
+  orient?: boolean;
+  /** How the person turned what they saw; the slicer is given no angles then. */
+  turn?: Turn;
   limits?: ProjectLimits;
   signal?: AbortSignal;
 }): Promise<CleanCopy> {
@@ -146,9 +194,16 @@ export async function writeCleanCopy(input: {
   const archive = await openArchive(input.from, limits, input.signal);
   try {
     const project = await readProjectFrom(archive);
-    const plate = choosePlate(project, input.plate);
-    const single = plate.placed.length === 1;
-    if (input.turned && !single) throw unsupported('a plate with several objects cannot be turned');
+    const chosen = choosePlate(project, input.plate);
+    const single = chosen.placed.length === 1;
+    const turn = input.turn ?? { x: 0, y: 0, z: 0 };
+    // OrcaSlicer 2.5.4 turns an object by the job's angles before the item's own transform, and adds them to the angles
+    // a part already has: both give something else than the person saw, and "auto" lays such an object down askew. So
+    // the vertices of a single object are written with the whole turn, the author's and the person's: OrcaSlicer is
+    // given no angles, and finds none.
+    const plate = single ? { ...chosen, placed: [asOne(chosen.placed, turnMatrix(turn))] } : chosen;
+    if (!single && (input.orient || turn.x !== 0 || turn.y !== 0 || turn.z !== 0))
+      throw unsupported('a plate with several objects cannot be turned');
     const colours = input.colours(plate.colours);
     const missing = plate.colours.filter((colour) => !colours.has(colour));
     if (missing.length > 0)
@@ -170,7 +225,7 @@ export async function writeCleanCopy(input: {
     // OrcaSlicer arranges, every object goes there on its own: it leaves out, without a word, what lies beside the bed.
     const onBed = (placed: Placed): Matrix => {
       // An object without a normal part (a lone cut-out) has no box.
-      const own = plateBox({ placed: [placed] });
+      const own = placed.box;
       const has = Number.isFinite(own.min[0]);
       const around = arrange && has ? own : box;
       const to = [
@@ -183,17 +238,22 @@ export async function writeCleanCopy(input: {
     };
 
     // Every use of a mesh is written on its own: OrcaSlicer knows a part by the id of its mesh.
-    const objects = [...new Set(plate.placed.map((entry) => entry.object))];
+    const placedOf = new Map<ProjectObject, Placed[]>();
+    for (const entry of plate.placed) {
+      const known = placedOf.get(entry.object);
+      if (known) known.push(entry);
+      else placedOf.set(entry.object, [entry]);
+    }
     const passes: Map<string, Map<number, Use>>[] = [];
     const seen = new Map<Mesh, number>();
     let nextId = 1;
     let bytes = 0;
-    const written = objects.map((object) => {
+    const written = [...placedOf].map(([object, placed]) => {
       // A mesh and an object may lie far from their own origin. OrcaSlicer then loses the object in its lists, so both
       // are written around their middles, and their places say the rest.
       const own = emptyBox();
       for (const part of object.parts) addBox(own, part.mesh.box, part.matrix);
-      const middle = object.parts.length > 0 ? middleOf(own) : [0, 0, 0];
+      const middle = middleOf(own);
       const back = moved(middle.map((value) => -value));
       const parts = object.parts.map((part) => {
         const pass = seen.get(part.mesh) ?? 0;
@@ -204,21 +264,21 @@ export async function writeCleanCopy(input: {
         files.set(part.mesh.file, ids);
         const id = nextId;
         nextId += 1;
-        ids.set(part.mesh.id, { mesh: part.mesh, id });
+        const place = combine(combine(moved(middleOf(part.mesh.box)), part.matrix), back);
+        const { vertices, left } = baked(place);
+        const turn = single && vertices.some((value, index) => value !== IDENTITY[index]) ? vertices : null;
+        ids.set(part.mesh.id, { mesh: part.mesh, id, turn });
         // About what they take in the copy.
-        bytes += part.mesh.vertices * 50 + part.mesh.triangles * 45;
+        bytes += part.mesh.vertices * (turn ? 65 : 50) + part.mesh.triangles * 45;
         return {
           ...part,
-          matrix: combine(combine(moved(middleOf(part.mesh.box)), part.matrix), back),
+          matrix: single ? left : place,
           id,
         };
       });
       const id = nextId;
       nextId += 1;
-      const items = plate.placed
-        .filter((entry) => entry.object === object)
-        .map((entry) => combine(moved(middle), onBed(entry)));
-      return { object, id, parts, items };
+      return { id, parts, items: placed.map((entry) => combine(moved(middle), onBed(entry))) };
     });
     // A small part used often, in a large file, would have the file read as often.
     const toRead = passes
@@ -294,6 +354,7 @@ export async function writeCleanCopy(input: {
         .length,
       single,
       arrange,
+      setDown: plate.offBed,
       shown: filaments(plate.shown),
       used: filaments(plate.colours),
     };

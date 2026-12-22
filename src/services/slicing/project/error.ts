@@ -18,8 +18,9 @@ export class ProjectError extends Error {
   readonly code: ProjectErrorCode;
   readonly detail: string | null;
 
-  constructor(code: ProjectErrorCode, detail: string | null = null) {
-    super(detail ?? code);
+  /** `cause`: for the log, never for a person. */
+  constructor(code: ProjectErrorCode, detail: string | null = null, cause?: unknown) {
+    super(detail ?? code, { cause });
     this.name = 'ProjectError';
     this.code = code;
     this.detail = detail;

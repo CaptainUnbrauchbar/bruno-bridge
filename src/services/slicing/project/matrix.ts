@@ -11,7 +11,7 @@ const MAX_NUMBER = 1_000_000;
 
 /** A number of the file; anything else makes the project invalid. */
 export function finite(text: string | undefined): number {
-  const value = text === undefined || text.trim() === '' || text.length > 64 ? Number.NaN : Number(text);
+  const value = text === undefined || text.length > 64 || text.trim() === '' ? Number.NaN : Number(text);
   if (!(Math.abs(value) <= MAX_NUMBER)) throw invalid('a number of a model is none');
   return value;
 }
@@ -19,6 +19,7 @@ export function finite(text: string | undefined): number {
 /** A transform, its shift in mm (`unit`: mm per unit of the file). */
 export function matrixOf(text: string | undefined, unit: number): Matrix {
   if (text === undefined) return IDENTITY;
+  if (text.length > 1000) throw invalid('a transform has not twelve numbers');
   const values = text.trim().split(/\s+/);
   if (values.length !== 12) throw invalid('a transform has not twelve numbers');
   return values.map((value, index) => finite(value) * (index >= 9 ? unit : 1));
@@ -35,6 +36,27 @@ export function combine(inner: Matrix, outer: Matrix): Matrix {
     }
   }
   return result;
+}
+
+/** Degrees about the bed's axes: about x first, then y, then z, as the app shows them. */
+export type Turn = { x: number; y: number; z: number };
+
+export function turnMatrix(turn: Turn): Matrix {
+  const about = (degrees: number, from: number, to: number): Matrix => {
+    const m = [...IDENTITY];
+    // Exact for quarter turns, whose sine and cosine are none as floating point numbers.
+    const exact = (value: number) => (degrees % 90 === 0 ? Math.round(value) : value);
+    const [cos, sin] = [
+      exact(Math.cos((degrees * Math.PI) / 180)),
+      exact(Math.sin((degrees * Math.PI) / 180)),
+    ];
+    m[from * 3 + from] = cos;
+    m[from * 3 + to] = sin;
+    m[to * 3 + from] = -sin;
+    m[to * 3 + to] = cos;
+    return m;
+  };
+  return [about(turn.x, 1, 2), about(turn.y, 2, 0), about(turn.z, 0, 1)].reduce(combine);
 }
 
 export const emptyBox = (): Box => ({
@@ -66,5 +88,15 @@ export function addBox(to: Box, box: Box, m: Matrix): void {
     }
   }
 }
+
+/** Adds a box that lies where it is. */
+export function addPlacedBox(to: Box, box: Box): void {
+  addPoint(to, ...box.min);
+  addPoint(to, ...box.max);
+}
+
+/** Whether the lowest point of a box after `m` is the lowest one of what is in it: no tilt, only turns about z. */
+export const heightIsExact = (m: Matrix) =>
+  [m[2]!, m[5]!, m[8]!].filter((value) => Math.abs(value) > 1e-9).length <= 1;
 
 export const matrixText = (m: Matrix) => m.map((value) => String(value)).join(' ');

@@ -36,6 +36,8 @@ export function filamentsOf(record: SlicingRecord): SlicingUsedFilament[] {
 const MAX_MODEL_MB = String(Math.floor(SLICING_MAX_MODEL_BYTES / (1024 * 1024)));
 
 export function errorText(error: StoredError, m: ApiMessages): string {
+  if (error.code === 'colours_lost')
+    return m.slicing.failures.colours_lost(/^[\d, ]+$/.test(error.detail ?? '') ? error.detail : null);
   const text = m.slicing.failures[error.code];
   return typeof text === 'function' ? text(MAX_MODEL_MB) : text;
 }
@@ -54,7 +56,7 @@ export function warningText(warning: StoredWarning, m: ApiMessages): string {
     const reason = SLICING_REPLACED_KEPT_REASONS.find((known) => known === warning.detail);
     return texts.replaced_job_kept[reason ?? ('unknown' satisfies keyof typeof texts.replaced_job_kept)];
   }
-  return texts.no_preview;
+  return texts[warning.code];
 }
 
 /** The figures of the whole print, without those per filament. */

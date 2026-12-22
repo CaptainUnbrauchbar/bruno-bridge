@@ -3647,10 +3647,32 @@ when they need it. Read the section of the area you change; keep it current in t
     meshes of the plate, the kinds of their parts (normal, cut-out, modifier, support blocker and enforcer), their
     places and their filaments, every element and number written anew – no name, setting, script or picture. The
     original is deleted before the slicer starts. A modifier's own settings are not taken over.
-    - **Limits** (`PROJECT_LIMITS`, checked on the archive's directory before anything is unpacked): 2000 entries, 400
-      MB unpacked, 4 MB per config; no encrypted entry, no path outside, no name twice, no DOCTYPE or CDATA; 5000
-      parts, 20,000 objects, 8 levels of components, at most twice the unpacked limit read for the copy, 256 MiB
-      written. A cancel ends the reading. `test/slicing/project/hostile.test.ts` has a file for each.
+    - **A process of its own** (`process.ts`, its entry `main.ts`) does the reading and writing, so that no file can
+      hold up or end the bridge: one at a time, a heap of 192 MB, three minutes, none of the bridge's environment, a
+      lower priority (nice 10), and the first the kernel ends when the unit's memory runs out (`oom_score_adj`, and
+      `OOMPolicy=continue` in the unit). Too much time or memory is `project_too_large`, any other crash
+      `project_invalid` with its cause in the log; a cancel or the bridge's stop kills it at once, and it ends by itself
+      when the bridge is gone. No worker thread: Node ends the whole process for some ways of running out of memory in
+      one (4 of 10 tried).
+    - **Limits** (`PROJECT_LIMITS`, checked on the archive's directory before anything is unpacked): 2000 entries, names
+      of 255 characters, 400 MB unpacked, 4 MB per config; no encrypted entry, no path outside, no name twice, no
+      DOCTYPE or CDATA; an XML element of 256 KiB with 64 attributes, a painted value of 64 Ki digits; over the whole
+      project 5000 parts, 20,000 objects and components, 8 levels of them, and 50,000 parts times their places on the
+      plates; at most twice the unpacked limit read for the copy, 256 MiB written. Only what a plate uses is looked up.
+      `test/slicing/project/hostile.test.ts` has a file for each, and `test/slicing/entry.test.ts` asks the running
+      bridge while it reads the worst.
+    - **What is said against the settings:** a part entry of `model_settings.config` that matches no part of the model
+      is `project_invalid` (a cut-out would be printed filled); the file is found in any case, and two of it are
+      refused. An object without a triangle is left out; a plate with nothing left is refused.
+    - **Objects one on the other:** in a plain 3MF (no `model_settings.config`), when one item floats above the lowest
+      or a tilted one's height cannot be told, all items become one object with several parts, as the desktop slicers
+      offer; items that all stand at one height stay objects of their own. In a project with settings each object stays
+      its own. OrcaSlicer 2.5.4 prints none in the air (it sets it down, or ends with -100), so an object above or
+      below the bed is set onto it and the slicing says so (`objects_set_down`).
+    - **Turning:** the copy of a single object holds the whole turn, its author's and then the person's (about x, y, z),
+      in its vertices; `job.json` has no angles. OrcaSlicer 2.5.4 applies `--rotate-x/-y/--rotate` before the item's
+      own transform and adds them to the angles a part already has, and `--orient` lays such an object down askew. Only
+      a mirroring stays as the part's transform, so that triangles, painting and painted supports keep their sides.
     - **PrusaSlicer** keeps its volumes as ranges of one mesh and says in its own settings what they are. A project
       without a special one is read as a plain 3MF; with a cut-out, a modifier, a support part, painting or several
       extruders it is refused (`project_unsupported`): it would be printed wrong without a word.
@@ -3668,7 +3690,9 @@ when they need it. Read the section of the area you change; keep it current in t
     - **What OrcaSlicer 2.5.4 does without a word, found in trials on 2026-12-22, and what the bridge does about it:**
       a colour without a filament is printed in the first one, so after every run each colour that must be visible has
       to be among the result's filaments and nothing else may be (`colours_lost`; a colour only a modifier or a part
-      painted all over has may be missing). An object beside the bed is left out, so the result must have as many
+      painted all over has may be missing). A speck of paint
+      or a hidden part gives this too: the detail names the project's colours, and the text the way out, the same
+      filament as the colour beside it. An object beside the bed is left out, so the result must have as many
       objects as the plate (`does_not_fit`). An object with a single part takes the colour of the object, not of the
       part: the copy says it on both. A project that names no printer is taken as made for a bed of 200 mm and moved to
       the middle of the P2S's: the copy is centred at 100 mm. A mesh far from its origin is lost from the lists: meshes
@@ -3676,7 +3700,8 @@ when they need it. Read the section of the area you change; keep it current in t
     - **Arrangement:** the author's stays when it fits the bed (with several filaments: 200 mm, so that OrcaSlicer can
       still arrange), a single object goes to the middle. When the prime tower collides with the author's arrangement
       (-101) the bridge slices once more and OrcaSlicer arranges; when it finds no room for a single wide object beside
-      the tower (-21), once more with the object in the middle and the tower in a corner.
+      the tower (-21), once more with the object in the middle and the tower in a corner. Several objects that OrcaSlicer
+      arranged are said as a warning (`objects_arranged`).
     - **Figures** per filament from `plate_1.statistics.json`: `grams`, and `purged_grams` of them (purging and prime
       tower), and `filament_changes`. The preview shows the filament of every path.
     - **Purging:** a job with several filaments is sliced with `--flush-multiplier 1` (`FLUSH_MULTIPLIER` in the wrapper

@@ -98,8 +98,8 @@ import {
   readPresetLibrary,
   type PresetFile,
 } from './presets.ts';
-import { writeCleanCopy, type CleanCopy } from './project/copy.ts';
 import { ProjectError } from './project/error.ts';
+import { copyInProcess, filamentsOfPlate, type CopyResult } from './project/process.ts';
 import { buildPreview, PreviewAbortedError, type PreviewBuilder } from './preview.ts';
 import { stlKindOfFile } from './stl.ts';
 import { createSlicingStore, type SlicingRecord, type StoredResult, type StoredWarning } from './store.ts';
@@ -237,6 +237,8 @@ export type SlicingServiceOptions = {
   /** Builds the preview from a plate's G-code; `buildPreview` unless given. */
   preview?: PreviewBuilder;
   now?: () => Date;
+  /** The clean copy of a project, by default in a process of its own. */
+  copyProject?: typeof copyInProcess;
   newId?: () => string;
 };
 
@@ -471,6 +473,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   const { db, log, slicer, runner, models, queue, files, dataDir, check } = options;
   const now = options.now ?? (() => new Date());
   const newId = options.newId ?? randomUUID;
+  const copyProject = options.copyProject ?? copyInProcess;
   const preview: PreviewBuilder = options.preview ?? ((gcode, build) => buildPreview(gcode, build));
   const store = createSlicingStore(db);
   const listeners = new Set<(slicing: SlicingRecord) => void>();
@@ -748,32 +751,27 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       record = save(record, { fetchedBytes: bytes, totalBytes: bytes });
 
       let filaments = plan.filaments;
-      let copy: CleanCopy | null = null;
+      let copy: CopyResult | null = null;
       if (isProject) {
         const { rotate, orient } = record.params;
-        const plateOf = (used: readonly number[]) => {
-          // A filament whose colours the plate does not use is none of the print's.
-          filaments = filaments
-            .map((entry) => ({
-              ...entry,
-              colours: entry.colours?.filter((c) => used.includes(c)) ?? [...used],
-            }))
-            .filter((entry) => entry.colours.length > 0);
-          return new Map(
-            filaments.flatMap(({ colours }, index) => (colours ?? []).map((c) => [c, index + 1] as const)),
-          );
-        };
-        copy = await writeCleanCopy({
-          from: model,
-          to: join(folder.in, PROJECT_FILE),
-          plate: record.plate,
-          colours: plateOf,
-          signal,
-          turned: orient || rotate.x !== 0 || rotate.y !== 0 || rotate.z !== 0,
-        });
+        copy = await copyProject(
+          {
+            from: model,
+            to: join(folder.in, PROJECT_FILE),
+            plate: record.plate,
+            filaments: filaments.map((entry) => entry.colours ?? null),
+            orient,
+            turn: rotate,
+          },
+          { signal },
+        );
+        filaments = filamentsOfPlate(
+          filaments.map((entry) => entry.colours ?? null),
+          copy.colours,
+        ).map(({ index, colours }) => ({ ...(filaments[index] as PlannedFilament), colours }));
         await rm(model, { force: true });
         record = save(record, {
-          plate: copy.plate.number,
+          plate: copy.plate,
           params: { ...record.params, filaments: storedFilaments(filaments), ...firstOf(filaments) },
         });
       } else {
@@ -810,7 +808,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
               arrange: copy.arrange,
             }
           : { filament: FILAMENT_FILE }),
-        rotate: record.params.rotate,
+        // The copy of a project is turned already.
+        rotate: copy ? { x: 0, y: 0, z: 0 } : record.params.rotate,
         orient: record.params.orient,
         bed_type: ORCA_BED_TYPES[record.params.plateType],
         thumbnails: true,
@@ -827,6 +826,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       let failure: SlicingFailure | null = null;
       let result: SlicerResult | null = null;
       let used = -1;
+      // Whether OrcaSlicer placed the objects of the run that counts.
+      let arranged = copy?.arrange ?? false;
       const attempts = Math.max(...filaments.map((entry) => entry.candidates.length));
       for (let attempt = 0; attempt < attempts; attempt += 1) {
         for (const [index, entry] of filaments.entries())
@@ -835,12 +836,12 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         // A cancel may have come while the folder was made ready: the slicer is not started for nothing.
         stopped();
         if (attempt === 0) record = save(record, moved('slicing'));
+        arranged = copy?.arrange ?? false;
         let run = await slice(record, folder, signal);
-        const turned = job.orient || job.rotate.x !== 0 || job.rotate.y !== 0 || job.rotate.z !== 0;
         if (
           copy &&
           (copy.arrange
-            ? copy.single && filaments.length > 1 && !turned && run.failure?.exitCode === NO_ROOM
+            ? copy.single && filaments.length > 1 && !job.orient && run.failure?.exitCode === NO_ROOM
             : run.failure?.exitCode === PATH_CONFLICT)
         ) {
           // The author's arrangement leaves the prime tower no room: OrcaSlicer arranges with it. Or it finds none for
@@ -849,6 +850,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           await writeInput(folder, JOB_FILE, { ...job, arrange: !copy.arrange });
           stopped();
           run = await slice(record, folder, signal);
+          arranged = !copy.arrange;
         }
         if (run.failure === null) {
           failure = null;
@@ -898,6 +900,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           tell({ code: 'filament_preset_unverified', detail: choice.preset });
       }
       if (failure) throw new Failed(failure);
+      if (copy?.setDown) warnings.push({ code: 'objects_set_down', detail: null });
+      if (copy && arranged && !copy.single) warnings.push({ code: 'objects_arranged', detail: null });
       for (const text of result?.warnings ?? []) warnings.push({ code: 'slicer_warning', detail: text });
 
       // --- importing: from here on there is a job, and no way back ----------------------------------------------
@@ -943,10 +947,11 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
               const lost = copy.shown.filter((id) => !inFile.has(id));
               const strange = [...inFile].filter((id) => !copy!.used.includes(id));
               if (lost.length > 0 || strange.length > 0) {
-                const list = (ids: number[]) => ids.join(', ') || 'none';
+                // By the project's own numbers, which the person chose the filaments for.
+                const colours = lost.flatMap((id) => filaments[id - 1]?.colours ?? []).sort((a, b) => a - b);
                 throw new Failed(
                   'colours_lost',
-                  `filaments not used: ${list(lost)}; not asked for: ${list(strange)}`,
+                  lost.length > 0 ? colours.join(', ') : `filaments not asked for: ${strange.join(', ')}`,
                 );
               }
             }
@@ -1133,6 +1138,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
             code: failure.code,
             exit_code: failure.exitCode,
             detail: failure.detail,
+            ...(error instanceof ProjectError && error.cause ? { err: error.cause } : {}),
           });
         } else {
           log.error('A slicing failed unexpectedly', { slicing: record.id, err: error });

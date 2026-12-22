@@ -76,6 +76,39 @@ def clean(source, model, user):
     return json.loads(said), seconds, f"{int(memory) / 2**20:.0f}M"
 
 
+def unit_like_the_bridge(folder, memory):
+    """The limits and the hardening of the bridge's unit, as systemd-run takes them, writing only to `folder`."""
+    with open(HERE + "/bridge.service.j2", encoding="utf-8") as file:
+        lines = file.read().split("[Service]")[1].split("[Install]")[0].splitlines()
+    kept = [line for line in lines
+            if re.match(r"(UMask|TasksMax|OOMPolicy|NoNewPrivileges|CapabilityBoundingSet|AmbientCapabilities|Protect\w+"
+                        r"|Private\w+|Restrict(?!art)\w+|LockPersonality|RemoveIPC|SystemCall\w+)=", line)]
+    kept += [f"ReadWritePaths={folder}", f"MemoryMax={memory}"]
+    return [part for line in kept for part in ("-p", line)]
+
+
+def read(user, names):
+    """Reads projects in one unit like the bridge's, then the largest in one whose memory runs out."""
+    folder = HERE + "/work/read"
+    os.mkdir(folder)
+    os.chown(folder, user.pw_uid, user.pw_gid)
+    good = True
+    for title, memory, more, chosen in (("as the bridge", "768M", [], names),
+                                        ("too little memory", "95M", ["-p", "MemorySwapMax=0"], names[-1:])):
+        done = subprocess.run(
+            ["systemd-run", "--wait", "--collect", "--pipe", "--quiet", "--unit=bruno-slicer-read-trial-copy",
+             f"--uid={user.pw_uid}", *unit_like_the_bridge(folder, memory), *more, "--", "/usr/bin/bash", "-c",
+             '/usr/bin/node --no-warnings "$@"; code=$?; '
+             'cd "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)" && echo "unit: peak $(($(cat memory.peak) >> 20)) MB, '
+             '$(grep "^oom_kill " memory.events)"; exit $code',
+             "bash", HERE + "/bridge/scripts/slicer-trial/read.mjs", folder,
+             *[f"{HERE}/read/{name}" for name in chosen]],
+            capture_output=True, text=True, timeout=900)
+        print(f"--- {title} ({memory}): exit {done.returncode}\n{done.stdout}{done.stderr[-1500:]}", flush=True)
+        good = good and done.returncode == 0
+    return good
+
+
 def trial(wrapper, user, group, name):
     job_id = "trial-" + re.sub(r"[^a-z0-9]", "-", name[:-4])
     work = f"{wrapper.WORK_DIR}/{job_id}"
@@ -130,6 +163,13 @@ def main():
     os.mkdir(wrapper.WORK_DIR, 0o755)
     os.symlink("/opt/bruno-bridge/current/node_modules", HERE + "/bridge/node_modules")
     good = True
+    names = sorted(os.listdir(HERE + "/read"), key=lambda n: os.path.getsize(f"{HERE}/read/{n}"))
+    if names:
+        why = busy()
+        if why:
+            print(f"stopped before reading: {why}")
+            return 2
+        good = read(user, names)
     for name in sorted(os.listdir(HERE + "/projects"), key=lambda n: os.path.getsize(f"{HERE}/projects/{n}")):
         why = busy()
         if why:

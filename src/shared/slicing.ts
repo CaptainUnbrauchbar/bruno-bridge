@@ -406,6 +406,9 @@ export const SLICING_WARNING_CODES = [
   'slicer_warning',
   'no_preview',
   'replaced_job_kept',
+  // For a 3MF project.
+  'objects_set_down',
+  'objects_arranged',
 ] as const;
 export type SlicingWarningCode = (typeof SLICING_WARNING_CODES)[number];
 
@@ -437,7 +440,8 @@ export const SlicingErrorSchema = z
         'upload), `project_too_large` (unpacked, or by its number of entries), `plate_missing` (several plates and ' +
         'none named), `plate_unknown_in_project`, `colours_missing` (a colour the plate uses has no filament; ' +
         '`detail` lists them), `materials_mixed`, `too_many_filaments`, `colours_lost` (OrcaSlicer’s result does ' +
-        'not use exactly the filaments given: nothing is queued)',
+        'not use exactly the filaments given: nothing is queued; `detail` lists the project’s colours that left ' +
+        'nothing in it, e.g. `2, 3`)',
     }),
     message: z.string().meta({ description: 'In the language of the request (or of the live connection)' }),
     detail: z.string().nullable().meta({
@@ -470,7 +474,9 @@ export const SlicingWarningSchema = z
         'built, the job is unaffected; `replaced_job_kept`: the job named by `replaces_job_id` was not deleted, ' +
         'the new job is in the queue beside it (`detail`: `released` – it was released meanwhile, `started` – ' +
         'it is on its way to the printer or printing, `ended`, or `other_request` – it belongs to another ' +
-        'request or to none)',
+        'request or to none); `objects_set_down`: an object of a 3MF project floated above the bed or reached ' +
+        'below it and was set onto it; `objects_arranged`: the author’s arrangement of the objects was given up, ' +
+        'because it does not fit the bed or left the prime tower no room',
     }),
     message: z.string(),
     detail: z.string().nullable(),

@@ -20,7 +20,7 @@ export type ExampleProject = {
 };
 
 /** SHA-256 over every example's bytes, one after the other in the order of the list. */
-export const EXAMPLE_PROJECTS_SHA256 = '4de51c2c76406f4143dc8e83614c1af6a252b3aeed07cbe939815d2073f32a0a';
+export const EXAMPLE_PROJECTS_SHA256 = '9f2e2331f9c47942ba96d348c5189116714925d4ea5cb15e416bec898c8791cd';
 
 // --- a ZIP archive without compression --------------------------------------------------------------------------------
 
@@ -153,6 +153,9 @@ const assembly = (id: number, parts: readonly (number | string)[]) =>
   );
 const item = (id: number, x: number, y: number, more = 'printable="1"') =>
   `<item objectid="${id}" transform="1 0 0 0 1 0 0 0 1 ${x} ${y} 0" ${more}/>`;
+
+const itemAt = (id: number, x: number, y: number, z: number) =>
+  `<item objectid="${id}" transform="1 0 0 0 1 0 0 0 1 ${x} ${y} ${z}"/>`;
 
 const model = (resources: readonly string[], items: readonly string[], more = 'unit="millimeter"') =>
   `${HEAD}<model ${more} xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" ` +
@@ -531,6 +534,89 @@ export const EXAMPLE_PROJECTS: readonly ExampleProject[] = [
           ]),
           [PROJECT_SETTINGS]: projectSettings(['#FFFFFF', '#1A1A1A']),
         },
+      ),
+  },
+  {
+    name: 'stacked.3mf',
+    about:
+      'A plain 3MF as CAD programs write it, a base and a knob standing on it as two objects: read as one object with two parts',
+    expect: { plates: [{ number: 1, objects: 1, colours: [1], negativeParts: 0 }] },
+    bytes: () =>
+      project(
+        model(
+          [block(1), object(2, box([-5, -5, 0], [5, 5, 15]))],
+          [item(1, 100, 100), itemAt(2, 100, 100, 20)],
+        ),
+      ),
+  },
+  {
+    name: 'floating.3mf',
+    about: 'A project with settings whose second object floats above the first: both stay, and it is said',
+    expect: { plates: [{ number: 1, objects: 2, colours: [1], negativeParts: 0 }] },
+    bytes: () =>
+      project(
+        model(
+          [block(1), assembly(2, [1]), rod(3), assembly(4, [3])],
+          [item(2, 100, 100), itemAt(4, 100, 100, 25)],
+        ),
+        {
+          [MODEL_SETTINGS]: settings([
+            objectSettings(2, [part(1, 'normal_part')]),
+            objectSettings(4, [part(3, 'normal_part')]),
+            plate(1, [
+              [2, 0],
+              [4, 0],
+            ]),
+          ]),
+        },
+      ),
+  },
+  {
+    name: 'empty-object.3mf',
+    about: 'A block beside an object without a triangle, which is left out',
+    expect: { plates: [{ number: 1, objects: 1, colours: [1], negativeParts: 0 }] },
+    bytes: () =>
+      project(
+        model(
+          [block(1), object(2, '<mesh><vertices></vertices><triangles></triangles></mesh>')],
+          [item(1, 100, 100), item(2, 160, 100)],
+        ),
+      ),
+  },
+  {
+    name: 'settings-case.3mf',
+    about: 'A block with a hole, its settings under a name in small letters: found all the same',
+    expect: { plates: [{ number: 1, objects: 1, colours: [1], negativeParts: 1 }] },
+    bytes: () =>
+      project(model([block(1), rod(2), assembly(3, [1, 2])], [item(3, 128, 128)]), {
+        [MODEL_SETTINGS.toLowerCase()]: settings([
+          objectSettings(3, [part(1, 'normal_part'), part(2, 'negative_part')]),
+          plate(1, [[3, 0]]),
+        ]),
+      }),
+  },
+  {
+    name: 'settings-mismatch.3mf',
+    about: 'Settings that name a cut-out the object does not have: refused, it would be printed filled',
+    expect: { error: 'project_invalid' },
+    bytes: () =>
+      project(model([block(1), rod(2), assembly(3, [1, 2])], [item(3, 128, 128)]), {
+        [MODEL_SETTINGS]: settings([
+          objectSettings(3, [part(1, 'normal_part'), part(7, 'negative_part')]),
+          plate(1, [[3, 0]]),
+        ]),
+      }),
+  },
+  {
+    name: 'support-below.3mf',
+    about: 'A plain 3MF with a support object two levels down: refused, it is nothing to print',
+    expect: { error: 'project_unsupported' },
+    bytes: () =>
+      project(
+        model(
+          [block(1), object(2, box(...ROD), 'support'), assembly(3, [1, 2]), assembly(4, [3])],
+          [item(4, 128, 128)],
+        ),
       ),
   },
 ];

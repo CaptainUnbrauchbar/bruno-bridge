@@ -481,8 +481,10 @@ export const de = {
       materials_mixed: 'Alle Filamente eines Drucks müssen aus demselben Material sein.',
       too_many_filaments:
         'Dieser Druck hat mehr Filamente, als das AMS Fächer hat. Gib mehreren Farben dasselbe Filament.',
-      colours_lost:
-        'Das geslicte Ergebnis benutzt nicht jedes gewählte Filament, deshalb kam es nicht in die Warteschlange: Eine Farbe wäre in einer anderen gedruckt worden. Wähl die Farben neu oder druck alles in einer Farbe.',
+      colours_lost: (colours: string | null) =>
+        colours === null
+          ? 'Das geslicte Ergebnis benutzt nicht genau die gewählten Filamente, deshalb kam es nicht in die Warteschlange: Eine Farbe wäre in einer anderen gedruckt worden. Wähl die Farben neu oder druck alles in einer Farbe.'
+          : `Von Farbe ${colours} des Projekts ist im geslicten Ergebnis nichts übrig, deshalb kam es nicht in die Warteschlange. Die bemalte Stelle ist zu klein zum Drucken, oder das Teil steckt in einem anderen. Wähl dafür dasselbe Filament wie für die Farbe daneben.`,
     },
     warnings: {
       filament_preset_fallback: (preset: string, used: string) =>
@@ -492,6 +494,10 @@ export const de = {
       slicer_warning: (text: string) => `OrcaSlicer warnt: ${text}`,
       no_preview:
         'Die Vorschau des Ergebnisses ließ sich nicht erzeugen. Der Auftrag selbst ist davon nicht betroffen.',
+      objects_set_down:
+        'Ein Objekt dieses Projekts stand nicht auf der Platte: Es schwebte darüber oder ragte nach unten hinaus. Es wurde auf die Platte gesetzt. Prüf die Vorschau vor dem Druck.',
+      objects_arranged:
+        'Die Objekte liegen anders als im Projekt: Die Anordnung passt nicht auf die Platte oder ließ dem Reinigungsturm keinen Platz.',
       replaced_job_kept: {
         released:
           'Das frühere Ergebnis wurde nicht ersetzt: Sein Auftrag wurde inzwischen zum Druck freigegeben. Der neue Auftrag steht daneben in der Warteschlange.',

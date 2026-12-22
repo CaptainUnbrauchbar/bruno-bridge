@@ -459,8 +459,11 @@ export const en = {
       materials_mixed: 'All filaments of a print have to be of the same material.',
       too_many_filaments:
         'This print has more filaments than the AMS has slots. Give several colours the same filament.',
-      colours_lost:
-        'The sliced result does not use every filament you chose, so it was not queued: a colour would have been printed in another one. Choose the colours again, or print it in one colour.',
+      /** `colours`: the project's numbers of those that left nothing in the result, when it is that. */
+      colours_lost: (colours: string | null) =>
+        colours === null
+          ? 'The sliced result does not use exactly the filaments you chose, so it was not queued: a colour would have been printed in another one. Choose the colours again, or print it in one colour.'
+          : `Colour ${colours} of the project left nothing in the sliced result, so it was not queued. The painted spot is too small to print, or the part is hidden inside another one. Choose the same filament for it as for the colour next to it.`,
     },
     /** What a finished slicing has to say, by the code the API names (`warnings[].code`). */
     warnings: {
@@ -470,6 +473,10 @@ export const en = {
         `The filament preset “${preset}” does not say which nozzle it is for, so it may be meant for another one. Check the result before printing, or name a preset for this nozzle on the filament type in the app.`,
       slicer_warning: (text: string) => `OrcaSlicer warns: ${text}`,
       no_preview: 'The preview of the result could not be built. The job itself is not affected.',
+      objects_set_down:
+        'An object of this project did not stand on the bed: it floated above it or reached below it. It was set onto the bed. Check the preview before printing.',
+      objects_arranged:
+        'The objects lie differently than in the project: the arrangement of its author does not fit the bed, or left no room for the prime tower.',
       replaced_job_kept: {
         released:
           'The earlier result was not replaced: its job has been released for printing meanwhile. The new job is in the queue beside it.',

@@ -15,12 +15,20 @@ export const PROJECT_LIMITS = {
   unpackedBytes: 400 * 1024 * 1024,
   /** Each of the two configs. */
   configBytes: 4 * 1024 * 1024,
+  /** A name; the longest of 61 real projects has 154 characters. */
+  nameChars: 255,
+  /** What else the directory says of an entry: its extra field and its comment. */
+  extraBytes: 4096,
 } as const;
 export type ProjectLimits = { [K in keyof typeof PROJECT_LIMITS]: number };
 
 export type Archive = {
   names(): string[];
   has(name: string): boolean;
+  /** An entry by its name in any case, as the archive writes it; two that differ only in that are refused. */
+  find(name: string): string | null;
+  /** The name of an entry as the archive holds it, for keeping: the text given may be cut from a large one. */
+  own(name: string): string;
   /** Unpacked, in bytes. */
   size(name: string): number;
   /** The entry's bytes as they are unpacked. A missing entry makes the project invalid. */
@@ -59,6 +67,10 @@ export async function openArchive(
       count += 1;
       if (count > limits.entries) throw tooLarge('too many files in the archive');
       if (entry.generalPurposeBitFlag & 1) throw invalid('the archive is encrypted');
+      // Before anything is kept of it: the directory alone could hold hundreds of megabytes of names.
+      if (entry.fileNameLength > limits.nameChars) throw invalid('a name in the archive is too long');
+      if (entry.extraFieldLength + entry.fileCommentLength > limits.extraBytes)
+        throw invalid('the directory of the archive says too much');
       const name = entry.fileName;
       // `yauzl` refuses `..`, a drive and a leading slash; a folder is an entry of its own and holds nothing.
       if (name.endsWith('/')) continue;
@@ -72,9 +84,15 @@ export async function openArchive(
     throw asProjectError(error);
   }
 
-  async function* read(name: string): AsyncIterable<Uint8Array> {
+  const own = (name: string): string => {
     const entry = entries.get(name);
     if (!entry) throw invalid('a file the project names is not in it');
+    return entry.fileName;
+  };
+
+  async function* read(name: string): AsyncIterable<Uint8Array> {
+    const entry = entries.get(own(name));
+    if (!entry) return;
     try {
       const stream = await zip.openReadStreamPromise(entry);
       try {
@@ -93,6 +111,12 @@ export async function openArchive(
   return {
     names: () => [...entries.keys()],
     has: (name) => entries.has(name),
+    find(name) {
+      const found = [...entries.keys()].filter((key) => key.toLowerCase() === name.toLowerCase());
+      if (found.length > 1) throw invalid('a file stands twice in the archive');
+      return found[0] ?? null;
+    },
+    own,
     size: (name) => entries.get(name)?.uncompressedSize ?? 0,
     read,
     async text(name) {
