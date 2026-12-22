@@ -694,6 +694,10 @@ when they need it. Read the section of the area you change; keep it current in t
   - **It touches neither a print nor the queue:** it hooks into nothing, but looks every 2 s at the newest print record
     and the printer's state in memory; one picture at a time, given up after 10 s; every failure ends in one log line
     until it changes. Below 5 GiB of free disk it writes nothing, because the database lies on the same disk.
+  - **Cost,** measured on the server on 2026-12-22 with the printer at rest and nobody watching: 0.8 s and 0.14 s of
+    processor time per picture in go2rtc, 125 to 155 KB each. Every 30 s that is about 0.5 % of one core and 20 MB per
+    hour of printing, so 10 GiB hold about 500 hours. A stream held open for the whole print, read by an `ffmpeg` of
+    our own, took 4 % of a core in go2rtc alone. Not measured during a print.
   - The replay of a recording has no print records and so no stills.
 - Device page (`orca-device-tab-page`, done 2026-12-18): `GET /device` serves a read-only page with the camera
   and the print status for OrcaSlicer's Device tab. In OrcaSlicer 2.5.4 a Bambu printer preset with a third-party
