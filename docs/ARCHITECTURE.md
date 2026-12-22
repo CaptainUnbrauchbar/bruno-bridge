@@ -3745,8 +3745,9 @@ when they need it. Read the section of the area you change; keep it current in t
     - **A process of its own** (`process.ts`, its entry `main.ts`) does the reading and writing, so that no file can
       hold up or end the bridge: one at a time, a heap of 192 MB, three minutes, none of the bridge's environment, a
       lower priority (nice 10), and the first the kernel ends when the unit's memory runs out (`oom_score_adj`, and
-      `OOMPolicy=continue` in the unit). Too much time or memory is `project_too_large`, any other crash
-      `project_invalid` with its cause in the log; a cancel or the bridge's stop kills it at once, and it ends by itself
+      `OOMPolicy=continue` in the unit). Too much time or memory is `project_too_large`, a stop signal from outside
+      (systemd tells every process of the unit at once) `interrupted`, any other crash `project_invalid` with its cause
+      in the log; a cancel or the bridge's stop kills it at once, and it ends by itself
       when the bridge is gone. No worker thread: Node ends the whole process for some ways of running out of memory in
       one (4 of 10 tried).
     - **Limits** (`PROJECT_LIMITS`, checked on the archive's directory before anything is unpacked): 2000 entries, names

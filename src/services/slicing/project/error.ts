@@ -27,6 +27,17 @@ export class ProjectError extends Error {
   }
 }
 
+/**
+ * The process that reads the project was told to stop, not by the bridge's own cancel: systemd tells every process of
+ * the unit at once, so this one may be gone before the bridge's stop has reached the slicing. No fault of the file.
+ */
+export class ReadingStopped extends Error {
+  constructor() {
+    super('the process that reads the project was told to stop');
+    this.name = 'ReadingStopped';
+  }
+}
+
 export const invalid = (detail: string) => new ProjectError('project_invalid', detail);
 export const unsupported = (detail: string) => new ProjectError('project_unsupported', detail);
 export const tooLarge = (detail: string) => new ProjectError('project_too_large', detail);

@@ -98,7 +98,7 @@ import {
   readPresetLibrary,
   type PresetFile,
 } from './presets.ts';
-import { ProjectError } from './project/error.ts';
+import { ProjectError, ReadingStopped } from './project/error.ts';
 import { copyInProcess, filamentsOfPlate, type CopyResult } from './project/process.ts';
 import { buildPreview, PreviewAbortedError, type PreviewBuilder } from './preview.ts';
 import { stlKindOfFile } from './stl.ts';
@@ -1120,7 +1120,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         log.info('A slicing was cancelled', { slicing: record.id });
       } else {
         const failed =
-          reason !== null
+          reason !== null || error instanceof ReadingStopped
             ? new Failed('interrupted')
             : error instanceof Failed
               ? error

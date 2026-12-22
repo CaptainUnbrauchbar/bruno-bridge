@@ -49,7 +49,7 @@ import {
   type SlicingNozzleState,
   type StartSlicingBody,
 } from '../../src/shared/slicing.ts';
-import { ProjectError } from '../../src/services/slicing/project/error.ts';
+import { ProjectError, ReadingStopped } from '../../src/services/slicing/project/error.ts';
 import { writeCleanCopy } from '../../src/services/slicing/project/copy.ts';
 import { EXAMPLE_PROJECTS, exampleProject } from '../../src/shared/example-projects.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
@@ -2098,6 +2098,13 @@ describe('a 3MF project', () => {
     expect(await sliced(project('cut-out.3mf'))).toMatchObject({
       status: 'failed',
       error: { code: 'project_too_large', detail: 'too long' },
+    });
+
+    // systemd stops the reading process with the bridge, before the bridge's own stop reaches the slicing.
+    service = create({ copyProject: () => Promise.reject(new ReadingStopped()) });
+    expect(await sliced(project('cut-out.3mf'))).toMatchObject({
+      status: 'failed',
+      error: { code: 'interrupted', detail: null },
     });
     expect(mock.runs()).toEqual([]);
   });

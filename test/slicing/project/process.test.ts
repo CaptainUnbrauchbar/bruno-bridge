@@ -11,6 +11,7 @@ import {
   copyInProcess,
   filamentsOfPlate,
   PROCESS_LIMITS,
+  silentEnd,
   type CopyInput,
 } from '../../../src/services/slicing/project/process.ts';
 import { exampleProject } from '../../../src/shared/example-projects.ts';
@@ -88,6 +89,19 @@ describe('the process that reads a project', { timeout: 60_000 }, () => {
       code: 'project_too_large',
       detail: 'reading the project took too much memory',
     });
+  });
+
+  it('says of an end without a word whether it was stopped, ran out of memory or broke', () => {
+    expect(silentEnd(null, 'SIGTERM')).toMatchObject({ name: 'ReadingStopped' });
+    expect(silentEnd(null, 'SIGINT')).toMatchObject({ name: 'ReadingStopped' });
+    for (const [code, killed] of [
+      [null, 'SIGABRT'],
+      [null, 'SIGKILL'],
+      [134, null],
+    ] as const)
+      expect(silentEnd(code, killed)).toMatchObject({ code: 'project_too_large' });
+    expect(silentEnd(1, null)).toMatchObject({ code: 'project_invalid' });
+    expect(silentEnd(null, 'SIGSEGV')).toMatchObject({ code: 'project_invalid' });
   });
 
   it('is killed at a cancel, and not started after one', async () => {

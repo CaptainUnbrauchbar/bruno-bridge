@@ -10,7 +10,7 @@ import { setPriority } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { CleanCopy, ColourMap } from './copy.ts';
 import type { Turn } from './matrix.ts';
-import { ProjectError, tooLarge, type ProjectErrorCode } from './error.ts';
+import { ProjectError, ReadingStopped, tooLarge, type ProjectErrorCode } from './error.ts';
 
 export const PROCESS_LIMITS = {
   /**
@@ -84,9 +84,18 @@ function yieldToOthers(pid: number) {
   }
 }
 
+/** Why that process ended without a word. */
+export function silentEnd(code: number | null, killed: NodeJS.Signals | null): Error {
+  if (killed === 'SIGTERM' || killed === 'SIGINT') return new ReadingStopped();
+  // V8 aborts when the heap is full (Windows says that as 134), and the kernel kills it for the memory of the unit.
+  if (killed === 'SIGABRT' || killed === 'SIGKILL' || code === 134)
+    return tooLarge('reading the project took too much memory');
+  return new ProjectError('project_invalid', 'the project cannot be read', { code, signal: killed });
+}
+
 /**
- * `writeCleanCopy` in that process. Rejects with a `ProjectError`, with an `Error` for a fault of the disk, or with
- * the signal's reason; the process has ended in every case.
+ * `writeCleanCopy` in that process. Rejects with a `ProjectError`, with `ReadingStopped`, with an `Error` for a fault
+ * of the disk, or with the signal's reason; the process has ended in every case.
  */
 export function copyInProcess(
   input: CopyInput,
@@ -135,11 +144,7 @@ export function copyInProcess(
         if (answer?.broken.disk) return reject(new Error(answer.broken.message));
         if (answer)
           return reject(new ProjectError('project_invalid', 'the project cannot be read', answer.broken));
-        // Without a word: V8 aborts when the heap is full (Windows says that as 134), and the kernel kills it for the
-        // memory of the unit.
-        if (killed === 'SIGABRT' || killed === 'SIGKILL' || code === 134)
-          return reject(tooLarge('reading the project took too much memory'));
-        reject(new ProjectError('project_invalid', 'the project cannot be read', { code, signal: killed }));
+        reject(silentEnd(code, killed));
       }),
     );
     child.send(input, () => {});
