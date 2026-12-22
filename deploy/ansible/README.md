@@ -505,6 +505,12 @@ the main repository.
   - While the printer is off/unreachable: turns off via `kiosk_off_mode: wlr-randr` (lowers brightness to 0,
     disables the Wayland HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends
     VCP `0xD6` standby; alternatives `ddc-dpms` and `ddc-zero`).
+  **While somebody watches the printer's camera who is no admin**, the display only dims: it stays `dimmed` instead of
+  going to `standby` or `off`, also past the standby limit and with the printer off, and comes up to `dimmed` when it
+  was asleep (the daemon started meanwhile, say). The bridge says who watches (`camera_viewers` on the live WebSocket;
+  the daemon reads `admin` and logs no name). After the last of them left, the `kiosk_idle_off_seconds` run from there.
+  When the bridge is gone the rule holds for another 60 s. Only admins watching: as always.
+
   Switching the printer off during `standby` or on during `off` transitions immediately. After
   `kiosk_idle_standby_max_seconds` (`3600`, 1 h; `0` = no limit) in `standby` the display turns off the same way
   even while the printer is reachable (backlight, image retention); from there only a touch or a wake event
@@ -528,7 +534,9 @@ the main repository.
   snapshots; a tag a person held to the NFC reader (`kiosk_wake_on_nfc_tag`, its `nfc` messages with
   `already_on_reader` `false` and `back_on_reader` `false` – or the reader empty for 1.5 s before it (`empty_ms`): the
   reader at the printer hangs at an angle, so a tag is tapped, taken away and tapped again –; a tag that lay there
-  when the reader came up or one the reader lost for a moment wakes nothing); a new job in the queue
+  when the reader came up or one the reader lost for a moment wakes nothing); somebody, admin or not, who starts watching
+  the camera (`kiosk_wake_on_camera_viewer`: a reconnect, another quality, a reloaded page within 60 s, or a restart of
+  the bridge, the proxy or the daemon while they watch is no new start); a new job in the queue
   (`kiosk_wake_on_new_job`: the WebSocket says nothing about the queue, so the daemon asks `GET /api/queue` through
   the proxy every `kiosk_wake_queue_poll_seconds`, `15`, at least `10` – `/panel`'s own rate – and only while the
   printer is reachable). Transitions only, never levels: the daemon compares with the last printer state it knew
@@ -540,8 +548,9 @@ the main repository.
   off, and a job that came meanwhile wakes the display at the first check after the printer is back. **One wake per
   kind in 10 minutes:** an event of a kind that woke the display less long ago neither wakes it nor restarts its dim
   timer, so a flapping printer state, a queue that keeps growing or a flaky source cannot keep the display on. A tag
-  held to the reader is the exception: someone stands at the panel, so every tap wakes the display and restarts its
-  timers, as a touch does (logged only when the display was not active). **Holds of `/panel`:** while the page shows
+  held to the reader is one exception: someone stands at the panel, so every tap wakes the display and restarts its
+  timers, as a touch does (logged only when the display was not active). Somebody who starts watching is the other: every
+  new start wakes it. **Holds of `/panel`:** while the page shows
   the NFC link sheet or an open load window (waiting, reading or writing) it posts `POST /kiosk/hold`
   (`{ "seconds": 30 }`) to the proxy every 10 s, and the proxy passes each on to the daemon over `GET /kiosk/holds`
   (Server-Sent Events, loopback only, nothing kept): the display stays active for the hold's seconds – no dimming,
@@ -574,7 +583,7 @@ Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_output_
 `kiosk_brightness_dim` (24), `kiosk_brightness_standby` (10), `kiosk_off_mode` (`wlr-randr`),
 `kiosk_standby_image`, `kiosk_idle_input_match` (`Waveshare`), `kiosk_wake_on_events`,
 `kiosk_wake_on_print_finished`, `kiosk_wake_on_print_failed`, `kiosk_wake_on_print_paused`, `kiosk_wake_on_nfc_tag`,
-`kiosk_wake_on_new_job` (all `true`), `kiosk_wake_queue_poll_seconds` (15), `kiosk_hdmi_settle_ms` (1500), `kiosk_user`,
+`kiosk_wake_on_camera_viewer`, `kiosk_wake_on_new_job` (all `true`), `kiosk_wake_queue_poll_seconds` (15), `kiosk_hdmi_settle_ms` (1500), `kiosk_user`,
 `kiosk_chromium_policies`, `kiosk_packages` and the paths. **The scale:** the 1280x800 panel at 1.5 gives
 about 853x533 CSS pixels ("like a tablet"). Change it with `ansible-playbook site.yml --tags kiosk -e kiosk_scale=1.25`
 (or in the defaults), which restarts Chromium. It is Chromium's page zoom, which `session.sh` writes into the kiosk

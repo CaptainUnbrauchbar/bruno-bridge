@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CAMERA_STALL_MS,
   CAMERA_START_MS,
@@ -6,6 +6,7 @@ import {
   cameraIdleWord,
   cameraRetryDelay,
   cameraStalled,
+  createCameraViewing,
   checkVersion,
   cssColor,
   expectedEnd,
@@ -294,5 +295,72 @@ describe('the recovery of the camera', () => {
     playing = false;
     phase = 'idle';
     expect(step()).toBe('wait');
+  });
+});
+
+describe('what the page says of its live picture', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-22T14:00:00Z') });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup(answer: () => Promise<unknown> = async () => null) {
+    const reports: { viewer_id: string; watching_seconds: number }[] = [];
+    const ended: string[] = [];
+    let ids = 0;
+    const viewing = createCameraViewing({
+      report: (details) => {
+        reports.push(details);
+        return answer();
+      },
+      end: ({ viewer_id }) => ended.push(viewer_id),
+      newId: () => `picture-${(ids += 1)}`,
+    });
+    return { viewing, reports, ended };
+  }
+
+  it('is reported at once and every 15 s while it plays, and ended when it stops', () => {
+    const { viewing, reports, ended } = setup();
+    expect(viewing.details()).toEqual({ viewer_id: 'picture-1', watching_seconds: 0 });
+    expect(reports).toEqual([]);
+    vi.advanceTimersByTime(2_000);
+    viewing.playing();
+    viewing.playing();
+    vi.advanceTimersByTime(30_000);
+    expect(reports).toEqual([2, 17, 32].map((s) => ({ viewer_id: 'picture-1', watching_seconds: s })));
+    viewing.stopped();
+    viewing.stopped();
+    vi.advanceTimersByTime(60_000);
+    expect(reports).toHaveLength(3);
+    expect(ended).toEqual(['picture-1']);
+  });
+
+  it('gets a new id after a stop, but watches on when it is back within a minute', () => {
+    const { viewing } = setup();
+    viewing.playing();
+    vi.advanceTimersByTime(300_000);
+    viewing.stopped();
+    vi.advanceTimersByTime(20_000);
+    expect(viewing.details()).toEqual({ viewer_id: 'picture-2', watching_seconds: 320 });
+    viewing.stopped();
+    vi.advanceTimersByTime(61_000);
+    expect(viewing.details()).toEqual({ viewer_id: 'picture-3', watching_seconds: 0 });
+  });
+
+  it('is not reported again to a bridge that does not know it, but after any other failure', async () => {
+    let status = 503;
+    const { viewing, reports, ended } = setup(() =>
+      Promise.reject(Object.assign(new Error('no'), { status })),
+    );
+    viewing.playing();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(reports).toHaveLength(2);
+    status = 404;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reports).toHaveLength(3);
+    viewing.stopped();
+    expect(ended).toEqual([]);
   });
 });

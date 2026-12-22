@@ -21,7 +21,8 @@
 //     right, shows the power; a tap opens the plug sheet, which switches the printer off on a hold of 2 s (10 s as
 //     the emergency stop while it prints), disabled with the reason whenever the bridge would refuse the off.
 //   - The top bar names the printer without its state (the queue column shows that) and carries the plate type,
-//     the chamber light and the plug; the AMS card's head has a refresh button for the spool copy
+//     the chamber light, who watches the printer's camera (a badge with their number, only while somebody does; a tap
+//     unfolds the names; `GET /api/camera/viewers`, live `camera_viewers` messages) and the plug; the AMS card's head has a refresh button for the spool copy
 //     (`POST /api/app-access/refresh`).
 //
 // Display idle standby & low-power sleep:
@@ -100,6 +101,7 @@ import {
   plugSwitchFailure,
   plugReading,
   plugSheet,
+  viewersView,
   plugWentOn,
   PLUG_HOLD_MS,
   holdHintText,
@@ -408,6 +410,11 @@ let plugLoaded = false;
 /** When the panel saw the plug go on (`Date.now()`), for the "starting" view; `null` when it did not. */
 let plugOnSinceMs = null;
 let plugSheetOpen = false;
+/** Who watches the printer's camera, as the bridge tells it; empty while nobody does. */
+let latestViewers = [];
+/** When that list was last known to be right (`Date.now()`): the live feed went down, or a poll read it. */
+let viewersKnownMs = 0;
+let viewersOpen = false;
 /** The bridge's text of the last switch that failed, shown in the plug sheet or the off view; `null` when none. */
 let plugFailure = null;
 /** The change of a job's "Power off after the print" under way: `{ jobId, value }`, or `null`. */
@@ -598,7 +605,10 @@ function scheduleWakeShield() {
   const totalOffSeconds = idleConfig.offSeconds > 0 ? idleConfig.dimSeconds + idleConfig.offSeconds : 0;
   if (totalOffSeconds <= 0) return;
   offTimer = setTimeout(() => {
-    if (!kioskIdleManaged) coverWithShield();
+    if (kioskIdleManaged) return;
+    // As the kiosk helper has it: while somebody who is no admin watches the camera the panel stays in sight.
+    if (viewersView(latestViewers, t, lang, new Date())?.guest) scheduleWakeShield();
+    else coverWithShield();
   }, totalOffSeconds * 1000);
 }
 
@@ -951,6 +961,13 @@ function renderTopbar(snapshot, queue, mode = derivePanelMode(snapshot, queue, c
   const reachable = Boolean(snapshot?.connection?.reachable);
   lightBtn.setAttribute('aria-pressed', snapshot?.chamber_light === true ? 'true' : 'false');
   lightBtn.disabled = stopped || !reachable || busy.light;
+
+  // Who watches the camera: only there while somebody does.
+  const viewers = viewersView(latestViewers, t, lang, new Date());
+  $('btn-viewers').hidden = viewers === null;
+  $('viewers-count').textContent = viewers?.count ?? '';
+  $('btn-viewers').setAttribute('aria-label', viewers?.label ?? t.viewersTitle);
+  renderViewers(viewers);
 
   // The plug's button at the very right: the power while on, "plug offline" muted; a tap opens its sheet.
   const reading = plugReading(latestPlug, t, lang);
@@ -3410,6 +3427,8 @@ function closeModals() {
   plugSheetOpen = false;
   plugFailure = null;
   $('modal-plug').hidden = true;
+  viewersOpen = false;
+  $('modal-viewers').hidden = true;
   tagSheet = null;
   $('modal-tag').hidden = true;
 }
@@ -3488,6 +3507,32 @@ function renderPlugModal(mode) {
       : holdHintText(PLUG_HOLD_MS, t, lang);
 }
 
+/** The names under the badge, while it is unfolded; it folds up by itself when the last one has left. */
+function renderViewers(view) {
+  if (view === null) viewersOpen = false;
+  const modal = $('modal-viewers');
+  modal.hidden = !viewersOpen;
+  if (!viewersOpen) return;
+  // Right under the badge, its right edge at the badge's (which stands left of the buttons).
+  const badge = $('btn-viewers').getBoundingClientRect();
+  modal.style.setProperty('--right', `${Math.round(document.documentElement.clientWidth - badge.right)}px`);
+  modal.style.setProperty('--top', `${Math.round(badge.bottom + 6)}px`);
+  $('mv-list').replaceChildren(
+    ...view.rows.map((row) => {
+      const item = document.createElement('li');
+      item.className = 'viewer';
+      const name = document.createElement('span');
+      name.className = 'viewer-name';
+      name.textContent = row.name;
+      const since = document.createElement('span');
+      since.className = 'viewer-since mono';
+      since.textContent = row.since;
+      item.append(name, since);
+      return item;
+    }),
+  );
+}
+
 function closePlugSheet() {
   plugSheetOpen = false;
   plugFailure = null;
@@ -3495,6 +3540,9 @@ function closePlugSheet() {
 }
 
 // --- actions --------------------------------------------------------------------------------------------------
+
+/** For how long the last known viewers of the camera are shown while the bridge is away, as the kiosk helper has it. */
+const VIEWERS_KEEP_MS = 60_000;
 
 /** How long the panel waits for a switch's answer: the bridge waits up to 5 s for the plug to follow. */
 const PLUG_SWITCH_TIMEOUT_MS = 12_000;
@@ -3522,6 +3570,24 @@ async function refreshPlug() {
       plugLoaded = true;
       renderAll();
     }
+  }
+}
+
+/** Takes the list of who watches the camera (`GET /api/camera/viewers`, the live `camera_viewers` message). */
+function applyViewers(viewers) {
+  latestViewers = Array.isArray(viewers) ? viewers : [];
+  viewersKnownMs = Date.now();
+  renderAll();
+}
+
+/** Reads the list while the panel polls; one that cannot be read for VIEWERS_KEEP_MS says nothing any more. */
+async function refreshViewers() {
+  if (stopped) return;
+  try {
+    applyViewers((await apiRequest('/api/camera/viewers'))?.viewers);
+  } catch (error) {
+    if (refusal(error)) return;
+    if (latestViewers.length > 0 && Date.now() - viewersKnownMs > VIEWERS_KEEP_MS) applyViewers([]);
   }
 }
 
@@ -4509,6 +4575,15 @@ $('btn-plug-close').addEventListener('click', () => closePlugSheet());
 $('modal-plug').addEventListener('click', (event) => {
   if (event.target === $('modal-plug') && busy.plug === null) closePlugSheet();
 });
+$('btn-viewers').addEventListener('click', () => {
+  viewersOpen = true;
+  renderAll();
+});
+// A tap anywhere: the backdrop takes it, so it only folds the names up.
+$('modal-viewers').addEventListener('click', () => {
+  viewersOpen = false;
+  renderAll();
+});
 $('btn-pause-resume').addEventListener('click', () => void togglePauseResume());
 $('btn-ignore').addEventListener('click', () => void ignoreWarningPause());
 
@@ -4601,6 +4676,8 @@ async function pollLoop(generation) {
         renderAll();
       }
     }
+    // Nor `camera_viewers` messages; also asked while the bridge is down, to forget them in time.
+    if (current()) void refreshViewers();
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
 }
@@ -4629,6 +4706,8 @@ function scheduleReconnect() {
 function feedDown() {
   const socket = feed.socket;
   feed.socket = null;
+  // Right until now: the live feed told every change.
+  if (feed.live) viewersKnownMs = Date.now();
   feed.live = false;
   if (socket) {
     socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
@@ -4666,6 +4745,10 @@ async function connectFeed() {
     }
     if (message.type === 'plug') {
       applyPlug(message.plug);
+      return;
+    }
+    if (message.type === 'camera_viewers') {
+      applyViewers(message.viewers);
       return;
     }
     if (message.type === 'nfc') {

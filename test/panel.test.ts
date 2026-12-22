@@ -151,13 +151,14 @@ describe('the touch-panel page (/panel, AP-45)', () => {
     expect(script).not.toContain("$('printer-state')");
   });
 
-  it('calls only API endpoints that the panel token is allowed to use, and no camera endpoint', () => {
+  it('calls only API endpoints that the panel token is allowed to use, and shows no camera picture', () => {
     const script = readFileSync(new URL('../public/panel/panel.js', import.meta.url), 'utf8');
     const paths = [...script.matchAll(/['"`](\/api\/[^'"`]+)['"`]/g)].map((m) => m[1] as string);
 
     expect(paths.length).toBeGreaterThan(0);
     for (const path of paths) {
-      expect(path).not.toContain('/camera');
+      // Of the camera only who watches it (the badge in the top bar), never the picture.
+      if (path !== '/api/camera/viewers') expect(path).not.toContain('/camera');
       expect(path).not.toContain('/speed');
       expect(path).not.toContain('/files/');
       expect(path).not.toContain('/gcode');

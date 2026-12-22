@@ -750,6 +750,7 @@ describe('kiosk wake events: the detector (transitions, never levels)', () => {
       'print_paused',
       'nfc_tag',
       'new_job',
+      'camera_viewer',
     ]);
     const all = { enabled: [...WAKE_EVENT_KINDS], invalid: [] };
     expect(parseWakeSwitches({})).toEqual(all);
@@ -761,11 +762,11 @@ describe('kiosk wake events: the detector (transitions, never levels)', () => {
         KIOSK_WAKE_ON_NEW_JOB: 'false',
         KIOSK_WAKE_ON_PRINT_PAUSED: '0',
       }),
-    ).toEqual({ enabled: ['print_finished', 'print_failed', 'nfc_tag'], invalid: [] });
+    ).toEqual({ enabled: ['print_finished', 'print_failed', 'nfc_tag', 'camera_viewer'], invalid: [] });
     // Ansible renders True/False; a blank value means the default.
     expect(
       parseWakeSwitches({ KIOSK_WAKE_ON_NFC_TAG: 'False', KIOSK_WAKE_ON_PRINT_FAILED: ' ' }).enabled,
-    ).toEqual(['print_finished', 'print_failed', 'print_paused', 'new_job']);
+    ).toEqual(['print_finished', 'print_failed', 'print_paused', 'new_job', 'camera_viewer']);
     // A value that is no boolean is reported (the daemon then refuses to start), also while the feature is off.
     expect(parseWakeSwitches({ KIOSK_WAKE_ON_EVENTS: 'off', KIOSK_WAKE_ON_PRINT_FINISHED: 'maybe' })).toEqual(
       {

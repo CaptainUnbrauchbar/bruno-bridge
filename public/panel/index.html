@@ -31,6 +31,18 @@
         </div>
 
         <div class="topbar-actions">
+          <!-- Who watches the printer's camera: only there while somebody does, left of the buttons that always stand
+               here, so none of them moves. A tap unfolds the names (#modal-viewers). -->
+          <button class="plug-btn" id="btn-viewers" type="button" aria-haspopup="dialog" hidden>
+            <svg class="i plug-btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"></path>
+              <circle cx="12" cy="12" r="2.75"></circle>
+            </svg>
+            <span class="plug-btn-val mono" id="viewers-count"></span>
+            <svg class="i plug-btn-more" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 9 6 6 6-6"></path>
+            </svg>
+          </button>
           <button class="btn btn-secondary plate-btn" id="btn-plate-type" type="button">
             <span class="lbl" data-t="plateButtonLabel">Plate</span>
             <span class="plate-btn-val" id="plate-type-value"></span>
@@ -399,6 +411,21 @@
             <span class="hold-hint" id="power-off-hold-hint">hold for 2 s</span>
           </button>
         </div>
+      </div>
+    </div>
+
+    <!-- Who watches the camera, unfolded under its button; a tap anywhere else folds it up again -->
+    <div
+      class="modal-backdrop viewers-backdrop"
+      id="modal-viewers"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mv-title"
+      hidden
+    >
+      <div class="card modal-box viewers-box">
+        <h2 class="lbl viewers-title" id="mv-title" data-t="viewersTitle">Watching the camera</h2>
+        <ul class="viewers-list" id="mv-list"></ul>
       </div>
     </div>
 
