@@ -214,7 +214,13 @@ when they need it. Read the section of the area you change; keep it current in t
   now always `name: unknown` with the code ("Unknown mode (1)"): the P2S sent 1 in every recorded report, idle and
   printing alike, so the recordings cannot confirm ha-bambulab's names (0 cooling, 1 heating). The names are ready
   in `model.ts` and are switched on once someone has read the mode on the printer's screen while the snapshot shows
-  1 (to-do `snapshot-fans-airduct-recording`). `update` – `{ running, module }`, the **firmware update** of the printer
+  1 (to-do `snapshot-fans-airduct-recording`). `camera_checks` – `{ spaghetti_detector, print_halt,
+  halt_print_sensitivity, printing_monitor, first_layer_inspector, buildplate_marker_detector }`, the switches of the
+  printer's own **camera checks** as `print.xcam` names them (`decodeCameraChecks`, AP-48), each `null` when the report
+  leaves it out and the whole `null` for a printer that reports none; all on and `medium` in every recording. Read
+  only: the bridge never sends `xcam_control_set`, the switches are changed at the printer's screen; the app warns when
+  the spaghetti detector or its pause is off. `xcam.cfg` is not decoded until docs/DETECTION_TESTS.md, test 1, says what
+  its bits mean. `update` – `{ running, module }`, the **firmware update** of the printer
   or an AMS from `print.upgrade_state` (`decodeUpdate` in `model.ts`; added for the plug's safety, below): `running` is
   true while `dis_state` is 2 or `status` is set and none of `IDLE`, `*_SUCCESS` or a name with `FAIL` in it –
   `DOWNLOADING`, `FLASHING`, `UPGRADE_REQUEST`, anything unseen: unsure counts as running –, false when it says so, `null`
@@ -700,6 +706,29 @@ when they need it. Read the section of the area you change; keep it current in t
 
   Tested in `test/camera/viewers.test.ts` and, through the real `src/index.ts` with a fake app, a fake go2rtc, the
   kiosk proxy and `display-idle.mjs`, in `test/camera/viewers-entry.test.ts`.
+- **Stills of prints** (AP-48; the owner's decision of 2026-12-22): while a print runs the bridge saves pictures of the
+  camera, so that the printer's failure detection, or another one, can be judged on real prints, good and failed ones.
+  `src/services/stills/service.ts` (no Hono, no route), the picture from go2rtc's `/api/frame.jpeg` of the 1080p stream
+  (`src/adapters/camera/still.ts`; go2rtc opens the camera for it when nobody watches).
+  - **On this server only:** `DATA_DIR/stills/`, folder 0700 and files 0600 of the bridge's account. No route serves
+    them, nothing sends them to the app or elsewhere, and the backup role copies the database alone.
+  - **What:** `<start>_print-<record>_<job-<job> | screen>/<time>.jpg` (UTC) every `PRINT_STILLS_SECONDS` (30) while the
+    state is `printing`, one picture when the print pauses (not more: someone may stand at the open printer) and one
+    when it has ended. `events.ndjson` beside them has a line for every change of the state, `print_error` and the HMS
+    codes with the layer, and at the end the record's `result` and `failure_reason`. **Which prints failed** is in the
+    print records, by the number in the folder's name: `result`, `failure_reason` and, for a print that finished badly,
+    the `outcome` `bad` a person gives with the plate confirmation (`GET /api/history`); records outlive the pictures.
+  - **How long:** 30 days from the print's beginning (`STILLS.maxAgeMs`, fixed), above `PRINT_STILLS_MAX_GIB` (10) the
+    oldest prints first, never the running one; the clean-up runs at the start and hourly, also with
+    `PRINT_STILLS=false`, and removes only folders of that form.
+  - **It touches neither a print nor the queue:** it hooks into nothing, but looks every 2 s at the newest print record
+    and the printer's state in memory; one picture at a time, given up after 10 s; every failure ends in one log line
+    until it changes. Below 5 GiB of free disk it writes nothing, because the database lies on the same disk.
+  - **Cost,** measured on the server on 2026-12-22 with the printer at rest and nobody watching: 0.8 s and 0.14 s of
+    processor time per picture in go2rtc, 125 to 155 KB each. Every 30 s that is about 0.5 % of one core and 20 MB per
+    hour of printing, so 10 GiB hold about 500 hours. A stream held open for the whole print, read by an `ffmpeg` of
+    our own, took 4 % of a core in go2rtc alone. Not measured during a print.
+  - The replay of a recording has no print records and so no stills.
 - Device page (`orca-device-tab-page`, done 2026-12-18): `GET /device` serves a read-only page with the camera
   and the print status for OrcaSlicer's Device tab. In OrcaSlicer 2.5.4 a Bambu printer preset with a third-party
   print host turns the Device tab into a web view (WebView2 on Windows) of the host's "Device UI" URL
