@@ -27,6 +27,7 @@ import { LiveTicketSchema, PRINTER_LIVE_PATH, PrinterLiveMessageSchema } from '.
 import { PrinterSnapshotSchema } from '../shared/printer.ts';
 import type { Role } from '../shared/roles.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
+import { VIEWER_LIST_ROLES } from './camera.ts';
 import { QUEUE_ROLES } from './jobs.ts';
 import { RUNOUT_ROLES } from './runout.ts';
 import { SLICING_ROLES } from './slicing.ts';
@@ -65,6 +66,8 @@ const QUEUE_READERS: readonly Role[] = QUEUE_ROLES;
 const PLUG_READERS: readonly Role[] = PLUG_ROLES;
 /** Who gets the `runout` messages on the live WebSocket: the kinds `GET /api/runout` is open to. */
 const RUNOUT_READERS: readonly Role[] = RUNOUT_ROLES;
+/** Who gets the `camera_viewers` messages on the live WebSocket: the kinds `GET /api/camera/viewers` is open to. */
+const VIEWER_LIST_READERS: readonly Role[] = VIEWER_LIST_ROLES;
 /** Who gets the `slicing` messages on the live WebSocket: the kinds `GET /api/slicings` is open to. */
 const SLICING_READERS: readonly Role[] = SLICING_ROLES;
 
@@ -150,7 +153,9 @@ export function printerRoutes({
         'panel `{"type":"plug","plug":{…}}` with the plug right after that and then whenever `GET /api/plug` would ' +
         'answer something else, at most one per second; for the admin `{"type":"slicing","slicing":{…}}` at ' +
         'every change of a slicing on the server (`GET /api/slicings/{id}`), and right after that when the ' +
-        'connection opens while one is under way. ' +
+        'connection opens while one is under way; on a bridge with a camera, for the admin and the panel ' +
+        '`{"type":"camera_viewers","viewers":[…]}` with everybody who watches it when the connection opens and then ' +
+        'at every change (`GET /api/camera/viewers`). ' +
         'Ignore a ' +
         '`type` you do not know. The bridge pings every 30 s and drops a client that does not answer; it expects ' +
         'no messages and closes the connection for one over 4 KiB (1009). Close codes: 1001 the bridge stops, ' +
@@ -185,6 +190,7 @@ export function printerRoutes({
       const plug = PLUG_READERS.includes(c.get('role'));
       const runout = RUNOUT_READERS.includes(c.get('role'));
       const slicing = SLICING_READERS.includes(c.get('role'));
+      const viewers = VIEWER_LIST_READERS.includes(c.get('role'));
       // A browser's handshake carries the browser's languages, not the page's: the ticket's language first.
       const language = c.get('ticketLanguage') ?? requestLanguage(c, defaultLanguage);
 
@@ -203,7 +209,7 @@ export function printerRoutes({
                 terminate: () => socket.terminate(),
                 buffered: () => socket.bufferedAmount,
               },
-              { nfc, slots, spoolLoad, queue, plug, runout, slicing, language },
+              { nfc, slots, spoolLoad, queue, plug, runout, slicing, viewers, language },
             );
             // Full since the check above (another handshake was faster), or stopping.
             if (!session) return socket.close(LIVE_CLOSE.tryAgainLater, 'Too many connections');

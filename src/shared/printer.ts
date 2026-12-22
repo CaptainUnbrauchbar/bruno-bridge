@@ -199,6 +199,30 @@ export const PrinterUpdateSchema = z
   .meta({ id: 'PrinterUpdate' });
 export type PrinterUpdate = z.infer<typeof PrinterUpdateSchema>;
 
+const cameraCheck = (what: string) =>
+  z
+    .boolean()
+    .nullable()
+    .meta({ description: `${what}. ${unknownNote}` });
+
+export const PrinterCameraChecksSchema = z
+  .object({
+    spaghetti_detector: cameraCheck('The camera watches for spaghetti, a print that failed in the air'),
+    print_halt: cameraCheck('The printer pauses the print by itself when a check finds something'),
+    halt_print_sensitivity: z
+      .string()
+      .nullable()
+      .meta({
+        description: `How readily it does, in the printer's own word (\`medium\` in every recording). ${unknownNote}`,
+        example: 'medium',
+      }),
+    printing_monitor: cameraCheck('The AI print monitoring as a whole, as the printer names it'),
+    first_layer_inspector: cameraCheck('The check of the first layer'),
+    buildplate_marker_detector: cameraCheck("The check of the build plate's marker before a print"),
+  })
+  .meta({ id: 'PrinterCameraChecks' });
+export type PrinterCameraChecks = z.infer<typeof PrinterCameraChecksSchema>;
+
 export const FirmwareCheckSchema = z
   .object({
     status: z.enum(FIRMWARE_STATUSES).meta({
@@ -710,6 +734,14 @@ export const PrinterReadingSchema = z.object({
       'The firmware update of the printer or an AMS (`upgrade_state`); the smart plug is not switched off while it ' +
       'runs. Added after schema_version 1',
   }),
+  camera_checks: PrinterCameraChecksSchema.nullable()
+    .optional()
+    .meta({
+      description:
+        "The switches of the printer's own camera checks as its report names them (`xcam`, AP-48). The bridge only " +
+        "reads them; they are changed at the printer's screen. The last values are kept while the printer is out of " +
+        'reach. `null` for a printer that reports none. Added after schema_version 1.',
+    }),
   airduct_mode: AirductModeSchema.nullable()
     .optional()
     .meta({

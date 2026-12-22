@@ -46,6 +46,9 @@
 // so it is serialised once per language of the clients it goes to. Its changes are few: a handful per slicing, and
 // the bytes fetched at most once a second.
 //
+// Camera viewers: for admin and panel on a bridge with a camera, a `camera_viewers` message with everybody who watches
+// when the connection opens (also an empty list: the display helper compares with it), and one at once at every change.
+//
 // Language (AP-43): the snapshot carries the texts of the printer's codes, so each client has a language (the route
 // takes the ticket's, else the handshake's `Accept-Language`). A tick reads the snapshot once per language that a
 // due client has, and once more for due clients opened without a language (the snapshot service's default; the
@@ -54,6 +57,7 @@
 
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
+import type { CameraViewer } from '../../shared/camera-viewers.ts';
 import type { Language } from '../../shared/i18n/core.ts';
 import type { PrinterLiveMessage } from '../../shared/live.ts';
 import type { NfcEvent, NfcState } from '../../shared/nfc.ts';
@@ -136,6 +140,12 @@ export interface LiveSpoolLoadSource {
   subscribe(listener: (event: SpoolLoadEvent | null, state: SpoolLoadState) => void): () => void;
 }
 
+/** What the feed needs of the list of who watches the camera. */
+export interface LiveViewersSource {
+  list(): CameraViewer[];
+  subscribe(listener: (viewers: CameraViewer[]) => void): () => void;
+}
+
 /** What the feed needs of the smart plug: its status, read when the feed looks (AP-44). */
 export interface LivePlugSource {
   status(): PlugStatus;
@@ -172,6 +182,8 @@ export type LiveOpenOptions = {
   plug?: boolean;
   /** Whether this client gets the `runout` messages (admin and panel). */
   runout?: boolean;
+  /** Whether this client gets the `camera_viewers` messages (admin and panel). */
+  viewers?: boolean;
   /** Whether this client gets the `slicing` messages (admin). */
   slicing?: boolean;
   /** The language of the snapshot's texts for this client; the snapshot service's default unless given. */
@@ -206,6 +218,8 @@ export type PrinterLiveOptions = Partial<typeof LIVE_DEFAULTS> & {
   plug?: LivePlugSource | null;
   /** The run-out of the print that runs; without it no client gets `runout` messages. */
   runout?: LiveRunoutSource | null;
+  /** Who watches the camera; without one (no camera) no client gets `camera_viewers` messages. */
+  viewers?: LiveViewersSource | null;
   /** The slicings; without them no client gets `slicing` messages. */
   slicing?: LiveSlicingSource | null;
   log: Logger;
@@ -232,6 +246,8 @@ type Entry = {
   queue: boolean;
   /** The queue's revision the last `queue` message told this client; `null` before the first one. */
   queueRevision: string | null;
+  /** Gets the `camera_viewers` messages. */
+  viewers: boolean;
   /** Gets the `plug` messages. */
   plug: boolean;
   /** The `plug` message this client got last; `null` before the first one. */
@@ -267,6 +283,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     queue = null,
     plug = null,
     runout = null,
+    viewers = null,
     slicing = null,
   } = options;
   // A limit given as `undefined` keeps its default.
@@ -569,6 +586,17 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     for (const entry of entries) if (entry.runout) sendRunout(entry, text);
   }
 
+  // --- Who watches the camera ---------------------------------------------------------------------------------------
+
+  function viewersText(list: CameraViewer[]): string {
+    return JSON.stringify({ type: 'camera_viewers', viewers: list } satisfies PrinterLiveMessage);
+  }
+
+  const unsubscribeViewers = viewers?.subscribe((list) => {
+    const text = viewersText(list);
+    for (const entry of entries) if (entry.viewers) deliver(entry, text);
+  });
+
   // --- The slicings ------------------------------------------------------------------------------------------------
 
   function slicingText(slicingNow: Slicing): string {
@@ -625,6 +653,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         queue: queue !== null && openOptions.queue === true,
         queueRevision: null,
         plug: plug !== null && openOptions.plug === true,
+        viewers: viewers !== null && openOptions.viewers === true,
         plugText: null,
         runout: runout !== null && openOptions.runout === true,
         runoutText: null,
@@ -669,6 +698,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         const text = runoutText();
         if (text !== null) sendRunout(entry, text);
       }
+      if (entry.viewers && viewers && entries.has(entry)) deliver(entry, viewersText(viewers.list()));
       if (entry.slicing && slicing && entries.has(entry)) {
         // Only one under way is worth a message to a client that just connected.
         try {
@@ -699,6 +729,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       unsubscribeSlots?.();
       unsubscribeSpoolLoad?.();
       unsubscribeSlicing?.();
+      unsubscribeViewers?.();
       const open = [...entries];
       if (open.length === 0) return;
       log.info('Closing live connections', { clients: open.length });

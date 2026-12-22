@@ -94,6 +94,8 @@ export interface CameraSession {
 export type CameraOpenOptions = {
   /** Which stream the viewer watches, by its fixed name; default `1080p`, the camera's own. */
   quality?: CameraQuality;
+  /** go2rtc answered with a picture, by WebRTC or MSE: from now on somebody watches. May be called for both. */
+  onAnswer?: (way: 'webrtc' | 'mse') => void;
 };
 
 export interface CameraRelay {
@@ -123,6 +125,7 @@ type Entry = {
   pending: string[];
   /** Answered the last ping. */
   alive: boolean;
+  onAnswer?: CameraOpenOptions['onAnswer'];
   onGone?: () => void;
 };
 
@@ -231,6 +234,8 @@ export function createCameraRelay(options: CameraRelayOptions): CameraRelay {
     if (!entries.has(entry)) return;
     const message = parseMessage(text);
     if (!message || !CAMERA_UPSTREAM_TYPES.includes(message.type)) return;
+    if (message.type === 'webrtc/answer') entry.onAnswer?.('webrtc');
+    if (message.type === 'mse') entry.onAnswer?.('mse');
     deliver(entry, JSON.stringify({ type: message.type, value: message.value }));
   }
 
@@ -250,9 +255,16 @@ export function createCameraRelay(options: CameraRelayOptions): CameraRelay {
   }
 
   return {
-    open(client, { quality = DEFAULT_CAMERA_QUALITY } = {}) {
+    open(client, { quality = DEFAULT_CAMERA_QUALITY, onAnswer } = {}) {
       if (stopping || entries.size >= o.maxClients) return null;
-      const entry: Entry = { client, upstream: null, upstreamOpen: false, pending: [], alive: true };
+      const entry: Entry = {
+        client,
+        upstream: null,
+        upstreamOpen: false,
+        pending: [],
+        alive: true,
+        onAnswer,
+      };
       entries.add(entry);
       heartbeatTimer ??= setInterval(heartbeat, o.heartbeatMs);
       log.debug('Camera viewer connected', { clients: entries.size, quality });

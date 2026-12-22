@@ -73,6 +73,11 @@
 //                     recorded, so the running values come from ha-bambulab (MIT: UPGRADE_SUCCESS and UPGRADE_FAIL end
 //                     an update, a P1 and an X1 sample keep UPGRADE_SUCCESS with progress 100 and dis_state 1 or 3
 //                     long after it) and are the conservative reading, see `decodeUpdate`
+//   camera checks     p.xcam: `spaghetti_detector`, `print_halt`, `halt_print_sensitivity`, `printing_monitor`,
+//                     `first_layer_inspector` and `buildplate_marker_detector` as they are; all on and "medium" in
+//                     every report of the recordings. Not decoded: `cfg` (8089015 throughout), a bit field that
+//                     probably holds the checks without a name too (docs/DETECTION_TESTS.md, test 1), and
+//                     `allow_skip_parts`, no check
 //   print_error       p.print_error: 50348044 after a stop, 83918929 plate mismatch, 83918946 marker unread; 0 when
 //                     none (spike B, plate-detection-spike)
 //   stage             p.stg_cur, named as ha-bambulab (MIT, `CURRENT_STAGE_IDS`) names the number, and only the
@@ -138,6 +143,7 @@ import {
   type ExternalSpool,
   type HmsCode,
   type NozzleFlow,
+  type PrinterCameraChecks,
   type PrinterFans,
   type PrinterJob,
   type PrinterPhase,
@@ -171,6 +177,8 @@ export type PrinterStatus = {
   updating: boolean | null;
   /** The module being updated (`upgrade_state.module`, e.g. `ota` or `ams/0`); `null` when none is named. */
   update_module: string | null;
+  /** The switches of the printer's camera checks (`decodeCameraChecks`); `null` when the report names none. */
+  camera_checks: PrinterCameraChecks | null;
   /** p.print_error: 50348044 after a stop, 83918929 plate mismatch, 83918946 marker unread; 0 when none. */
   print_error: number | null;
   /** The active HMS entries (p.hms), without texts; `[]` when there are none or the report has no list. */
@@ -951,6 +959,21 @@ export function decodeUpdate(p: JsonObject): { updating: boolean | null; update_
   return { updating, update_module: updating ? str(state.module) : null };
 }
 
+/** The switches of the printer's camera checks (`xcam`); `null` when it names none of them. */
+export function decodeCameraChecks(p: JsonObject): PrinterCameraChecks | null {
+  const xcam = p.xcam;
+  if (!isObject(xcam)) return null;
+  const checks: PrinterCameraChecks = {
+    spaghetti_detector: bool(xcam.spaghetti_detector),
+    print_halt: bool(xcam.print_halt),
+    halt_print_sensitivity: str(xcam.halt_print_sensitivity),
+    printing_monitor: bool(xcam.printing_monitor),
+    first_layer_inspector: bool(xcam.first_layer_inspector),
+    buildplate_marker_detector: bool(xcam.buildplate_marker_detector),
+  };
+  return Object.values(checks).every((value) => value === null) ? null : checks;
+}
+
 /**
  * The flow type a nozzle code names (`HS01` → standard, `HH01` → high flow): its second character, as
  * ha-bambulab (MIT, `Info._nozzle_type_name`, commit eeed859 of 2026-12-20) and OrcaSlicer 2.5.4's device code read
@@ -1005,6 +1028,7 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
     fans: decodeFans(p),
     airduct_mode: int(at(p, 'device', 'airduct', 'modeCur')),
     ...decodeUpdate(p),
+    camera_checks: decodeCameraChecks(p),
     print_error: int(p.print_error),
     hms: decodeHms(p.hms),
     detected_plate_id: detectedPlateId,

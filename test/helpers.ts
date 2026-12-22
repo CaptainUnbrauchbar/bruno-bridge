@@ -46,6 +46,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     cameraRealtime: false,
     slicingForUsers: false,
     endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
+    printStills: { enabled: false, everyMs: 30_000, maxBytes: 10 * 1024 ** 3 },
     plug: null,
     slicer: null,
     logLevel: 'info',
@@ -136,6 +137,7 @@ export function testApp(
     control?: AppDeps['control'];
     tickets?: AppDeps['tickets'];
     camera?: AppDeps['camera'];
+    viewers?: AppDeps['viewers'];
     queue?: QueueService;
     jobFiles?: JobFileStore;
     runner?: AppDeps['runner'];
@@ -193,6 +195,7 @@ export function testApp(
     jobFiles,
     tickets: extra.tickets,
     camera: extra.camera,
+    viewers: extra.viewers,
     runner: extra.runner,
     nfc: nfc?.nfc ?? null,
     nfcMock: nfc?.mock ?? null,

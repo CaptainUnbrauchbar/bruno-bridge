@@ -200,6 +200,32 @@ describe('against a fake printer', { skip: cert ? false : 'openssl CLI not avail
     assert.ok(lines.some((l) => l.topic.endsWith('/report') && l.payload.info?.command === 'get_version'));
   });
 
+  test('record.ts --listen-only publishes nothing and still records the reports', async () => {
+    const before = mqtt.requests.length;
+    const outDir = join(tmp, 'rec-listen');
+    const args = [
+      'printer/record.ts',
+      '--listen-only',
+      '--with-requests',
+      '--duration',
+      '2',
+      '--out-dir',
+      outDir,
+    ];
+    const running = runScript(args, env);
+    const push = setInterval(
+      () => mqtt.publish({ print: { command: 'push_status', gcode_state: 'IDLE' } }),
+      200,
+    );
+    const r = await running;
+    clearInterval(push);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(mqtt.requests.length, before, 'the broker received a request');
+    const text = readFileSync(join(outDir, readdirSync(outDir)[0] ?? ''), 'utf8');
+    assert.match(text, /"gcode_state":"IDLE"/);
+    assert.doesNotMatch(text, /pushall/);
+  });
+
   test('record.ts: wrong access code is reported as a login problem', async () => {
     const file = envFile('wrong-code.env', {
       PRINTER_HOST: '127.0.0.1',

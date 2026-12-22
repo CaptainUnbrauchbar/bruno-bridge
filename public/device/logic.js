@@ -296,6 +296,67 @@ export function cameraRetryDelay(failures, random = Math.random) {
   return Math.round(Math.min(30_000, Math.max(15_000, base + jitter)));
 }
 
+/** How often the page tells the bridge that it shows the live picture (`VIEWING_TIMING` of the bridge). */
+export const VIEWING_REPORT_MS = 15_000;
+/** The page goes on with the viewing it had when its picture is back within this time. */
+export const VIEWING_RETURN_MS = 60_000;
+
+/**
+ * What the page says of its live picture, for the bridge's list of who watches (the touch panel's badge): with WebRTC
+ * it closes its WebSocket once the video plays, so only the reports tell that somebody still watches. `details()` goes
+ * with the ticket of every connection, `playing()` starts the reports, `stopped()` ends the viewing. Every picture
+ * has an id of its own; for how long the page has watched counts on across a short stop.
+ * `report(details)` returns a promise; a bridge without the route (404) is not asked again.
+ */
+export function createCameraViewing({
+  report,
+  end,
+  newId,
+  now = Date.now,
+  setTimer = setInterval,
+  clearTimer = clearInterval,
+}) {
+  let id = null;
+  let since = 0;
+  let lastAt = Number.NEGATIVE_INFINITY;
+  let timer = null;
+  let unknown = false;
+  const details = () => {
+    const at = now();
+    // Also a computer that slept: nobody watched meanwhile.
+    if (at - lastAt > VIEWING_RETURN_MS) since = at;
+    lastAt = at;
+    id ??= newId();
+    return { viewer_id: id, watching_seconds: Math.max(0, Math.floor((at - since) / 1000)) };
+  };
+  const stopTimer = () => {
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+  };
+  const tell = () => {
+    if (unknown) return;
+    report(details()).catch((error) => {
+      if (error?.status !== 404) return;
+      unknown = true;
+      stopTimer();
+    });
+  };
+  return {
+    details,
+    playing() {
+      if (timer !== null || unknown) return;
+      tell();
+      timer = setTimer(tell, VIEWING_REPORT_MS);
+    },
+    stopped() {
+      stopTimer();
+      if (id === null) return;
+      if (!unknown) end({ viewer_id: id });
+      id = null;
+    },
+  };
+}
+
 /** Whether the printer answers, from a snapshot's `connection`: `true`, `false`, or `null` when it does not say. */
 export function printerReachability(snapshot) {
   const reachable = snapshot?.connection?.reachable;

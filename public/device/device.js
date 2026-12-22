@@ -17,6 +17,7 @@ import {
   cameraIdleWord,
   cameraRetryDelay,
   cameraStalled,
+  createCameraViewing,
   checkVersion,
   cssColor,
   expectedEnd,
@@ -66,19 +67,26 @@ class RequestError extends Error {
   }
 }
 
-async function request(path, init = {}) {
+async function request(path, { body, ...init } = {}) {
   let res;
+  const headers = { Accept: 'application/json' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   try {
-    res = await fetch(path, { ...init, cache: 'no-store', headers: { Accept: 'application/json' } });
+    res = await fetch(path, {
+      ...init,
+      cache: 'no-store',
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
   } catch {
     throw new RequestError(0);
   }
   if (!res.ok) throw new RequestError(res.status);
-  return res.json();
+  return res.status === 204 ? null : res.json();
 }
 
-async function fetchTicket(path) {
-  const { ticket } = await request(`${path}/ticket`, { method: 'POST' });
+async function fetchTicket(path, body) {
+  const { ticket } = await request(`${path}/ticket`, { method: 'POST', body });
   setNotice('refused', null);
   return ticket;
 }
@@ -424,6 +432,18 @@ const cam = {
   timer: 0,
 };
 
+/** Tells the bridge while the picture plays: the touch panel shows who watches ("OrcaSlicer" for this page). */
+const viewing = createCameraViewing({
+  report: (details) => request('/api/camera/viewing', { method: 'POST', body: details }),
+  // Also while the page is being closed (`keepalive`); a lost one ends by itself after 45 s.
+  end: (ended) =>
+    void request('/api/camera/viewing/end', { method: 'POST', body: ended, keepalive: true }).catch(() => {}),
+  // No `crypto.randomUUID`: OrcaSlicer opens the page over plain HTTP.
+  newId: () =>
+    [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''),
+});
+window.addEventListener('pagehide', () => viewing.stopped());
+
 /** What the page's video has shown so far: a counter that grows with every frame. */
 function frameCount(video) {
   const quality = video.getVideoPlaybackQuality?.();
@@ -510,6 +530,7 @@ function stopPlayer(requestFailed = false) {
   const player = cam.player;
   const was = cam.phase;
   cam.phase = 'idle';
+  viewing.stopped();
   if (player) {
     player.armed = false;
     player.ticketPending = false;
@@ -535,6 +556,7 @@ function frameSeen() {
   if (cam.phase === 'starting') {
     cam.phase = 'playing';
     cam.failures = 0;
+    viewing.playing();
     setLed($('camera-state'), t.cam.live, 's-print', true);
   }
 }
@@ -566,6 +588,8 @@ setInterval(watchCamera, WATCH_MS);
 
 // Coming back to a hidden tab, the player starts over: the time away is no silence.
 document.addEventListener('visibilitychange', () => {
+  // The player lets go of its picture in a hidden tab.
+  if (document.hidden) viewing.stopped();
   if (document.hidden || cam.phase === 'idle') return;
   cam.phase = 'starting';
   cam.progressAt = Date.now();
@@ -621,7 +645,7 @@ class BridgeVideo extends VideoRTC {
     if (this.visibilityCheck && document.hidden) return false;
     this.ticketPending = true;
     setLed($('camera-state'), t.cam.connecting, 's-wait');
-    fetchTicket('/api/camera/live').then(
+    fetchTicket('/api/camera/live', viewing.details()).then(
       (ticket) => {
         this.ticketPending = false;
         if (!this.armed || stopped || (this.visibilityCheck && document.hidden)) return;

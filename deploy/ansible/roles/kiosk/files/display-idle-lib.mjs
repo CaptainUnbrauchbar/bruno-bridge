@@ -27,7 +27,11 @@
 //   - Parsers for /proc/bus/input/devices (matching the touch panel by name, never by-id), `ddcutil detect --terse`
 //     and `wlr-randr` (output enabled state and scale, so the daemon can restore the scale after a display hotplug).
 //
-// Zero dependencies and no I/O so Vitest can test every transition and parser directly (test/kiosk-idle.test.ts).
+//   - People who watch the camera (the live feed's `camera_viewers`): everybody who starts watching wakes the display,
+//     and while somebody watches who is no admin it only dims – neither standby image nor `off`, whatever the printer
+//     and the standby limit say (`setGuestWatching`).
+// Zero dependencies and no I/O so Vitest can test every transition and parser directly (test/kiosk-idle.test.ts,
+// test/kiosk-viewers.test.ts).
 
 /**
  * Parses `/proc/bus/input/devices` into structured device records and returns the `/dev/input/eventN` paths of
@@ -243,8 +247,9 @@ export function createIdleController({
   // One event wake per kind in this time: an event of a kind that woke the display less long ago neither wakes it
   // nor restarts its dim timer, so a flaky or flapping source cannot keep the display on.
   eventWindowMs = 600_000,
-  // The kinds a person causes at the display itself (a tag held to the reader): they wake it and restart its timers
-  // every time, as a touch does – no `eventWindowMs` –, but, being no touch, never clear the standby limit.
+  // The kinds a person causes (a tag held to the reader, somebody starts watching the camera): they wake it and
+  // restart its timers every time, as a touch does – no `eventWindowMs` –, but, being no touch, never clear the
+  // standby limit.
   personKinds = PERSON_EVENT_KINDS,
   nowMs = Date.now,
 }) {
@@ -268,6 +273,8 @@ export function createIdleController({
   const personKindSet = new Set(personKinds);
   // Until when /panel holds the display awake (`hold`): the dim timer of `active` runs no earlier.
   let holdUntil = 0;
+  // Somebody who is no admin watches the camera (`setGuestWatching`): the display goes no deeper than `dimmed`.
+  let guest = false;
   let drainPromise = Promise.resolve();
   // The state last told to the page (`onStateChange`); `null` before the start.
   let announced = null;
@@ -284,7 +291,10 @@ export function createIdleController({
   };
 
   // Past the standby limit (also when it ran out while an event had the display awake) the deep idle state is `off`.
+  // While a guest watches it is `dimmed`: the timer of `dimmed` then comes back to it again and again, which also
+  // retries a switch that failed.
   const deepIdleState = () => {
+    if (guest) return 'dimmed';
     if (!printerReachable || standbyExpired) return 'off';
     if (standbyMaxSeconds > 0 && standbyDeadline !== null && nowMs() >= standbyDeadline) {
       standbyExpired = true;
@@ -431,10 +441,10 @@ export function createIdleController({
       wakeToActive(true);
     },
     /**
-     * Called for a wake event of `kind` (a print finished, failed or paused, a tag held to the NFC reader, a new job;
-     * see `createWakeEventDetector`): wakes like a touch, from every state including `off` after the standby limit,
+     * Called for a wake event of `kind` (a print finished, failed or paused, a tag held to the NFC reader, a new job,
+     * somebody who starts watching the camera; see `createWakeEventDetector`): wakes like a touch, from every state including `off` after the standby limit,
      * and restarts the idle timers – but once per kind in `eventWindowMs` (10 min): an event of a kind that woke the
-     * display less long ago does nothing at all. A kind of `personKinds` (a tag held to the reader) wakes and
+     * display less long ago does nothing at all. A kind of `personKinds` (a tag, a new viewer) wakes and
      * restarts the timers every time. It never clears the standby limit: a display that went `off` by it dims and
      * goes `off` again, and the limit counts on from the first standby after the last touch. Returns whether it
      * woke the display (or restarted its timers).
@@ -479,11 +489,27 @@ export function createIdleController({
       if (stopped) return;
       // Off with the printer: the next standby starts its limit anew (as on every entry after the printer came back).
       if (!printerReachable && !standbyExpired) standbyDeadline = null;
+      if (guest) return;
       if (desired === 'standby' && !printerReachable) {
         transitionTo('off');
       } else if (desired === 'off' && printerReachable && deepIdleState() === 'standby') {
         transitionTo('standby');
       }
+    },
+    /**
+     * Whether somebody who is no admin watches the camera (`guestWatching`). While one does the display stays
+     * `dimmed` once it has dimmed – no standby image, no `off`, also past the standby limit and with the printer
+     * unreachable – and one that is darker (its wake switched off, or the helper has only just learned of them) is
+     * switched to `dimmed`. When the last one has left, the timer of `dimmed` starts anew. No touch: it never clears
+     * the standby limit.
+     */
+    setGuestWatching(watching) {
+      const next = Boolean(watching);
+      if (next === guest) return;
+      guest = next;
+      if (stopped) return;
+      if (guest && (desired === 'standby' || desired === 'off')) transitionTo('dimmed');
+      else if (!guest && desired === 'dimmed') scheduleNext();
     },
     /** True while a hardware transition (or `reassertOff`'s task) is in flight. */
     get busy() {
@@ -536,16 +562,33 @@ export const WAKE_EVENT_SWITCHES = Object.freeze({
   print_paused: 'KIOSK_WAKE_ON_PRINT_PAUSED',
   nfc_tag: 'KIOSK_WAKE_ON_NFC_TAG',
   new_job: 'KIOSK_WAKE_ON_NEW_JOB',
+  camera_viewer: 'KIOSK_WAKE_ON_CAMERA_VIEWER',
 });
 
 /** Every wake event kind, in a fixed order (the keys of `WAKE_EVENT_SWITCHES`). */
 export const WAKE_EVENT_KINDS = Object.freeze(Object.keys(WAKE_EVENT_SWITCHES));
 
 /**
- * The wake events a person causes at the display itself, a tag held to the reader: each one wakes the display and
- * restarts its timers, as a touch does, with no 10-minute window (`createIdleController`'s `personKinds`).
+ * The wake events a person causes – a tag held to the reader, somebody who starts to watch the camera: each one wakes
+ * the display and restarts its timers, as a touch does, with no 10-minute window (`createIdleController`'s
+ * `personKinds`).
  */
-export const PERSON_EVENT_KINDS = Object.freeze(['nfc_tag']);
+export const PERSON_EVENT_KINDS = Object.freeze(['nfc_tag', 'camera_viewer']);
+
+/**
+ * How much later than the start last known for a viewer a start must be to count as a new one. The bridge keeps the
+ * start of somebody who was away for less than a minute; after a restart of the bridge it is counted back from what
+ * their browser says, which is a few seconds off.
+ */
+export const SAME_VIEWING_MS = 30_000;
+
+/** For how long the last known viewers count while the live feed is gone (a restart of the bridge or the proxy). */
+export const VIEWERS_KEEP_MS = 60_000;
+
+/** Whether one of the `viewers` of a `camera_viewers` message is no admin; anything else than a list is nobody. */
+export function guestWatching(viewers) {
+  return Array.isArray(viewers) && viewers.some((v) => typeof v?.id === 'string' && v.admin !== true);
+}
 
 /**
  * For how long the reader must have been empty before a tag it has held within its 10 s (`back_on_reader`) for the
@@ -627,12 +670,33 @@ const PRINT_STATE_EVENTS = new Map([
  *   - `queue(body)` takes an answer of `GET /api/queue`: a job id above the highest one of the previous answer gives
  *     `new_job` (job ids only grow, so a deleted job, a restart or a failed request never looks like a new job; the
  *     first answer is only a baseline).
+ *   - `liveMessage` with a `camera_viewers` message, always the whole list, gives `camera_viewer` once when it holds
+ *     a viewing that is new: of somebody never seen, one that began after the helper started (`startedMs`); of
+ *     somebody seen before, one that began SAME_VIEWING_MS after the start last known. So neither a list sent again
+ *     nor a reconnect, a reloaded page or a restart of the bridge, the proxy or the helper counts as a start: the
+ *     `since` of a viewing stays through all of them.
  * Both return the kinds among `enabled` (default all), possibly none; the baselines are kept for disabled kinds too.
  */
-export function createWakeEventDetector({ enabled = WAKE_EVENT_KINDS } = {}) {
+export function createWakeEventDetector({ enabled = WAKE_EVENT_KINDS, startedMs = Date.now() } = {}) {
   const on = new Set(enabled);
   let printerState = null;
   let highestJobId = null;
+  // The start last known for each viewer's id, the most recently seen last. Ids only, never a name.
+  const viewingSince = new Map();
+  const newViewing = (viewers) => {
+    let isNew = false;
+    for (const viewer of Array.isArray(viewers) ? viewers : []) {
+      const since = Date.parse(viewer?.since);
+      if (typeof viewer?.id !== 'string' || Number.isNaN(since)) continue;
+      const known = viewingSince.get(viewer.id);
+      if (known === undefined ? since > startedMs : since - known > SAME_VIEWING_MS) isNew = true;
+      viewingSince.delete(viewer.id);
+      viewingSince.set(viewer.id, since);
+    }
+    // Far more than ever watch one printer; the oldest go first.
+    while (viewingSince.size > 200) viewingSince.delete(viewingSince.keys().next().value);
+    return isNew;
+  };
   const pick = (kind) => (kind !== undefined && on.has(kind) ? [kind] : []);
 
   return {
@@ -656,6 +720,7 @@ export function createWakeEventDetector({ enabled = WAKE_EVENT_KINDS } = {}) {
           ? pick('nfc_tag')
           : [];
       }
+      if (message?.type === 'camera_viewers') return newViewing(message.viewers) ? pick('camera_viewer') : [];
       if (message?.type !== 'snapshot') return [];
       const snapshot = message.snapshot;
       const state = typeof snapshot?.state === 'string' ? snapshot.state : 'unknown';
@@ -684,9 +749,11 @@ export function createWakeEventDetector({ enabled = WAKE_EVENT_KINDS } = {}) {
 /**
  * Hands one parsed live message to the helper: first `wake(kind)` for each wake event it carries, then, for a
  * snapshot, `reachable(boolean)`. In that order a snapshot that carries a print event and also proves the printer
- * reachable again takes the display from `off` straight to `active`, without a detour through `standby`.
+ * reachable again takes the display from `off` straight to `active`, without a detour through `standby`. A list of
+ * the camera's viewers likewise: the wake of a new one first, then `guest(boolean)`, whether one of them is no admin.
  */
-export function dispatchLiveMessage(message, detector, { wake, reachable }) {
+export function dispatchLiveMessage(message, detector, { wake, reachable, guest = () => {} }) {
   for (const kind of detector.liveMessage(message)) wake(kind);
+  if (message?.type === 'camera_viewers') guest(guestWatching(message.viewers));
   if (message?.type === 'snapshot') reachable(message.snapshot?.connection?.reachable === true);
 }

@@ -22,6 +22,7 @@ export type LiveMessage =
   | { type: 'slots'; slots: unknown[]; event: Record<string, unknown> | null; freshness: SlotFreshness }
   | { type: 'plug'; plug: Record<string, unknown> }
   | { type: 'runout'; runout: Record<string, unknown> | null }
+  | { type: 'camera_viewers'; viewers: unknown[] }
   | { type: 'nfc' | 'spool_load'; event: Record<string, unknown> | null; state: Record<string, unknown> }
   | { type: 'ignored' }
   | { type: 'invalid' };
@@ -330,6 +331,13 @@ export function powerReasonText(
 ): string | null;
 export function formatWatts(watts: unknown, lang: string): string | null;
 export function formatKwh(kwh: unknown, lang: string): string | null;
+export function viewersView(
+  viewers: unknown,
+  t: Record<string, unknown>,
+  lang: string,
+  now: Date,
+  timeZone?: string,
+): { count: string; label: string; guest: boolean; rows: { name: string; since: string }[] } | null;
 export function plugReading(
   plug: unknown,
   t: Record<string, unknown>,

@@ -3,10 +3,14 @@
 
 import { createMiddleware } from 'hono/factory';
 import type { AppEnv } from '../env.ts';
+import { CAMERA_VIEWING_END_PATH, CAMERA_VIEWING_PATH } from '../shared/camera-viewers.ts';
 import type { Logger } from './log.ts';
 
-/** Asked every few seconds by whatever watches the bridge; logged at `debug` to keep the journal readable. */
-const QUIET_PATHS = new Set(['/api/health']);
+/**
+ * Asked every few seconds by whatever watches the bridge, or by every page that shows the camera (which would also
+ * leave a record of when somebody watched); logged at `debug` to keep the journal readable.
+ */
+const QUIET_PATHS = new Set(['/api/health', CAMERA_VIEWING_PATH, CAMERA_VIEWING_END_PATH]);
 
 export function requestLog(log: Logger) {
   return createMiddleware<AppEnv>(async (c, next) => {

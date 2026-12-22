@@ -31,6 +31,7 @@ import { spoolRoutes } from './routes/spools.ts';
 import type { MockNfcControls } from './adapters/nfc/mock.ts';
 import type { MockSlotControls } from './adapters/printer/control-mock.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
+import type { CameraViewers } from './services/camera/viewers.ts';
 import type { PrintHistory } from './services/history/service.ts';
 import type { RunoutService } from './services/runout/service.ts';
 import type { NfcService } from './services/nfc/service.ts';
@@ -81,6 +82,8 @@ export type AppDeps = {
   tickets?: TicketStore;
   /** The camera relay; `null` or not given: the bridge offers no camera. `src/index.ts` closes it at the stop. */
   camera?: CameraRelay | null;
+  /** Who watches the camera; `null` or not given without a camera. */
+  viewers?: CameraViewers | null;
   /** The NFC service (AP-30); `null` or not given: NFC is off. `src/index.ts` closes it at the stop. */
   nfc?: NfcService | null;
   /** The mock reader's controls, with mock hardware only: they add the routes under `/api/nfc/mock`. */
@@ -119,6 +122,7 @@ export function createApp(
     control = createReadOnlyPrinterControl(log),
     tickets = createTicketStore(),
     camera = null,
+    viewers = null,
     runner = null,
     nfc = null,
     nfcMock = null,
@@ -178,7 +182,7 @@ export function createApp(
     '/',
     slicerRoutes({ queue, files: jobFiles, printer, log, defaultLanguage: config.defaultLanguage }),
   );
-  app.route('/', cameraRoutes({ camera, tickets, log }));
+  app.route('/', cameraRoutes({ camera, viewers, tickets, log }));
   app.route('/', nfcRoutes({ nfc, mock: nfcMock }));
   app.route('/', spoolRoutes({ spools, outbox, defaultLanguage: config.defaultLanguage }));
   app.route('/', slotRoutes({ slots, mock: slotMock }));

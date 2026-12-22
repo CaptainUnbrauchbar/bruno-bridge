@@ -6,8 +6,10 @@
 //
 // A ticket also keeps the language of the request that fetched it (its `Accept-Language`): a browser's handshake
 // carries the browser's languages, not the one the page shows, so the live feed takes the ticket's (AP-43 texts).
+// One for the camera also keeps what the page said about who watches (`CameraViewing`): a name never stands in a URL.
 
 import { randomBytes } from 'node:crypto';
+import type { CameraViewing } from '../shared/camera-viewers.ts';
 import type { Language } from '../shared/i18n/core.ts';
 import type { Role } from '../shared/roles.ts';
 
@@ -24,11 +26,13 @@ export type RedeemedTicket = {
   role: Role;
   /** The language of the request that fetched it; `null` if none was given. */
   language: Language | null;
+  /** What the page said about its live picture; only on a ticket for the camera. */
+  viewing?: CameraViewing;
 };
 
 export interface TicketStore {
   /** A new ticket for `path`, for the kind of token that asked for it, in the language of that request. */
-  issue(role: Role, path: string, language?: Language): IssuedTicket;
+  issue(role: Role, path: string, language?: Language, viewing?: CameraViewing): IssuedTicket;
   /** What the ticket stands for if it is valid for `path`; the ticket is used up either way. */
   redeem(ticket: string, path: string): RedeemedTicket | null;
   /** Tickets issued and not yet used or expired. */
@@ -45,7 +49,7 @@ export function createTicketStore({
   // In the order of issue, so the first entry is the oldest.
   const tickets = new Map<
     string,
-    { role: Role; path: string; expiresAt: number; language: Language | null }
+    { role: Role; path: string; expiresAt: number; language: Language | null; viewing?: CameraViewing }
   >();
 
   const prune = () => {
@@ -54,7 +58,7 @@ export function createTicketStore({
   };
 
   return {
-    issue(role, path, language) {
+    issue(role, path, language, viewing) {
       prune();
       while (tickets.size >= max) {
         const oldest = tickets.keys().next().value;
@@ -64,7 +68,7 @@ export function createTicketStore({
       // 256 bits, URL-safe without escaping.
       const ticket = randomBytes(32).toString('base64url');
       const expiresAt = now() + ttlMs;
-      tickets.set(ticket, { role, path, expiresAt, language: language ?? null });
+      tickets.set(ticket, { role, path, expiresAt, language: language ?? null, viewing });
       return { ticket, expiresAt };
     },
     redeem(ticket, path) {
@@ -72,7 +76,7 @@ export function createTicketStore({
       if (!entry) return null;
       tickets.delete(ticket);
       if (entry.expiresAt <= now() || entry.path !== path) return null;
-      return { role: entry.role, language: entry.language };
+      return { role: entry.role, language: entry.language, viewing: entry.viewing };
     },
     get size() {
       prune();

@@ -1,11 +1,14 @@
 // Records every report of the printer to printer/raw/<start time>[-label].ndjson (git-ignored).
 //
-//   node printer/record.ts [--label print-ams] [--with-requests] [--duration <s>] [--out-dir <dir>]   (from spikes/)
+//   node printer/record.ts [--label print-ams] [--with-requests] [--listen-only] [--duration <s>] [--out-dir <dir>]
+//   (from spikes/)
 //
 // One JSON line per message: { "t": <ISO time>, "topic": ..., "payload": <parsed JSON> }. Our own
 // requests (pushall, get_version) are recorded too, under the request topic. With --with-requests
 // it also subscribes to device/{serial}/request, to see what a slicer sends (if the printer allows it).
-// Sends pushall after every (re)connect and survives dropped connections. Stop with Ctrl+C.
+// Sends pushall and get_version after every (re)connect and survives dropped connections. With --listen-only it
+// publishes nothing at all: the P2S sends its whole state about once a second anyway (every report of the recordings
+// has all fields), so nothing is missing but the versions. Stop with Ctrl+C.
 
 import { parseArgs } from 'node:util';
 import { numberFlag, run } from '../lib/cli.ts';
@@ -32,6 +35,7 @@ async function main(): Promise<void> {
     options: {
       label: { type: 'string' },
       'with-requests': { type: 'boolean' },
+      'listen-only': { type: 'boolean' },
       'out-dir': { type: 'string' },
       duration: { type: 'string' },
     },
@@ -69,6 +73,7 @@ async function main(): Promise<void> {
         console.log(`${time()} subscription to the request topic refused: ${(err as Error).message}`);
       }
     }
+    if (values['listen-only']) return;
     await send(pushall(newSequenceId()).payload);
     await send(getVersion(newSequenceId(Date.now() + 1)).payload);
     console.log(`${time()} sent pushall and get_version`);
