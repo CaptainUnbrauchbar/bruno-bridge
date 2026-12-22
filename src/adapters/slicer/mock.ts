@@ -142,6 +142,7 @@ type Plan = {
   /** Every filament given, and the numbers (from 1) of those something is printed in, each with its boxes. */
   filaments: { material: string; colour: string; filamentId: string }[];
   prints: { filament: number; boxes: Rectangle[] }[];
+  objects: number;
   bedType: string;
   thumbnails: boolean;
 };
@@ -293,7 +294,10 @@ function threeMfOf(plan: Plan): Buffer {
     `    <metadata key="prediction" value="${seconds}"/>`,
     `    <metadata key="weight" value="${grams.toFixed(2)}"/>`,
     `    <metadata key="support_used" value="${plan.supports}"/>`,
-    '    <object identify_id="1" name="model.stl" skipped="false"/>',
+    ...Array.from(
+      { length: plan.objects },
+      (_, index) => `    <object identify_id="${index + 1}" name="object ${index + 1}" skipped="false"/>`,
+    ),
     ...used.map((of) => {
       const { filamentId, material, colour } = plan.filaments[of.id - 1] as Plan['filaments'][number];
       return `    <filament id="${of.id}" tray_info_idx="${filamentId}" type="${material}" color="${colour}" used_m="${meters(of).toFixed(2)}" used_g="${of.grams.toFixed(2)}" group_id="0" nozzle_diameter="${plan.nozzle.diameter.toFixed(2)}" volume_type="${volumeType}"/>`;
@@ -681,6 +685,7 @@ export function createMockSlicer(options: MockSlicerOptions): MockSlicer {
         plate && plate.shown.concat(plate.colours).some((colour) => colour > 1) && !job.orient
           ? printsOf(plate, given.length)
           : [{ filament: 1, boxes: [wholeBox(printed)] }],
+      objects: plate?.placed.length ?? 1,
       bedType: normalizePlateType(job.bed_type) ?? 'cool_plate',
       thumbnails: job.thumbnails,
     });

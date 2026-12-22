@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -47,7 +48,8 @@ import {
   type SlicingNozzleState,
   type StartSlicingBody,
 } from '../../src/shared/slicing.ts';
-import { EXAMPLE_PROJECTS } from '../../src/shared/example-projects.ts';
+import { writeCleanCopy } from '../../src/services/slicing/project/copy.ts';
+import { EXAMPLE_PROJECTS, exampleProject } from '../../src/shared/example-projects.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import type { Slot, SlotList } from '../../src/shared/slots.ts';
 import { capturingLogger } from '../helpers.ts';
@@ -1805,6 +1807,11 @@ const example = (name: string) => 10 + EXAMPLE_PROJECTS.findIndex((entry) => ent
 describe('a 3MF project', () => {
   const material = (color_hex: string, name = 'PLA') =>
     ({ kind: 'material', material: name, color_hex }) as const;
+  const exampleFile = (name: string) => {
+    const file = join(dirs.root, name);
+    writeFileSync(file, exampleProject(name));
+    return file;
+  };
   const inSlot = (index: number) =>
     ({ kind: 'slot', target: { kind: 'ams', unit: 0, slot: index } }) as const;
   const project = (name: string, more: Partial<StartSlicingBody> = {}) => ({
@@ -1990,6 +1997,85 @@ describe('a 3MF project', () => {
         { colour: 2, filament: { kind: 'slot', target: { kind: 'external' } } },
       ]),
     ).toBe('slicing.external_one_colour');
+  });
+
+  const twoOnPlate = project('plates.3mf', {
+    plate: 2,
+    ...colours([
+      { colour: 1, filament: inSlot(0) },
+      { colour: 2, filament: inSlot(1) },
+    ]),
+  });
+
+  it('keeps the author’s arrangement, and lets OrcaSlicer arrange when it leaves the prime tower no room', async () => {
+    const arranged: unknown[] = [];
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        async run(id, options) {
+          const file = join(dirs.slicer.workDir, id, 'in', 'job.json');
+          arranged.push((JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>).arrange);
+          return arranged.length === 1 ? { kind: 'exited', code: 256 - 101 } : mock.run(id, options);
+        },
+      },
+    });
+
+    expect((await sliced(twoOnPlate)).status).toBe('done');
+    expect(arranged).toEqual([false, true]);
+  });
+
+  it('puts a wide object into the middle when OrcaSlicer finds no room for it beside the prime tower', async () => {
+    const arranged: unknown[] = [];
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        async run(id, options) {
+          const file = join(dirs.slicer.workDir, id, 'in', 'job.json');
+          arranged.push((JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>).arrange);
+          return arranged.length % 2 === 1 ? { kind: 'exited', code: 256 - 21 } : mock.run(id, options);
+        },
+      },
+    });
+
+    const two = colours([
+      { colour: 1, filament: inSlot(0) },
+      { colour: 2, filament: inSlot(1) },
+    ]);
+    expect((await sliced(project('two-colours.3mf', two))).status).toBe('done');
+    expect(arranged).toEqual([true, false]);
+    // In one filament there is no tower: it does not fit, and that is the answer.
+    expect((await sliced(project('cut-out.3mf'))).error?.code).toBe('does_not_fit');
+    expect(arranged).toHaveLength(3);
+  });
+
+  it('becomes no job when the slicer left an object out without a word', async () => {
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        async run(id, options) {
+          // One of the plate's three objects, as if the others had no room.
+          await writeCleanCopy({
+            from: exampleFile('cut-out.3mf'),
+            to: join(dirs.slicer.workDir, id, 'in', 'other.3mf'),
+            plate: null,
+            colours: () => new Map([[1, 1]]),
+          });
+          renameSync(
+            join(dirs.slicer.workDir, id, 'in', 'other.3mf'),
+            join(dirs.slicer.workDir, id, 'in', 'model.3mf'),
+          );
+          return mock.run(id, options);
+        },
+      },
+    });
+
+    const done = await sliced(project('plates.3mf', { plate: 2 }));
+
+    expect(done).toMatchObject({
+      status: 'failed',
+      jobId: null,
+      error: { code: 'does_not_fit', detail: '1 of 3 objects sliced' },
+    });
   });
 
   it('becomes no job when the slicer left a colour out without a word', async () => {

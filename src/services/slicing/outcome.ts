@@ -49,6 +49,11 @@ export type SlicingFailure = {
 
 export const WRAPPER_EXIT = { timeout: 124, refused: 125, busy: 126, stopped: 143 } as const;
 
+/** OrcaSlicer found no arrangement on the bed. */
+export const NO_ROOM = -21;
+/** Two printed paths in each other's way: with several filaments the prime tower in an object. */
+export const PATH_CONFLICT = -101;
+
 /** OrcaSlicer's return codes by what they mean for a person; any other negative code is `slicing_failed`. */
 const ORCA_CODES = new Map<number, SlicingErrorCode>([
   [-1, 'slicer_unavailable'], // the environment could not be set up
@@ -64,7 +69,7 @@ const ORCA_CODES = new Map<number, SlicingErrorCode>([
   [-16, 'preset_invalid'],
   [-17, 'preset_invalid'],
   [-18, 'settings_refused'],
-  [-21, 'does_not_fit'], // could not be arranged on the plate
+  [NO_ROOM, 'does_not_fit'], // could not be arranged on the plate
   [-50, 'does_not_fit'], // nothing printable inside the print volume
   [-51, 'settings_refused'], // the settings do not fit together
   [-52, 'does_not_fit'], // reaches over the edge of the bed
@@ -76,6 +81,8 @@ const ORCA_CODES = new Map<number, SlicingErrorCode>([
   [-63, 'settings_refused'],
   [-64, 'settings_refused'],
   [-65, 'settings_refused'],
+  [PATH_CONFLICT, 'does_not_fit'], // the prime tower, or an object, in another one's way
+  [-102, 'does_not_fit'], // something printed where the printer cannot
 ]);
 
 /**

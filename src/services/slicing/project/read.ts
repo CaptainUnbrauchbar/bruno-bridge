@@ -108,6 +108,8 @@ const SLICED = /^Metadata\/plate_\d+\.gcode$/i;
 /** Components of components, and all the parts of a project together. */
 const MAX_NESTING = 8;
 const MAX_PARTS = 5000;
+/** Objects in all model files together, used or not. */
+const MAX_OBJECTS = 20_000;
 
 /** A whole number from `min` on, as an id or a colour is one. */
 export function whole(text: string | undefined, min: number, max = 2 ** 31 - 1): number {
@@ -145,7 +147,12 @@ async function rootModel(archive: Archive): Promise<string> {
   return entryName(targets[0]!);
 }
 
-async function readModel(archive: Archive, file: string, isRoot: boolean): Promise<ModelFile> {
+async function readModel(
+  archive: Archive,
+  file: string,
+  isRoot: boolean,
+  known: { objects: number },
+): Promise<ModelFile> {
   const objects: ModelFile['objects'] = new Map();
   const items: ModelFile['items'] = [];
   let unit = 1;
@@ -194,6 +201,8 @@ async function readModel(archive: Archive, file: string, isRoot: boolean): Promi
         const at = attributes(raw);
         const id = whole(at.get('id'), 1);
         if (object || objects.has(id)) throw invalid('an object stands twice in a model');
+        known.objects += 1;
+        if (known.objects > MAX_OBJECTS) throw unsupported('too many objects');
         object = { file, id, type: at.get('type') ?? 'model', mesh: null, components: [] };
         objects.set(id, object);
       } else if (name === 'mesh' && object) {
@@ -241,7 +250,8 @@ async function readModel(archive: Archive, file: string, isRoot: boolean): Promi
 }
 
 type PartSettings = { kind: PartKind; colour: number | null };
-type ObjectSettings = { colour: number | null; parts: Map<number, PartSettings> };
+/** The parts by the id of their mesh: a mesh used several times in an object has an entry per use, in their order. */
+type ObjectSettings = { colour: number | null; parts: Map<number, PartSettings[]> };
 type Instance = { object: number; instance: number };
 type Settings = {
   objects: Map<number, ObjectSettings>;
@@ -278,9 +288,10 @@ async function readSettings(archive: Archive): Promise<Settings> {
         const kind = PART_KINDS.find((known) => known === said);
         if (!kind) throw unsupported('a part of a kind the bridge does not know');
         const id = whole(at.get('id'), 0);
-        if (inside.object.parts.has(id)) throw invalid('a part stands twice in the settings');
         inside.part = { kind, colour: null };
-        inside.object.parts.set(id, inside.part);
+        const uses = inside.object.parts.get(id);
+        if (uses) uses.push(inside.part);
+        else inside.object.parts.set(id, [inside.part]);
       } else if (name === 'plate') {
         inside.plate = { number: null, instances: [] };
       } else if (name === 'model_instance' && inside.plate) {
@@ -383,11 +394,12 @@ export async function readProjectFrom(archive: Archive): Promise<Project> {
   await refuseSpecialVolumes(archive);
   const settings = await readSettings(archive);
   const filaments = await projectFilaments(archive);
-  const main = await readModel(archive, root, true);
+  const known = { objects: 0 };
+  const main = await readModel(archive, root, true, known);
   const files = new Map<string, ModelFile>([[root, main]]);
   for (const object of main.objects.values()) {
     for (const { file } of object.components) {
-      if (!files.has(file)) files.set(file, await readModel(archive, file, false));
+      if (!files.has(file)) files.set(file, await readModel(archive, file, false, known));
     }
   }
 
@@ -418,8 +430,14 @@ export async function readProjectFrom(archive: Archive): Promise<Project> {
     if (!raw) throw invalid('an object of the project is not there');
     const said = settings.objects.get(id);
     const object: ProjectObject = { id, parts: [] };
+    const uses = new Map<number, number>();
     const add = (partId: number, found: Found[], type: string | undefined) => {
-      const part = said?.parts.get(partId);
+      const use = uses.get(partId) ?? 0;
+      uses.set(partId, use + 1);
+      const entries = said?.parts.get(partId) ?? [];
+      // One entry speaks for every use of its mesh; several have to say each of them.
+      if (entries.length > 1 && use >= entries.length) throw invalid('the settings do not name every part');
+      const part = entries[entries.length === 1 ? 0 : use];
       // Without a word of the settings on it, only a plain model is one.
       if (!part && type !== 'model') throw unsupported('an object of a kind the bridge does not know');
       const kind = part?.kind ?? 'normal_part';
@@ -502,7 +520,7 @@ export function choosePlate(project: Project, number: number | null): Plate {
 }
 
 /** The box around what is printed of a plate, in the coordinates of the project. */
-export function plateBox(plate: Plate): Box {
+export function plateBox(plate: Pick<Plate, 'placed'>): Box {
   const box = emptyBox();
   for (const { object, matrix } of plate.placed) {
     for (const part of object.parts) {

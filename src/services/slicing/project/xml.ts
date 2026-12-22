@@ -20,30 +20,50 @@ const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"'
 const decode = (text: string) =>
   text.includes('&') ? text.replace(/&(lt|gt|amp|quot|apos);/g, (_, name: string) => ENTITIES[name]!) : text;
 
-const ATTRIBUTE = /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+const ATTRIBUTE_NAME = /^[\w:.-]+$/;
 
-/** The attributes of a tag; a name twice makes the file invalid (two readers could take different ones). */
+/**
+ * The attributes of a tag, read in one pass whatever stands there (a pattern over a stranger's megabytes could go back
+ * and forth without an end). Anything but `name="value"` makes the file invalid, and so does a name twice: two readers
+ * could take different ones.
+ */
 export function attributes(raw: string): Map<string, string> {
   const found = new Map<string, string>();
-  ATTRIBUTE.lastIndex = 0;
-  for (let match = ATTRIBUTE.exec(raw); match; match = ATTRIBUTE.exec(raw)) {
-    const name = match[1]!;
+  let at = 0;
+  const space = () => {
+    while (at < raw.length && raw.charCodeAt(at) <= 0x20) at += 1;
+  };
+  for (space(); at < raw.length; space()) {
+    const equals = raw.indexOf('=', at);
+    const name = equals === -1 ? '' : raw.slice(at, equals).trimEnd();
+    if (name.length > 200 || !ATTRIBUTE_NAME.test(name)) throw invalid('an attribute is none');
     if (found.has(name)) throw invalid('an attribute stands twice in one element');
-    found.set(name, decode(match[2] ?? match[3] ?? ''));
+    at = equals + 1;
+    space();
+    const quote = raw[at];
+    const end = quote === '"' || quote === "'" ? raw.indexOf(quote, at + 1) : -1;
+    if (end === -1) throw invalid('an attribute has no value');
+    found.set(name, decode(raw.slice(at + 1, end)));
+    at = end + 1;
   }
   return found;
 }
 
-/** The end of the tag that begins at `from`: the first `>` outside quotes; -1 when it has not arrived yet. */
-function tagEnd(text: string, from: number): number {
-  let quote = 0;
-  for (let at = from; at < text.length; at += 1) {
+/** How far the search for the end of a tag has come: a long one arrives in many pieces. */
+type Search = { at: number; quote: number };
+
+/** The end of a tag: the first `>` outside quotes; -1 when it has not arrived yet, `search` then says where to go on. */
+function tagEnd(text: string, search: Search): number {
+  let { at, quote } = search;
+  for (; at < text.length; at += 1) {
     const code = text.charCodeAt(at);
     if (quote !== 0) {
       if (code === quote) quote = 0;
     } else if (code === 0x3e) return at;
     else if (code === 0x22 || code === 0x27) quote = code;
   }
+  search.at = at;
+  search.quote = quote;
   return -1;
 }
 
@@ -55,6 +75,8 @@ export async function readXml(chunks: AsyncIterable<Uint8Array>, handler: XmlHan
   const stack: string[] = [];
   let rootSeen = false;
   let rest = '';
+  /** Of the tag `rest` begins with, once its end was looked for in vain. */
+  let search: Search | null = null;
 
   const take = async (last: boolean): Promise<void> => {
     let at = 0;
@@ -78,8 +100,14 @@ export async function readXml(chunks: AsyncIterable<Uint8Array>, handler: XmlHan
         at = end + mark.length;
         continue;
       }
-      const end = tagEnd(rest, start + 1);
-      if (end === -1) break;
+      const looking: Search = search ?? { at: start + 1, quote: 0 };
+      search = null;
+      const end = tagEnd(rest, looking);
+      if (end === -1) {
+        // The rest is cut so that it begins with this tag.
+        search = { at: looking.at - start, quote: looking.quote };
+        break;
+      }
       if (end - start > MAX_TAG_CHARS) throw invalid('an XML element is too long');
       at = end + 1;
       if (special === '/') {

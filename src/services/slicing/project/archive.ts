@@ -21,6 +21,8 @@ export type ProjectLimits = { [K in keyof typeof PROJECT_LIMITS]: number };
 export type Archive = {
   names(): string[];
   has(name: string): boolean;
+  /** Unpacked, in bytes. */
+  size(name: string): number;
   /** The entry's bytes as they are unpacked. A missing entry makes the project invalid. */
   read(name: string): AsyncIterable<Uint8Array>;
   /** A small entry as a text; one larger than the limit of the configs is refused. */
@@ -36,7 +38,12 @@ const ofTheDisk = (error: unknown) => {
 const asProjectError = (error: unknown): unknown =>
   error instanceof ProjectError || ofTheDisk(error) ? error : invalid('the archive cannot be read');
 
-export async function openArchive(path: string, limits: ProjectLimits = PROJECT_LIMITS): Promise<Archive> {
+/** `signal`: ends every reading, for a cancel. */
+export async function openArchive(
+  path: string,
+  limits: ProjectLimits = PROJECT_LIMITS,
+  signal?: AbortSignal,
+): Promise<Archive> {
   let zip: ZipFile;
   try {
     zip = await yauzl.openPromise(path, { lazyEntries: true, autoClose: false, strictFileNames: false });
@@ -71,7 +78,10 @@ export async function openArchive(path: string, limits: ProjectLimits = PROJECT_
     try {
       const stream = await zip.openReadStreamPromise(entry);
       try {
-        for await (const chunk of stream) yield chunk as Uint8Array;
+        for await (const chunk of stream) {
+          signal?.throwIfAborted();
+          yield chunk as Uint8Array;
+        }
       } finally {
         stream.destroy();
       }
@@ -83,6 +93,7 @@ export async function openArchive(path: string, limits: ProjectLimits = PROJECT_
   return {
     names: () => [...entries.keys()],
     has: (name) => entries.has(name),
+    size: (name) => entries.get(name)?.uncompressedSize ?? 0,
     read,
     async text(name) {
       if ((entries.get(name)?.uncompressedSize ?? 0) > limits.configBytes)

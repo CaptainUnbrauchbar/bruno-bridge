@@ -81,7 +81,14 @@ import {
   type SlotFilament,
 } from './filament.ts';
 import { nozzleOf } from './nozzle.ts';
-import { failureOf, parseSlicerResult, type SlicerResult, type SlicingFailure } from './outcome.ts';
+import {
+  failureOf,
+  parseSlicerResult,
+  NO_ROOM,
+  PATH_CONFLICT,
+  type SlicerResult,
+  type SlicingFailure,
+} from './outcome.ts';
 import {
   findProcess,
   findProfile,
@@ -708,6 +715,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           to: join(folder.in, PROJECT_FILE),
           plate: record.plate,
           colours: plateOf,
+          signal,
           turned: orient || rotate.x !== 0 || rotate.y !== 0 || rotate.z !== 0,
         });
         await rm(model, { force: true });
@@ -774,7 +782,21 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         // A cancel may have come while the folder was made ready: the slicer is not started for nothing.
         stopped();
         if (attempt === 0) record = save(record, moved('slicing'));
-        const run = await slice(record, folder, signal);
+        let run = await slice(record, folder, signal);
+        const turned = job.orient || job.rotate.x !== 0 || job.rotate.y !== 0 || job.rotate.z !== 0;
+        if (
+          copy &&
+          (copy.arrange
+            ? copy.single && filaments.length > 1 && !turned && run.failure?.exitCode === NO_ROOM
+            : run.failure?.exitCode === PATH_CONFLICT)
+        ) {
+          // The author's arrangement leaves the prime tower no room: OrcaSlicer arranges with it. Or it finds none for
+          // both, beside a wide object: in the middle of the bed the tower may still fit into a corner.
+          await clearOutput(folder);
+          await writeInput(folder, JOB_FILE, { ...job, arrange: !copy.arrange });
+          stopped();
+          run = await slice(record, folder, signal);
+        }
         if (run.failure === null) {
           failure = null;
           result = run.result;
@@ -854,6 +876,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           // bridge itself finds of the model is replaced, or – released or printing by now – refuses this one.
           add: (job) => {
             if (copy) {
+              // Nor does it say that it left out an object it could not arrange.
+              const objects = job.metadata?.objects?.length ?? 0;
+              if (objects < copy.printed)
+                throw new Failed('does_not_fit', `${objects} of ${copy.printed} objects sliced`);
               // OrcaSlicer prints a colour it has no filament for in the first one, without a word: a result that
               // does not use exactly the filaments given to the plate's colours is no job.
               const inFile = new Set(
