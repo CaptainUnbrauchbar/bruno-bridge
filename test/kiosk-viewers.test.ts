@@ -141,6 +141,34 @@ describe('kiosk display while somebody who is no admin watches the camera', () =
     await controller.stop();
   });
 
+  it('wakes when the filament runs out and the print pauses, then dims again and still does not go off', async () => {
+    const printing = (state: string) => ({
+      type: 'snapshot',
+      snapshot: { connection: { reachable: true }, state },
+    });
+    const { controller, applied, receive, wait } = display();
+    await controller.start();
+    await receive(printing('printing'));
+    await receive(list());
+    await receive(list(guest(T0)));
+    // Hours into the print, past the time at which the display would be off without the guest.
+    await wait(2 * 3600);
+    expect(controller.state).toBe('dimmed');
+
+    await receive(printing('paused'));
+    expect(controller.state).toBe('active');
+    expect(applied.at(-1)).toEqual({ target: 'active', prev: 'dimmed' });
+    // The usual time to read the question, from the pause on; then dimmed, for as long as the pause and the guest last.
+    await wait(20);
+    expect(controller.state).toBe('active');
+    await wait(10);
+    expect(controller.state).toBe('dimmed');
+    await receive(printing('paused'));
+    await wait(2 * 3600);
+    expect(controller.state).toBe('dimmed');
+    await controller.stop();
+  });
+
   it('leaves everything as it is while only admins watch', async () => {
     const { controller, receive, wait } = display();
     await controller.start();
