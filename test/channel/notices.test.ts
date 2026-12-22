@@ -590,6 +590,20 @@ describe('the HMS detector', () => {
     expect(hmsRun([{ at: 0, hms: [door, info, unknown] }]).codes).toEqual([]);
   });
 
+  it('the camera’s warning of possible spaghetti is told although it is only of severity common', () => {
+    const [first, second] = ['0C00-0300-0003-0008', '0C00-0300-0003-001B'].map(
+      (code) => ({ code, severity: 'common' }) as const,
+    ) as [HmsCode, HmsCode];
+    expect(
+      hmsRun([
+        { at: 0, hms: [first] },
+        { at: 1000, hms: [first] },
+      ]).codes,
+    ).toEqual([first.code]);
+    expect(hmsRun([{ at: 0, hms: [second] }]).codes).toEqual([second.code]);
+    expect(hmsRun([{ at: 0, hms: [first, second], state: 'finished' }]).codes).toEqual([]);
+  });
+
   it('none while the printer works on no print – loading a spool by hand – and none when a print starts with it', () => {
     for (const idle of ['idle', 'finished', 'failed'] as const)
       expect(hmsRun([{ at: 0, hms: [A, B], state: idle }]).codes).toEqual([]);
@@ -686,6 +700,17 @@ describe('the pause and the HMS errors that explain it', () => {
       other.code,
     ]);
   });
+
+  it.each([0x0300_8003, 0x0c00_8042])(
+    'a pause for spaghetti (%i) and its warning are one notice',
+    (printError) => {
+      const warning = { code: '0C00-0300-0003-0008', severity: 'common' } as const;
+      const { drafts } = run([state('printing'), state('paused', { printError, hms: [warning] })]);
+      expect(drafts).toEqual([
+        expect.objectContaining({ type: 'print_paused', cause: 'error', explained: [warning.code] }),
+      ]);
+    },
+  );
 
   it('an HMS error that comes while the pause waits for its code is held until the pause is told', () => {
     const other = serious('0C00-0300-0002-0001');
