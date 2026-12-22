@@ -9,8 +9,9 @@
 // | `print_failed`   | once per print: `FAILED` of a print the bridge saw running or paused, not a stop      | 6 h   |
 // | `print_paused`   | once per pause the printer made (never one a person made); again after a resume,      | 1 h   |
 // |                  | unless it repeats the last one (cause, code) after a run of less than a minute        |       |
-// | `hms_error`      | once per code (`fatal`, `serious`) while the printer works on a print; again after    | 1 h   |
-// |                  | a clear of ≥1 min; never for the code that explains the pause just told               |       |
+// | `hms_error`      | once per code (`fatal`, `serious`, the warning of possible spaghetti) while the       | 1 h   |
+// |                  | printer works on a print; again after a clear of ≥1 min; never for the code that      |       |
+// |                  | explains the pause just told                                                          |       |
 //
 // The detectors are pure functions over one look at the printer (its state, how it names the print, its error code
 // and HMS list) and what they remember of the looks before. The watch runs them after every change of the queue,
@@ -47,7 +48,8 @@
 //   sends nothing (a person did it). Another code sends it at once, none `FAIL_CODE_WAIT_MS` after the failure.
 // - A print of a queue job is told only once the queue has ended the job, so that the job events go first (or
 //   `JOB_END_WAIT_MS` after the end, for a queue that cannot end it).
-// - An HMS entry of severity `common` or `info` (the open door) is no error and sends nothing; neither does an error
+// - An HMS entry of severity `common` or `info` (the open door) is no error and sends nothing – but for the camera's
+//   warning of possible spaghetti (`SPAGHETTI_HMS`), which asks a person to look and decide; neither does an error
 //   while the printer does not work on a print (`idle`, `finished`, `failed`: a person at the printer, loading a
 //   spool by hand, sees it on the panel), nor the HMS entries that explain the pause told (its runout entry, the
 //   entries of the module its `print_error` names, or the errors that paused it without a code) while that pause
@@ -244,11 +246,24 @@ export const isFilamentPrompt = (code: number): boolean =>
 const RUNOUT_HMS = /^(?:07|12|18)[0-9A-F]{2}-2[0-3]00-0002-0001$/;
 export const isRunoutHms = (code: string): boolean => RUNOUT_HMS.test(code);
 
-/** The HMS errors of a look (`fatal`, `serious`), each code once. */
+/**
+ * The camera's warning of possible spaghetti ("check and decide"): only of severity `common`, and the printer may go
+ * on printing, so without a push nobody hears of it. From the HMS catalogue; not seen at the printer yet
+ * (docs/DETECTION_TESTS.md).
+ */
+const SPAGHETTI_HMS: ReadonlySet<string> = new Set(['0C00-0300-0003-0008', '0C00-0300-0003-001B']);
+/** The `print_error` of a pause for detected spaghetti outside the warning's own module `0C00`. */
+const SPAGHETTI_ERROR = 0x0300_8003;
+
+/** The HMS errors of a look (`fatal`, `serious`, and the warning of possible spaghetti), each code once. */
 const hmsErrors = (look: Pick<NoticeLook, 'hms'>): string[] => [
   ...new Set(
     look.hms
-      .filter((entry) => entry.severity !== null && HMS_ERROR_SEVERITIES.has(entry.severity))
+      .filter(
+        (entry) =>
+          (entry.severity !== null && HMS_ERROR_SEVERITIES.has(entry.severity)) ||
+          SPAGHETTI_HMS.has(entry.code),
+      )
       .map((entry) => entry.code),
   ),
 ];
@@ -272,7 +287,8 @@ function causeOfCode(code: number): 'filament_runout' | 'filament_change' | 'err
 
 /**
  * The HMS errors that explain a pause or failure: its runout entry, the entries of the module its `print_error`
- * names (the first four digits), or – without a code – the errors that stopped it.
+ * names (the first four digits) and the spaghetti warning for a pause for spaghetti, or – without a code – the errors
+ * that stopped it.
  */
 function explainedBy(look: NoticeLook, cause: PauseCause | FailureCause, code: number | null): string[] {
   const errors = hmsErrors(look);
@@ -280,7 +296,10 @@ function explainedBy(look: NoticeLook, cause: PauseCause | FailureCause, code: n
   if (code === null) return cause === 'filament_runout' ? errors.filter(isRunoutHms) : errors;
   const module = ((code >>> 16) & 0xffff).toString(16).toUpperCase().padStart(4, '0');
   return errors.filter(
-    (entry) => entry.startsWith(`${module}-`) || (cause === 'filament_runout' && isRunoutHms(entry)),
+    (entry) =>
+      entry.startsWith(`${module}-`) ||
+      (cause === 'filament_runout' && isRunoutHms(entry)) ||
+      (code === SPAGHETTI_ERROR && SPAGHETTI_HMS.has(entry)),
   );
 }
 
