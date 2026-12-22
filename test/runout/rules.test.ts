@@ -2,9 +2,10 @@
 // same filament, and when a resume is refused.
 
 import { describe, expect, it } from 'vitest';
+import { planUsage } from '../../src/services/channel/bookings.ts';
 import { answerRunout, noteResumed, switchFeed } from '../../src/services/history/segments.ts';
 import { parseRunoutId, runoutOf, type RunoutInput } from '../../src/services/runout/rules.ts';
-import { slotCodeOf, takenSoFar } from '../../src/services/runout/service.ts';
+import { slotCodeOf, takenByRunout } from '../../src/services/runout/service.ts';
 import type { RecordSegment } from '../../src/shared/history.ts';
 import { RunoutSchema } from '../../src/shared/runout.ts';
 import {
@@ -232,12 +233,18 @@ describe('the small parts', () => {
     ).toEqual(['A2', 'B1', 'HT1', null]);
   });
 
-  it('what the print took so far is what an end now would book', () => {
-    const segments = ranOut({ id: 9, name: 'PLA Black' });
-    expect(takenSoFar(record(segments), 7, T1)).toBeCloseTo(62, 2);
-    expect(takenSoFar(record(segments), 9, T1)).toBe(0);
-    const later = { ...record(segments), progress_percent: 80, layer_current: 185 };
-    // By layers: 142 of the 185 printed so far, of 80 g.
-    expect(takenSoFar(later, 7, T2)).toBeCloseTo((80 * 142) / 185, 1);
+  it('what the print took of the spool is what the booking of the finished print will say', () => {
+    // By layers as the booking splits it, 142 of 228 – not the 62 % the printer shows.
+    const share = (100 * 142) / 228;
+    const changed = ranOut({ id: 9, name: 'PLA Black' });
+    expect(takenByRunout(record(changed), 7, T1)).toBeCloseTo(share, 1);
+    // The same later on, and while the old spool is still named in the slot.
+    const later = { ...record(changed), progress_percent: 80, layer_current: 185 };
+    expect(takenByRunout(later, 7, T2)).toBeCloseTo(share, 1);
+    expect(takenByRunout(record(ranOut({ id: 7, name: 'PLA Black' })), 7, T1)).toBeCloseTo(share, 1);
+    const booked = planUsage({ ...later, result: 'completed', finished_at: T2 });
+    expect(booked?.bookings.find((entry) => entry.spool_id === 7)?.grams).toBe(takenByRunout(later, 7, T2));
+    // Without layers by the progress.
+    expect(takenByRunout({ ...record(changed), layer_total: null }, 7, T1)).toBeCloseTo(62, 2);
   });
 });

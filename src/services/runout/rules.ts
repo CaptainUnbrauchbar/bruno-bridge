@@ -32,7 +32,7 @@ export type RunoutInput = {
   slots: Pick<SlotList, 'slots' | 'fresh'>;
   /** A spool of the copy of the app's spools. */
   spool: (id: number) => Spool | null;
-  /** What the print took of a spool so far, in g. */
+  /** What the print took of the spool that ran out, in g (`takenByRunout`). */
   taken: (spoolId: number) => number;
   /** Whether the usage of the print will be booked in the app. */
   booked: boolean;
