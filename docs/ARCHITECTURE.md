@@ -67,7 +67,10 @@ when they need it. Read the section of the area you change; keep it current in t
   that is being set up, so that its assignment is kept before the database closes (not for a tag being stored
   in the app: that one is learned at the next scan); the printer connection one after it, and the print records'
   subscription to the queue before the database). An uncaught fault is logged and
-  ends the process; systemd starts a fresh one.
+  ends the process; systemd starts a fresh one. So does an error of the database that nobody caught: an I/O error, or
+  another process holding its write lock for longer than the busy timeout of 5 s (seen within seconds, because the
+  printer's reports are written; one that a request or a check meets first is logged and answered 500). The log's last
+  line is always `The bridge ended` with the exit code; a log without it means a process killed from outside or crashed.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
   clock or database: the transitions of a job as one table, the rules of the plate, and `decide`, which says
   whether the next job may start. `docs/QUEUE.md` explains them with the same tables – **change code, tests and
@@ -3622,7 +3625,8 @@ when they need it. Read the section of the area you change; keep it current in t
     or `other_request`. A job that is gone by then is nothing to replace, and no warning. A start that is refused
     and a slicing that fails, is cancelled or is cut off never reach that transaction: the earlier result is never
     lost for nothing. **Only the job an earlier slicing of the same request and model file became can be named**
-    (`store.becameJob`, among the slicings the bridge still keeps): any other id – a `.gcode.3mf` somebody uploaded
+    (`becameJob`: by the slicings the bridge still keeps, or by what an open job itself was sliced from, so also one
+    that was queued again after its print): any other id – a `.gcode.3mf` somebody uploaded
     for the request, the result of another model, a job that is not there – is ignored at the start and stored as
     none (`replaces_job_id: null` in the answer), so a wrong id never deletes somebody's upload and never comes to
     name a later job. Files of the replaced job that cannot be removed (in use) are logged and left; the slicing
@@ -3702,22 +3706,41 @@ when they need it. Read the section of the area you change; keep it current in t
     filament of a spool of the app** (`spoolFilament`, read fresh from the copy) or of a material
     (`materialFilament`), **no slot** (`target: null`: the job's release pre-flight runs at once and maps a slot by
     material and colour; a spool not loaded keeps it blocked until it is), **only the server's presets**
-    (`server:…`), and a replaced job that is no longer on hold refuses the start (`already_released`) instead of
-    adding a second job. An admin's start never waits behind the line, only behind the one that runs (409, as
-    before). What `begin` refuses goes back on the channel as an ended slicing with its code (`refusalCodeOf`:
+    (`server:…`), and **never a second job** of the same request and file: the bridge looks for the open jobs of
+    the model itself (`openJobsOf`, by what the jobs were sliced from, whoever sliced them and whatever
+    `replaces_job_id` says), at the start and again when it adds the new job (`replaceableByApp`) – a person's on hold
+    are replaced, released or printing they refuse the slicing (`already_released`), and **one that came from an
+    admin's slicing always refuses it** (`sliced_by_admin`), however far that job is; an admin's slicing may replace
+    either, also one an admin started through the app (`by_admin` of `slicing.start`). **A job knows what it was sliced from** (`jobs.sliced_file_id`, `jobs.sliced_by`, migration 0026;
+    `JobRecord.sliced`), and one queued again keeps it: neither the ended job (`requeued_from` is empty once that is
+    deleted) nor the slicing's row need be there any more. An admin's start never waits behind the line, only behind
+    the one that runs: it is still refused then (409), but behind a slicing through the app the line holds back for it
+    until the admin starts again, at most two minutes after that one ended (`adminFirst`; only then does the text of
+    the 409 say so). A slicing taken from the line has no row while the spools are read
+    (up to 2.5 s); it is `beginning` until then, and cancel, discard, sync and a repeated start see it. What `begin` refuses goes back on the channel as an ended slicing with its code (`refusalCodeOf`:
     `profile_unknown`, `spool_unknown`, `nozzle_unknown`, …; new failure codes of the API). `slicing.state` tells
     the app every change of its slicings and the places in the line; `slicing.catalog` (after `hello` and when it
-    changes, looked at every 30 s) the server's presets for the nozzle, the plate type and whether a slicing can
-    start. `slicing.cancel` cancels a waiting or running one, `slicing.discard` deletes the job of a result while it
-    still waits on hold for its request. **Every slicing that ends** – through the app or the admin's – becomes the
+    changes: the nozzle and the plate type are looked at every second in memory, the presets every 30 s) the server's presets for the nozzle, the plate type and whether a slicing can
+    start. `slicing.cancel` cancels a waiting or running one, `slicing.discard` ends whatever there is: a waiting one
+    leaves the line, a running one is stopped, one that imports never becomes a job (`dropImport`: the job it was to
+    replace stays) or, when its job is there already, loses it the moment it ends – the app hears `cancelled` either
+    way –, and a result's job goes while it still waits on hold for its request (one an admin queued again stays).
+    Each is answered with
+    `slicing.discarded` once that is so – also for an id the bridge does not know –, and the app repeats a discard
+    after every `hello` until then. **Every slicing that ends** – through the app or the admin's – becomes the
     event `slicing_ended` in the outbox (`expires_at` 7 days; texts in English and German; the app pushes it, to-do
-    `slicing-done-push`), after the preview of one through the app was uploaded to the app
+    `slicing-done-push`), with the jobs that went from the queue for its own (`replaced_job_ids`, kept in
+    `params_json` in the transaction that replaced them, and told also when that slicing was dropped since: the app
+    shows no result whose job is gone), after the preview of one through the app was uploaded to the app
     (`PUT /api/bridge/slicings/{app_slicing_id}/preview`, gzipped BLP; one that fails is `result.preview: false`).
     `reported_at` notes it, so that an end a restart cut off before the outbox is written at the next start. Rows
-    of app slicings whose end is not reported or whose job still waits are kept beyond the 20, so that a later
-    slicing of the same model can replace that job. The API shows `origin` (`admin`, `app`) and `target: null` on
+    of app slicings whose end is not reported, and every row whose job has not ended (without its preview), are kept
+    beyond the 20: only by them a discard finds that job. The texts of the event are cut to
+    what the app takes, and it stays below the app's 64 KiB per call (`SLICING_ENDED_MAX`). The API shows `origin` (`admin`, `app`) and `target: null` on
     every slicing.
-  - **Start and stop:** at its start the bridge fails what a restart cut off (`interrupted`), runs the stop command
+  - **Start and stop:** at its start the bridge fails what a restart cut off (`interrupted`) – except a slicing whose job
+    was in the queue already (`imported_job_id`, migration 0026, written with the job in one transaction): that one is
+    `done`, without its preview –, runs the stop command
     for it and for every folder of a slicing left in the work folder, removes those folders (never one whose name
     is no slicing's id) and previews no row names; a new slicing waits for that. At its stop the slicing under way
     is stopped and ends `interrupted` (the shutdown step `slicing`, before the app access and the database); one
@@ -3735,7 +3758,9 @@ when they need it. Read the section of the area you change; keep it current in t
     knows the presets of the bundle where there is one, else every name built as a P2S preset's, the preset files,
     and – as OrcaSlicer – every `Generic` name), and a binary STL
     whose header says `mock:exit=<code>`, `mock:ended=oom-kill|signal` or `mock:delay=<ms>` ends or waits as told
-    (the fake app's `unsliceable.stl`). Into an empty base folder it writes the server's own presets – the eight
+    (the fake app's `unsliceable.stl`; `scripts/slicing-e2e/run.mjs` uses the delay to run slicing for users between
+    a checkout of the app and this bridge on one machine and compares the two after each scenario – by hand, before a
+    release that changes the channel). Into an empty base folder it writes the server's own presets – the eight
     printer presets and the 28 profiles, the same files as the role installs (a test compares them) – and its
     result names the nozzle of the printer preset it was run with, diameter and flow type, as OrcaSlicer's does.
   - **Found on the server (2026-12-20):** real models of the app slice and queue as built; a restart of the bridge

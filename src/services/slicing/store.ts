@@ -29,6 +29,10 @@ export type SlicingParams = {
   plateType: PlateType;
   /** The job the result is to replace in the queue; not there in rows from before it could be asked for. */
   replacesJobId?: number | null;
+  /** An admin started it through the app: its job is an admin's like one of the slicing view. */
+  byAdmin?: boolean;
+  /** The jobs that went from the queue when its own was added; not there when none did. */
+  replacedJobIds?: number[];
 };
 
 export type StoredError = { code: SlicingErrorCode; detail: string | null; exitCode: number | null };
@@ -52,6 +56,8 @@ export type SlicingRecord = {
   warnings: StoredWarning[];
   result: StoredResult | null;
   jobId: number | null;
+  /** The job it added to the queue, from the moment the job is there (migration 0026); `jobId` only once `done`. */
+  importedJobId: number | null;
   /** Relative to the data folder. */
   previewPath: string | null;
   origin: SlicingOrigin;
@@ -83,12 +89,13 @@ type Row = {
   app_slicing_id: string | null;
   requested_by: number | null;
   reported_at: string | null;
+  imported_job_id: number | null;
 };
 
 const SELECT =
   'SELECT id, request_id, file_id, filename, status, status_since, created_at, ended_at, params_json, ' +
   'fetched_bytes, total_bytes, error_json, warnings_json, result_json, job_id, preview_path, origin, app_slicing_id, ' +
-  'requested_by, reported_at FROM slicings';
+  'requested_by, reported_at, imported_job_id FROM slicings';
 
 const ACTIVE = ACTIVE_SLICING_STATUSES.map((status) => `'${status}'`).join(', ');
 
@@ -134,6 +141,7 @@ function toRecord(row: Row): SlicingRecord {
     appSlicingId: row.app_slicing_id,
     requestedBy: row.requested_by,
     reportedAt: row.reported_at,
+    importedJobId: row.imported_job_id,
   };
 }
 
@@ -191,8 +199,8 @@ export function createSlicingStore(db: Database) {
       db.run(
         'INSERT INTO slicings (id, request_id, file_id, filename, status, status_since, created_at, ended_at, ' +
           'params_json, fetched_bytes, total_bytes, error_json, warnings_json, result_json, job_id, preview_path, ' +
-          'origin, app_slicing_id, requested_by, reported_at) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'origin, app_slicing_id, requested_by, reported_at, imported_job_id) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         record.id,
         record.requestId,
         record.fileId,
@@ -213,6 +221,7 @@ export function createSlicingStore(db: Database) {
         record.appSlicingId,
         record.requestedBy,
         record.reportedAt,
+        record.importedJobId,
       );
     },
 
@@ -221,7 +230,7 @@ export function createSlicingStore(db: Database) {
       db.run(
         'UPDATE slicings SET filename = ?, status = ?, status_since = ?, ended_at = ?, params_json = ?, ' +
           'fetched_bytes = ?, total_bytes = ?, error_json = ?, warnings_json = ?, result_json = ?, job_id = ?, ' +
-          'preview_path = ?, reported_at = ? WHERE id = ?',
+          'preview_path = ?, reported_at = ?, imported_job_id = ? WHERE id = ?',
         record.filename,
         record.status,
         record.statusSince,
@@ -235,6 +244,7 @@ export function createSlicingStore(db: Database) {
         record.jobId,
         record.previewPath,
         record.reportedAt,
+        record.importedJobId,
         record.id,
       );
     },

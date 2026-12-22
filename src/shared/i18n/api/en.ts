@@ -376,6 +376,8 @@ export const en = {
     notFound: 'There is no such slicing.',
     noPreview: 'This slicing has no preview.',
     busy: 'Another model is being sliced right now. Wait until it is done, or cancel it.',
+    busyAhead:
+      'Another model is being sliced right now. Wait until it is done, or cancel it. If you start within two minutes after that, yours goes before the slicings that wait.',
     noMachinePreset: (diameter: string, highFlow: boolean) =>
       `The server has no printer preset for the P2S with the ${diameter} mm ${highFlow ? 'high-flow ' : ''}nozzle, so nothing can be sliced for it.`,
     nozzleUnknown:
@@ -430,6 +432,8 @@ export const en = {
       internal: 'Something went wrong in the bridge. Its log has the details.',
       already_released:
         'The earlier result of this model was released for printing meanwhile, so it was not sliced again. Ask the admin.',
+      sliced_by_admin:
+        'An admin has already sliced this model, so there is nothing left for you to do. If you want it sliced differently, ask the admin.',
       spool_unknown:
         'The chosen spool is not in the inventory any more, or it names no material. Choose another one.',
       profile_unknown: 'This profile is not on the server any more. Choose the profile again.',

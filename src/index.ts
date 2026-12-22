@@ -145,6 +145,9 @@ process.on('unhandledRejection', (err) => {
   log.error('Unhandled rejection', { err });
   process.exit(1);
 });
+// The log's last line, whatever ended the process, also what nobody announced (a library's `process.exit`, nothing
+// left to do): a log without it means that the process was killed or crashed, and only systemd knows more.
+process.on('exit', (code) => log[code === 0 ? 'info' : 'error']('The bridge ended', { exit_code: code }));
 
 // zod's built-in messages in the default language of the instance (zod itself is English). The schemas' own
 // messages are translated per request (src/lib/openapi.ts).

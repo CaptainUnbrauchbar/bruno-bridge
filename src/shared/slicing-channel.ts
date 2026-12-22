@@ -14,6 +14,19 @@ export const SLICING_LINE_MAX = 8;
 export const SLICING_SYNC_MAX = 50;
 /** How long an ended slicing is worth telling the app (`expires_at` of `slicing_ended`). */
 export const SLICING_ENDED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * The longest texts the app takes in `slicing_ended`; the bridge cuts what is longer. The app takes at most 64 KiB per
+ * call as well, so the warnings are fewer and their details shorter than it would allow for each.
+ */
+export const SLICING_ENDED_MAX = {
+  message: 500,
+  detail: 2000,
+  warnings: 10,
+  warningDetail: 1000,
+  filename: 255,
+  preset: 300,
+  material: 50,
+} as const;
 /** The event type of an ended slicing. */
 export const SLICING_ENDED_EVENT = 'slicing_ended';
 
@@ -41,6 +54,8 @@ export const SlicingStartMessageSchema = z.object({
   orient: z.boolean().default(false),
   replaces_job_id: z.number().int().positive().nullable().optional(),
   user_id: z.number().int().positive(),
+  /** The person is an admin; an app from before the field does not say so. */
+  by_admin: z.boolean().default(false),
 });
 export type SlicingStartMessage = z.infer<typeof SlicingStartMessageSchema>;
 
@@ -84,7 +99,13 @@ export type SlicingCatalogMessage = {
   }[];
 };
 
-export type SlicingBridgeMessage = SlicingStateMessage | SlicingCatalogMessage;
+/**
+ * The answer to every `slicing.discard`, once nothing of the slicing runs any more and its job, if it waited on hold,
+ * is deleted. The app repeats a discard after every `hello` until it has this.
+ */
+export type SlicingDiscardedMessage = { type: 'slicing.discarded'; slicing_id: string };
+
+export type SlicingBridgeMessage = SlicingStateMessage | SlicingCatalogMessage | SlicingDiscardedMessage;
 
 /** A text in both languages of the app. */
 export type BothLanguages = { en: string; de: string };
@@ -121,4 +142,9 @@ export type SlicingEndedData = {
   nozzle: { diameter_mm: number | null; flow: string | null } | null;
   plate_type: string | null;
   job_id: number | null;
+  /**
+   * The jobs that went from the queue when this slicing's own was added, also when that one was dropped since: what
+   * the app shows as their result is gone.
+   */
+  replaced_job_ids: number[];
 };
