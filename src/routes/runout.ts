@@ -52,7 +52,7 @@ export function runoutRoutes({ runout }: RunoutRouteDeps) {
       description:
         'Kept with the print and sent to the app with the booking at its end: `true` sets the spool to 0 g after ' +
         'the grams were taken off, `false` books normally. It can be changed until the print ends; without an ' +
-        'answer the usage is booked normally and the app asks on. Nothing is sent to the printer, and no weight ' +
+        'answer the usage is booked normally. Nothing is sent to the printer, and no weight ' +
         'changes now. 409 when the run-out named is not the current one any more.',
       request: { body: jsonBody(RunoutAnswerBodySchema) },
       responses: {

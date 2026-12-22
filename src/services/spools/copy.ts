@@ -1,4 +1,4 @@
-// The spool copy in the database: the SQL for `spool_copy` and `spool_sync` (migrations 0006, 0011). No rules here –
+// The spool copy in the database: the SQL for `spool_copy` and `spool_sync` (migrations 0006, 0011, 0027). No rules here –
 // service.ts decides when the copy changes.
 
 import type { Database, SqlValue } from '../../db/database.ts';
@@ -24,6 +24,7 @@ const COLUMNS = [
   'tray_info_idx',
   'filament_id',
   'slicer_preset',
+  'code',
   'updated_at',
   'synced_at',
 ] as const satisfies readonly (keyof CopyRow)[];

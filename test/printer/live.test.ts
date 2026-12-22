@@ -687,7 +687,7 @@ describe('the run-out in the live feed', () => {
     reading: { state: 'paused' },
     slots: { fresh: true, slots: [] },
     spool: () => null,
-    taken: () => 0,
+    taken: () => ({ grams: 0, carries: true }),
     booked: true,
   }) as Runout;
 

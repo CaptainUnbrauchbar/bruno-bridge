@@ -512,6 +512,12 @@ describe('the cause of a pause', () => {
     ['a confirmation a minute before', { pauseAskedAt: iso(T0 - 60_000) }, 'unknown', null],
     ['the AMS in a filament change', { filamentChanging: true }, 'filament_change', null],
     ['a code before a person', { printError: 83_918_929, pauseAskedAt: at }, 'error', 83_918_929],
+    [
+      'a person, while the entry of an earlier run-out is still listed',
+      { pauseAskedAt: at, hms: [{ code: '0700-2100-0002-0001', severity: 'serious' }] },
+      'user',
+      null,
+    ],
     ['a person before a filament change', { pauseAskedAt: at, filamentChanging: true }, 'user', null],
     ['nothing to go by', {}, 'unknown', null],
     ['print_error 0 is none', { printError: 0 }, 'unknown', null],

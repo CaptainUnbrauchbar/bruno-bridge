@@ -110,9 +110,10 @@ export const RecordSegmentSchema = z
       .optional()
       .meta({
         description:
-          "Only on a segment without a spool: the print's progress when its slot was last reported empty after " +
-          'something was printed in it – the unknown spool has left the slot, and a spool assigned later fed from ' +
-          'there on. Left out when never',
+          "The print's progress when its slot was last reported empty after something was printed in it: the filament " +
+          'has left the slot, and a spool assigned later fed from there on. On a segment that ended there the rest in ' +
+          'the tube may still have fed: a pause for the run-out soon afterwards moves its end and takes this away. ' +
+          'Left out when never',
       }),
     emptied_layer: z.number().int().min(0).nullable().optional().meta({
       description: 'The layer the print had reached at `emptied_percent`; `null` when unknown',
@@ -125,9 +126,9 @@ export const RecordSegmentSchema = z
       .meta({
         description:
           '`spool_change`: another spool was assigned to the slot, or this one to another slot; `runout`: the ' +
-          'printer paused because the filament of this slot ran out (also set on a segment the change of the ' +
-          'spool had closed at that very progress, and on one without a spool that a spool assigned later ended ' +
-          'where its slot was last reported empty). `null`: not closed – it ended with the print',
+          'filament of this slot ran out: the printer paused for it or went on from another slot, or the slot was ' +
+          'reported empty and another spool assigned afterwards (also set on a segment the change of the spool had ' +
+          'closed at the very progress of such a pause). `null`: not closed – it ended with the print',
       }),
     fed_from: slotAddress()
       .optional()
@@ -153,8 +154,8 @@ export const RecordSegmentSchema = z
       .optional()
       .meta({
         description:
-          'Only with `runout`: when the print went on after it (at once when the printer went on by itself); `null` ' +
-          'again when it paused once more at the same place',
+          'Only with `runout`: when the print went on after it (at once when the printer went on by itself, or did not ' +
+          'stop so far); `null` again when it paused, or paused once more at the same place',
       }),
     empty: z
       .boolean()
@@ -162,7 +163,7 @@ export const RecordSegmentSchema = z
       .meta({
         description:
           'Only with `runout`: what a person answered to "was the spool empty?". Left out until somebody did; the ' +
-          'usage is booked normally then, and the app asks on',
+          'usage is booked normally then',
       }),
     answered_at: timestamp().optional().meta({ description: 'When `empty` was answered last' }),
   })

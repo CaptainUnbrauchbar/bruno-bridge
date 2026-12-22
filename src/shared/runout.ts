@@ -21,6 +21,10 @@ export const RunoutSpoolSchema = z
   .object({
     id: z.number().int().positive(),
     name: z.string().nullable(),
+    code: z.string().nullable().meta({
+      description: 'Its inventory code in the app; two spools may have the same name',
+      example: 'F004',
+    }),
     material: z.string().nullable(),
     color_name: z.string().nullable(),
     color_hex: z.string().nullable(),
@@ -55,7 +59,8 @@ export const RunoutSchema = z
     resume_blocked: z.boolean().meta({
       description:
         'A resume from the panel or the app is refused (409): the printer waits, the slot is reported empty, and no ' +
-        'other slot holds the same filament in the same colour. Never while the bridge does not know; the ' +
+        'other slot holds the same filament in the same colour or is reported as feeding. Never while the bridge ' +
+        'does not know; the ' +
         "printer's own screen always works",
     }),
     filament: z
@@ -81,8 +86,8 @@ export const RunoutSchema = z
       }),
     question: z.boolean().meta({
       description:
-        'Whether to ask "was the spool empty?": the spool is known and its usage will be booked. The answer can be ' +
-        'changed until the print ends',
+        'Whether to ask "was the spool empty?": the spool is known, and a booking of its part of the print will ' +
+        'carry the answer to the app. It can be changed until the print ends',
     }),
     empty: z
       .boolean()
@@ -90,7 +95,7 @@ export const RunoutSchema = z
       .meta({
         description:
           'The answer: `true` sets the spool to 0 g with the booking at the end of the print, `false` books normally, ' +
-          '`null`: nobody answered – booked normally, and the app asks on after the print',
+          "`null`: nobody answered – booked normally; an admin can still answer on the request's page in the app",
       }),
     next: z
       .object({
@@ -107,7 +112,8 @@ export const RunoutSchema = z
       .meta({ description: 'What feeds the print from the run-out on; `null` while that is not known' }),
     choose_spool: z.boolean().meta({
       description:
-        'A spool sits in the slot again and nobody said which: without a choice the rest is booked to no spool',
+        'A spool sits in the slot again and nobody said which: without a choice the rest is booked to no spool. On ' +
+        'the external holder, which has no sensor: once the old spool was empty or the print goes on',
     }),
     others: z
       .array(

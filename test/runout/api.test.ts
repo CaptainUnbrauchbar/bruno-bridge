@@ -109,7 +109,7 @@ describe('the run-out of the print that runs', () => {
     const late = await answer(app(), { id: '41-0', empty: true }, 'panel', 'de');
     expect(late.status).toBe(409);
     expect(await message(late)).toBe(
-      'Diese Frage ist hier nicht mehr offen. Nach dem Druck fragt die App nach der Spule.',
+      'Diese Frage ist nicht mehr offen. Das Gewicht der Spule lässt sich im Inventar ändern.',
     );
   });
 

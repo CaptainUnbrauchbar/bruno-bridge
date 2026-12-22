@@ -918,6 +918,10 @@ describe('the segments of a print (to-do print-multi-spool-runout)', () => {
       empty(0, 2);
       trays({ 2: GONE, 3: PLA }, 3);
       report('RUNNING', 'ref', at(61, 19));
+      report('RUNNING', 'ref', at(62, 20));
+      expect(history.printsFrom(0, 3)).toBe(false);
+      // The third report in a row that names it; the print was at 61 % at the first.
+      report('RUNNING', 'ref', at(63, 20));
       expect(history.printsFrom(0, 3)).toBe(true);
       expect(history.printsFrom(0, 2)).toBe(true);
       expect(segments(id)?.filter(([tray]) => tray === 2)).toEqual([
@@ -941,17 +945,31 @@ describe('the segments of a print (to-do print-multi-spool-runout)', () => {
       });
     });
 
-    it('a slot a person chose in a pause without a run-out is a change of the spool', () => {
+    it('another slot named again and again proves nothing while the slot of the print holds its spool', () => {
       const id = printing();
       reading = { ...reading, state: 'paused' };
       report('PAUSE', 'ref', at(61, 19));
       trays({ 2: PLA, 3: PLA }, 3);
       reading = { ...reading, state: 'printing' };
-      report('RUNNING', 'ref', at(61, 19));
-      expect(segments(id)?.filter(([tray]) => tray === 2)).toEqual([
-        [2, 7, 0, 61, 'spool_change'],
-        [2, 9, 61, null, null],
-      ]);
+      for (let count = 0; count < 5; count += 1) report('RUNNING', 'ref', at(61 + count, 19));
+      expect(segments(id)?.filter(([tray]) => tray === 2)).toEqual([[2, 7, 0, null, null]]);
+    });
+
+    it('counts reports, not looks: a change of the queue brings no new one', () => {
+      const id = printing();
+      empty(0, 2);
+      trays({ 2: GONE, 3: PLA }, 3);
+      const reported = (seconds: number) => `2026-12-22T14:32:${String(seconds).padStart(2, '0')}.000Z`;
+      const say = (seconds: number) => {
+        const connection = { reachable: true, since: null, last_report_at: reported(seconds) };
+        reading = { ...reading, connection };
+        report('RUNNING', 'ref', at(61, 19));
+      };
+      for (let count = 0; count < 5; count += 1) say(1);
+      expect(segments(id)).toHaveLength(2);
+      say(2);
+      say(3);
+      expect(segments(id)).toHaveLength(3);
     });
 
     it('the spool of the print before, still loaded at the start, is no other slot', () => {

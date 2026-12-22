@@ -49,18 +49,25 @@ export function slotCodeOf({ ams_id, tray_id }: { ams_id: number; tray_id: numbe
 
 /**
  * What a print takes of the spool that ran out, as its booking will say once the print is finished: up to the
- * run-out, split as bookings are. A spool still named in the slot feeds nothing any more.
+ * run-out, split as bookings are; and whether one of these bookings carries that run-out, and with it an answer. A
+ * spool still named in the slot feeds nothing any more.
  */
-export function takenByRunout(record: PrintRecord, spoolId: number, at: string): number {
+export function takenByRunout(
+  record: PrintRecord,
+  spoolId: number,
+  at: string,
+): { grams: number; carries: boolean } {
   const segments = record.segments.map((segment) =>
     segment.to_percent === null && segment.spool_id === spoolId
       ? { ...segment, spool_id: null, spool_name: null }
       : segment,
   );
   const plan = planUsage({ ...record, segments, result: 'completed', finished_at: at });
-  return (plan?.bookings ?? [])
-    .filter((booking) => booking.spool_id === spoolId)
-    .reduce((sum, booking) => sum + booking.grams, 0);
+  const bookings = (plan?.bookings ?? []).filter((booking) => booking.spool_id === spoolId);
+  return {
+    grams: bookings.reduce((sum, booking) => sum + booking.grams, 0),
+    carries: bookings.some((booking) => booking.segment?.ran_out !== undefined),
+  };
 }
 
 export function createRunoutService({

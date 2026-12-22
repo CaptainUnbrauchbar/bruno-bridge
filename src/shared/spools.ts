@@ -121,6 +121,11 @@ export const SpoolSchema = z
           'category, not with the item (`updated_at` stays): the next refresh takes it.',
         example: 'Sunlu PLA+ @BBL P2S',
       }),
+    code: z.string().nullable().optional().meta({
+      description:
+        'The inventory code of the spool in the app, which people read on its label; `null` when the app sends none',
+      example: 'F004',
+    }),
     updated_at: timestamp().meta({ description: 'When the item last changed in the app' }),
     synced_at: timestamp().meta({ description: 'When the bridge took this state from the app' }),
   })

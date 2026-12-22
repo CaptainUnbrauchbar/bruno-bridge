@@ -601,7 +601,7 @@ export const en = {
     off: 'The print history is not available on this bridge.',
   },
   runout: {
-    over: 'This question is not open here any more. After the print, the app asks about the spool.',
+    over: "This question is not open any more. The spool's weight can be changed in the inventory.",
     slotEmpty: (slot: string) => `Slot ${slot} is empty. Push in a spool first, then resume.`,
   },
   outbox: {

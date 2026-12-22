@@ -311,9 +311,10 @@ export function pauseCause(
 ): { cause: PauseCause; printError: number | null } {
   const code = codeOf(look);
   if (code !== null) return { cause: causeOfCode(code), printError: code };
+  // The entry of a run-out earlier in the print may still be listed when a person pauses.
+  if (askedNear(look.pauseAskedAt, since)) return { cause: 'user', printError: null };
   if (look.hms.some((entry) => isRunoutHms(entry.code)))
     return { cause: 'filament_runout', printError: null };
-  if (askedNear(look.pauseAskedAt, since)) return { cause: 'user', printError: null };
   if (hmsErrors(look).length > 0) return { cause: 'error', printError: null };
   if (look.filamentChanging) return { cause: 'filament_change', printError: null };
   return { cause: 'unknown', printError: null };

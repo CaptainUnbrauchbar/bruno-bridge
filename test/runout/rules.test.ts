@@ -25,6 +25,7 @@ import {
 } from './fixtures.ts';
 
 const SPOOLS = [OLD, NEW, BLUE];
+const near = () => true;
 /** The printer paused at 62 % because A2 ran out, A2 empty, nothing else of that filament around. */
 function look(segments: RecordSegment[] = ranOut(), change: Partial<RunoutInput> = {}) {
   const runout = runoutOf({
@@ -32,7 +33,7 @@ function look(segments: RecordSegment[] = ranOut(), change: Partial<RunoutInput>
     reading: { state: 'paused' },
     slots: { fresh: true, slots: [slot(0, null, { present: null }), emptySlot(1), emptySlot(3)] },
     spool: (id) => SPOOLS.find((known) => known.id === id) ?? null,
-    taken: () => 62,
+    taken: () => ({ grams: 62, carries: true }),
     booked: true,
     ...change,
   });
@@ -58,6 +59,7 @@ describe('a slot that ran out', () => {
       spool: {
         id: 7,
         name: 'PLA Black',
+        code: 'F004',
         material: 'PLA',
         color_name: 'Black',
         color_hex: '#161616',
@@ -84,16 +86,21 @@ describe('a slot that ran out', () => {
     expect(look(ranOut(), { booked: false })).toMatchObject({ question: false });
   });
 
+  it('nor when no booking of the print would carry the answer', () => {
+    const none = look(ranOut(), { taken: () => ({ grams: 0, carries: false }) });
+    expect(none).toMatchObject({ question: false, left_g: 106 });
+  });
+
   it('keeps the name of a spool the copy does not have any more', () => {
     expect(look(ranOut(), { spool: () => null })).toMatchObject({
-      spool: { id: 7, name: 'PLA Black', quantity_g: null },
+      spool: { id: 7, name: 'PLA Black', code: null, quantity_g: null },
       left_g: null,
       question: true,
     });
   });
 
   it('never leaves less than nothing on the spool', () => {
-    expect(look(ranOut(), { taken: () => 200 })?.left_g).toBe(0);
+    expect(look(ranOut(), { taken: () => ({ grams: 200, carries: true }) })?.left_g).toBe(0);
   });
 
   it('carries the answer', () => {
@@ -168,6 +175,16 @@ describe('a resume is refused only on what is certain', () => {
     expect(look(ranOut(), change)?.resume_blocked).toBe(false);
   });
 
+  it('not while another slot is reported as feeding, whatever is in it: a person may have loaded it', () => {
+    const feeding = slot(3, BLUE, { in_use: true });
+    expect(look(ranOut(), slots(emptySlot(1), feeding))?.resume_blocked).toBe(false);
+    // The slot that ran out may still be named, and an empty one feeds nothing.
+    for (const tray of [1, 3]) {
+      const empty = { ...emptySlot(tray), in_use: true };
+      expect(look(ranOut(), slots(empty, emptySlot(tray === 1 ? 3 : 1)))?.resume_blocked).toBe(true);
+    }
+  });
+
   it('with only another colour around it stays refused', () => {
     expect(look(ranOut(), slots(emptySlot(1), slot(3, BLUE)))?.resume_blocked).toBe(true);
   });
@@ -201,7 +218,7 @@ describe('the other slots with the same filament', () => {
 
 describe('the printer went on by itself from another slot', () => {
   it('names that slot and its spool; nothing waits and nothing is refused', () => {
-    const segments = switchFeed(ranOut(), A2, A4, { id: 9, name: 'PLA Black' }, 62, T1, 142, true) ?? [];
+    const segments = switchFeed(ranOut(), A2, A4, { id: 9, name: 'PLA Black' }, 62, T1, 142, near) ?? [];
     const print = { ...record(segments), progress_percent: 65, layer_current: 150 };
     const found = look(segments, {
       record: print,
@@ -217,6 +234,8 @@ describe('the printer went on by itself from another slot', () => {
     });
   });
 });
+
+const taken = (print: ReturnType<typeof record>, at: string) => takenByRunout(print, 7, at).grams;
 
 describe('the small parts', () => {
   it('an id names a record and a segment, nothing else does', () => {
@@ -237,14 +256,28 @@ describe('the small parts', () => {
     // By layers as the booking splits it, 142 of 228 – not the 62 % the printer shows.
     const share = (100 * 142) / 228;
     const changed = ranOut({ id: 9, name: 'PLA Black' });
-    expect(takenByRunout(record(changed), 7, T1)).toBeCloseTo(share, 1);
+    expect(taken(record(changed), T1)).toBeCloseTo(share, 1);
     // The same later on, and while the old spool is still named in the slot.
     const later = { ...record(changed), progress_percent: 80, layer_current: 185 };
-    expect(takenByRunout(later, 7, T2)).toBeCloseTo(share, 1);
-    expect(takenByRunout(record(ranOut({ id: 7, name: 'PLA Black' })), 7, T1)).toBeCloseTo(share, 1);
+    expect(taken(later, T2)).toBeCloseTo(share, 1);
+    expect(taken(record(ranOut({ id: 7, name: 'PLA Black' })), T1)).toBeCloseTo(share, 1);
     const booked = planUsage({ ...later, result: 'completed', finished_at: T2 });
-    expect(booked?.bookings.find((entry) => entry.spool_id === 7)?.grams).toBe(takenByRunout(later, 7, T2));
+    expect(booked?.bookings.find((entry) => entry.spool_id === 7)?.grams).toBe(taken(later, T2));
     // Without layers by the progress.
-    expect(takenByRunout({ ...record(changed), layer_total: null }, 7, T1)).toBeCloseTo(62, 2);
+    expect(taken({ ...record(changed), layer_total: null }, T1)).toBeCloseTo(62, 2);
+  });
+
+  it('a booking carries the answer unless the run-out was in the first layer or the file has no weights', () => {
+    const print = record(ranOut());
+    expect(takenByRunout(print, 7, T1).carries).toBe(true);
+    const [first, second] = ranOut() as [RecordSegment, RecordSegment];
+    const early = [
+      { ...first, to_percent: 6, to_layer: 0 },
+      { ...second, from_percent: 6, from_layer: 0 },
+    ];
+    const layerOne = { ...record(early), progress_percent: 6, layer_current: 0 };
+    expect(takenByRunout(layerOne, 7, T1)).toEqual({ grams: 0, carries: false });
+    const weightless = { ...print, filaments: print.filaments.map((used) => ({ ...used, grams: null })) };
+    expect(takenByRunout(weightless, 7, T1)).toEqual({ grams: 0, carries: false });
   });
 });

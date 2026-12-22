@@ -4,11 +4,15 @@
 //
 //   - The latest run-out of the print counts; one whose spool prints on (pushed in again) is over.
 //   - The printer waits while it is paused and the print has not gone on since.
-//   - The question "was the spool empty?" needs a known spool and a usage that is booked in the app: without either
-//     an answer would lead nowhere.
+//   - The question "was the spool empty?" needs a known spool and a booking of its part of the print in the app that
+//     carries the answer: without either it would lead nowhere (a run-out in the first layer of a print that is split by
+//     layers, a file without weights).
 //   - Another spool of the same filament ID in a slot that does not feed the print is named while the printer waits.
-//   - A resume is refused only on what is certain: the printer waits, fresh reports show the slot empty, and no other
-//     slot holds the same filament in the same colour, from which the printer might go on by itself.
+//   - A resume is refused only on what is certain: the printer waits, fresh reports show the slot empty, no other slot
+//     holds the same filament in the same colour, from which the printer might go on by itself, and none is reported as
+//     feeding: a person may have loaded it at the printer.
+//   - The external holder has no sensor: which spool is on it next is asked once the old one was empty, or once the print
+//     goes on.
 
 import type { PrintRecord, RecordSegment } from '../../shared/history.ts';
 import type { PrinterReading } from '../../shared/printer.ts';
@@ -32,8 +36,11 @@ export type RunoutInput = {
   slots: Pick<SlotList, 'slots' | 'fresh'>;
   /** A spool of the copy of the app's spools. */
   spool: (id: number) => Spool | null;
-  /** What the print took of the spool that ran out, in g (`takenByRunout`). */
-  taken: (spoolId: number) => number;
+  /**
+   * What the print will have taken of the spool that ran out, in g, and whether one of its bookings carries the answer
+   * (`takenByRunout`).
+   */
+  taken: (spoolId: number) => { grams: number; carries: boolean };
   /** Whether the usage of the print will be booked in the app. */
   booked: boolean;
 };
@@ -79,6 +86,7 @@ export function runoutOf({ record, reading, slots, spool, taken, booked }: Runou
     return {
       id,
       name: known?.name ?? name,
+      code: known?.code ?? null,
       material: known?.material ?? null,
       color_name: known?.color_name ?? null,
       color_hex: known?.color_hex ?? null,
@@ -136,6 +144,12 @@ export function runoutOf({ record, reading, slots, spool, taken, booked }: Runou
     others.sort((a, b) => Number(b.same_color) - Number(a.same_color));
   }
 
+  const taking = ranOut === null ? null : taken(ranOut.id);
+  const feedsNow =
+    slots.fresh && slots.slots.some((candidate) => candidate.in_use && candidate.present !== false);
+  // On the holder nobody sees what is put on: the slot of an AMS says that a spool is in it again.
+  const isFilled = feed.ams_id === EXTERNAL_AMS_ID ? !waiting || ended.empty === true : present === true;
+
   return {
     id: runoutId(record.id, index),
     job_id: record.job_id,
@@ -146,14 +160,14 @@ export function runoutOf({ record, reading, slots, spool, taken, booked }: Runou
     layer: ended.to_layer ?? null,
     waiting,
     slot_present: present,
-    resume_blocked: waiting && present === false && !others.some((other) => other.same_color),
+    resume_blocked: waiting && present === false && !feedsNow && !others.some((other) => other.same_color),
     filament: setting ? { ...setting } : null,
     spool: ranOut,
     left_g:
-      ranOut === null || ranOut.quantity_g === null
+      taking === null || (ranOut?.quantity_g ?? null) === null
         ? null
-        : Math.max(0, Math.round((ranOut.quantity_g - taken(ranOut.id)) * 100) / 100),
-    question: ranOut !== null && booked,
+        : Math.max(0, Math.round(((ranOut?.quantity_g as number) - taking.grams) * 100) / 100),
+    question: booked && taking?.carries === true,
     empty: ended.empty ?? null,
     next:
       after && (byItself || another)
@@ -164,7 +178,7 @@ export function runoutOf({ record, reading, slots, spool, taken, booked }: Runou
             same_color: sameColour(nextSpool?.color_hex ?? fedNow?.reported?.color_hex, ranOutColour),
           }
         : null,
-    choose_spool: !byItself && after !== null && after.spool_id === null && present === true,
+    choose_spool: !byItself && after !== null && after.spool_id === null && isFilled,
     others,
   };
 }

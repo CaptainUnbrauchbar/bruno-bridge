@@ -33,6 +33,7 @@ const NEW = 9;
 
 const item = (id: number, name: string, quantity: number) => ({
   id,
+  code: `F00${id}`,
   item_type: 'filament',
   name,
   quantity,
@@ -291,12 +292,64 @@ afterEach(async () => {
   rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
+const slotsFresh = () =>
+  until(async () => {
+    const res = await call('/api/slots').catch(() => null);
+    return res?.ok && ((await res.json()) as { fresh: boolean }).fresh;
+  }, 'the slots were fresh');
+
 describe('a run-out, through the bridge as it starts', () => {
-  it('asks, tells the app, holds the resume, and books both spools with the answer at the end', async () => {
+  it('the slot empties early and a new spool is in before the pause: the old one is asked about', async () => {
+    await slotsFresh();
+    report({ state: 'RUNNING', percent: 58, layer: 116, a2: true });
+    report({ state: 'RUNNING', percent: 58, layer: 116, a2: false });
     await until(async () => {
-      const res = await call('/api/slots').catch(() => null);
-      return res?.ok && ((await res.json()) as { fresh: boolean }).fresh;
-    }, 'the slots were fresh');
+      const { slots } = (await (await call('/api/slots')).json()) as {
+        slots: { ams_id: number; tray_id: number; present: boolean | null }[];
+      };
+      return slots.some((slot) => slot.ams_id === 0 && slot.tray_id === 1 && slot.present === false);
+    }, 'the slot was empty');
+    report({ state: 'RUNNING', percent: 59, layer: 118, a2: true });
+    await until(
+      async () => (await call('/api/slots/0/1', { method: 'PUT', body: { spool_id: NEW } })).status === 200,
+      'the new spool was assigned',
+    );
+    report({ state: 'PAUSE', percent: 60, layer: 120, a2: true, error: RUNOUT });
+    const waiting = await until(async () => {
+      const now = await runout();
+      return now?.waiting && now;
+    }, 'the run-out was seen');
+    expect(waiting).toMatchObject({
+      percent: 60,
+      resume_blocked: false,
+      spool: { id: OLD, name: 'PLA Black', code: 'F007' },
+      left_g: 80,
+      question: true,
+      next: { by_itself: false, spool: { id: NEW, code: 'F009' } },
+    });
+    const answered = await call('/api/runout/answer', {
+      method: 'PUT',
+      body: { id: waiting.id, empty: true },
+    });
+    expect(answered.status).toBe(200);
+
+    report({ state: 'RUNNING', percent: 60, layer: 120, a2: true });
+    report({ state: 'RUNNING', percent: 90, layer: 180, a2: true });
+    report({ state: 'FINISH', percent: 100, layer: 200, a2: true });
+    await until(() => bookings.length === 2, 'the bookings');
+    expect(bookings).toEqual([
+      expect.objectContaining({
+        spool_id: OLD,
+        grams: 60,
+        runout: expect.objectContaining({ layer: 120, empty: true }),
+      }),
+      expect.objectContaining({ spool_id: NEW, grams: 40 }),
+    ]);
+    expect(bookings[1]?.runout ?? null).toBeNull();
+  }, 60_000);
+
+  it('asks, tells the app, holds the resume, and books both spools with the answer at the end', async () => {
+    await slotsFresh();
     report({ state: 'RUNNING', percent: 60, layer: 120, a2: true });
     report({ state: 'PAUSE', percent: 60, layer: 120, a2: false, error: RUNOUT });
 
@@ -311,7 +364,7 @@ describe('a run-out, through the bridge as it starts', () => {
       layer: 120,
       waiting: true,
       slot_present: false,
-      spool: { id: OLD, name: 'PLA Black' },
+      spool: { id: OLD, name: 'PLA Black', code: 'F007' },
       left_g: 80,
       question: true,
       empty: null,

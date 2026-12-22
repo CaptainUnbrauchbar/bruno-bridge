@@ -39,7 +39,7 @@
 // print waited, whether another slot stood in (then the next booking names that slot and its spool: to-do
 // `ams-auto-refill-bookings`), and what a person answered to "was the spool empty?" while the print ran
 // (../runout/service.ts). The app books the grams as ever and sets the spool to 0 g afterwards when it was: one
-// movement each, so the bridge never corrects a weight itself. Without an answer it books normally and asks on. The
+// movement each, so the bridge never corrects a weight itself. Without an answer it books normally. The
 // same spool pushed in again is one span, and the question falls away.
 //
 // The printed share is the printer's progress (`mc_percent`, the highest seen), the same share the job events send

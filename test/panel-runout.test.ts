@@ -3,10 +3,23 @@
 import { describe, expect, it } from 'vitest';
 import { isRunoutCode, parseLiveMessage, runoutSlotHint, runoutView, TEXTS } from '../public/panel/logic.js';
 import { isRunoutError } from '../src/services/channel/notices.ts';
-import { answerRunout, switchFeed } from '../src/services/history/segments.ts';
+import { answerRunout, markRunout, switchFeed } from '../src/services/history/segments.ts';
 import { runoutOf, type RunoutInput } from '../src/services/runout/rules.ts';
 import type { RecordSegment } from '../src/shared/history.ts';
-import { A2, A4, BLUE, emptySlot, NEW, OLD, ranOut, record, slot, spool, T1 } from './runout/fixtures.ts';
+import {
+  A2,
+  A4,
+  BLUE,
+  emptySlot,
+  NEW,
+  OLD,
+  ranOut,
+  record,
+  slot,
+  spool,
+  started,
+  T1,
+} from './runout/fixtures.ts';
 
 const de = TEXTS.de;
 const clock = () => '14:32';
@@ -25,7 +38,7 @@ const said = (
     reading: { state: 'paused' },
     slots: { fresh: true, slots },
     spool: (id) => [OLD, NEW, BLUE].find((known) => known.id === id) ?? null,
-    taken: () => 62,
+    taken: () => ({ grams: 62, carries: true }),
     booked: true,
     ...change,
   });
@@ -38,7 +51,11 @@ describe('the print card with a run-out', () => {
       since: 'wartet seit 14:32',
       phase: { name: 'A2 · PLA Black', colorHex: '#161616' },
       blocked: true,
-      ask: { kind: 'question', title: 'War die Spule leer?', hint: 'Ja setzt sie im Inventar auf 0 g.' },
+      ask: {
+        kind: 'question',
+        title: 'War PLA Black (F004) leer?',
+        hint: 'Sonst stehen im Inventar noch 44 g.',
+      },
       choose: null,
       other: null,
       line: 'Neue Spule scannen und in A2 schieben, dann fortsetzen.',
@@ -49,14 +66,24 @@ describe('the print card with a run-out', () => {
     const yes = said(answerRunout(ranOut(), 0, true, T1) ?? []);
     expect(view(yes)?.ask).toEqual({
       kind: 'answered',
-      title: 'Spule war leer',
+      title: 'PLA Black (F004) war leer',
       hint: 'Nach dem Druck 0 g statt 44 g im Inventar',
     });
     expect(view(yes, true)?.ask?.kind).toBe('question');
     expect(view(said(answerRunout(ranOut(), 0, false, T1) ?? []))?.ask).toEqual({
       kind: 'answered',
-      title: 'Spule war nicht leer',
+      title: 'PLA Black (F004) war nicht leer',
       hint: 'Der Rest bleibt im Inventar.',
+    });
+  });
+
+  it('asks by name only without a code, and says what a yes does when nothing would be left anyway', () => {
+    const nameless = said(ranOut(), [emptySlot(1)], {
+      spool: () => ({ ...OLD, code: null, quantity_g: 20 }),
+    });
+    expect(view(nameless)?.ask).toMatchObject({
+      title: 'War PLA Black leer?',
+      hint: 'Ja setzt sie im Inventar auf 0 g.',
     });
   });
 
@@ -99,13 +126,15 @@ describe('the print card with a run-out', () => {
   });
 
   it('the printer went on by itself: from where, and the question only', () => {
-    const segments = switchFeed(ranOut(), A2, A4, { id: 9, name: 'PLA Black' }, 62, T1, 142, true) ?? [];
+    const segments =
+      switchFeed(ranOut(), A2, A4, { id: 9, name: 'PLA Black' }, 62, T1, 142, () => true) ?? [];
     const runout = said(segments, [emptySlot(1), slot(3, NEW)], { reading: { state: 'printing' } });
     expect(view(runout)).toMatchObject({
       word: null,
       phase: { name: 'A2 leer · weiter aus A4' },
       blocked: false,
-      ask: { kind: 'question' },
+      // About the spool that ran out, not the one that stands in.
+      ask: { kind: 'question', title: 'War PLA Black (F004) leer?' },
       other: null,
       line: null,
     });
@@ -121,6 +150,60 @@ describe('the print card with a run-out', () => {
       phase: { name: 'A2 · PLA', colorHex: '#161616FF' },
       ask: null,
       other: { title: 'A4 · PLA', hint: 'Same filament, same colour' },
+    });
+  });
+});
+
+describe('the external holder on the print card', () => {
+  const HOLDER = { ams_id: 255, tray_id: 254 };
+  const holder = slot(0, OLD, { ...HOLDER, external: true, present: null, state: null, in_use: true });
+  const onHolder = (empty: boolean | null, printing = false) => {
+    const first = started(OLD.id).map((segment) => ({ ...segment, slot: HOLDER }));
+    const out = markRunout(first, HOLDER, 62, T1, { id: OLD.id, name: 'PLA Black' }, 142) ?? [];
+    const segments = empty === null ? out : (answerRunout(out, 0, empty, T1) ?? []);
+    return view(
+      said(
+        segments,
+        [holder],
+        printing
+          ? {
+              record: { ...record(segments), progress_percent: 70, layer_current: 160 },
+              reading: { state: 'printing' },
+            }
+          : {},
+      ),
+    );
+  };
+
+  it('nothing is pushed into it: a spool is put on, and which one is asked once the old one was empty', () => {
+    const waits = { word: 'filament leer', line: 'Neue Spule auf den Halter stecken, dann fortsetzen.' };
+    expect(onHolder(null)).toMatchObject({
+      ...waits,
+      blocked: false,
+      choose: null,
+      ask: { kind: 'question' },
+    });
+    expect(onHolder(true)).toMatchObject({
+      ...waits,
+      phase: { name: 'Ext · PLA Black' },
+      choose: {
+        title: 'Welche Spule steckt auf dem Halter?',
+        hint: 'Ohne Auswahl bucht der Rest auf keine Spule.',
+      },
+    });
+    expect(onHolder(false)).toMatchObject({
+      choose: null,
+      ask: { title: 'PLA Black (F004) war nicht leer' },
+    });
+  });
+
+  it('asks which one it is as well when the print goes on without an answer', () => {
+    expect(onHolder(null, true)).toMatchObject({
+      word: null,
+      phase: null,
+      line: null,
+      ask: { kind: 'question' },
+      choose: { title: 'Welche Spule steckt auf dem Halter?' },
     });
   });
 });

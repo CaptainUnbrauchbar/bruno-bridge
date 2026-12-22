@@ -346,7 +346,7 @@ export const BookingSpanSchema = z.strictObject({
 /**
  * The run-out that ended the span of a booking. `empty`: what a person at the panel or in the app answered to "was the
  * spool empty?" while the print ran – `true`: the app sets what is left on the spool to 0 after it took the grams off;
- * `null`: nobody answered, the app asks on.
+ * `null`: nobody answered.
  */
 export const BookingRunoutSchema = z.strictObject({
   occurred_at: timestamp(),

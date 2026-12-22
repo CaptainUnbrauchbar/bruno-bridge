@@ -36,15 +36,17 @@ export const spool = (id: number, change: Partial<Spool> = {}): Spool => ({
   bambu_tray_uuid: null,
   tray_info_idx: null,
   filament_id: 'GFL99',
+  code: 'F004',
   updated_at: T0,
   synced_at: T0,
   ...change,
 });
 
 export const OLD = spool(7);
-export const NEW = spool(9, { quantity_g: 1000 });
+export const NEW = spool(9, { code: 'F009', quantity_g: 1000 });
 export const BLUE = spool(11, {
   name: 'PLA Blue',
+  code: 'F011',
   color_name: 'Blue',
   color_hex: '#0A2CA5',
   quantity_g: 740,
@@ -78,7 +80,8 @@ export const slot = (tray: number, held: Spool | null, change: Partial<Slot> = {
 export const emptySlot = (tray: number): Slot =>
   slot(tray, null, { present: false, state: 10, reported: null });
 
-const started = (spoolId: number | null): RecordSegment[] =>
+/** The one open segment of a print of 100 g from A2. */
+export const started = (spoolId: number | null): RecordSegment[] =>
   segmentsAtStart(
     [
       {

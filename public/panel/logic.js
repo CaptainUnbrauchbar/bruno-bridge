@@ -319,23 +319,27 @@ export const TEXTS = {
       inserted: (slot) => `${slot} · spool pushed in`,
       ready: (slot) => `${slot} · new spool ready`,
       goesOn: (slot, next) => `${slot} empty · continuing from ${next}`,
-      question: 'Was the spool empty?',
-      questionHint: 'Yes sets it to 0 g in the inventory.',
+      question: (spool) => `Was ${spool} empty?`,
+      questionHint: (left) =>
+        left ? `Otherwise the inventory keeps ${left}.` : 'Yes sets it to 0 g in the inventory.',
       yes: 'Yes, empty',
       no: 'No',
       change: 'Change',
-      wasEmpty: 'The spool was empty',
+      wasEmpty: (spool) => `${spool} was empty`,
       wasEmptyHint: (left) =>
         left
           ? `After the print 0 g instead of ${left} in the inventory`
           : 'After the print 0 g in the inventory',
-      notEmpty: 'The spool was not empty',
+      notEmpty: (spool) => `${spool} was not empty`,
       notEmptyHint: 'The inventory keeps what is left on it.',
       choose: (slot) => `Which spool is in ${slot}?`,
+      chooseHolder: 'Which spool is on the holder?',
       chooseHint: 'Without a choice the rest is booked to no spool.',
       chooseBtn: 'Choose spool',
       next: (slot) => `Scan a new spool and push it into ${slot}, then resume.`,
       nextOrOther: (slot) => `Scan this one or a new spool and push it into ${slot}.`,
+      nextHolder: 'Put a new spool on the holder, then resume.',
+      nextOrOtherHolder: 'Put this one or a new spool on the holder.',
       otherSame: 'Same filament, same colour',
       otherColor: (color, before) => `Another colour: ${color} instead of ${before}`,
       otherColorPlain: 'Another colour',
@@ -857,21 +861,25 @@ export const TEXTS = {
       inserted: (slot) => `${slot} · Spule eingeschoben`,
       ready: (slot) => `${slot} · neue Spule bereit`,
       goesOn: (slot, next) => `${slot} leer · weiter aus ${next}`,
-      question: 'War die Spule leer?',
-      questionHint: 'Ja setzt sie im Inventar auf 0 g.',
+      question: (spool) => `War ${spool} leer?`,
+      questionHint: (left) =>
+        left ? `Sonst stehen im Inventar noch ${left}.` : 'Ja setzt sie im Inventar auf 0 g.',
       yes: 'Ja, leer',
       no: 'Nein',
       change: 'Ändern',
-      wasEmpty: 'Spule war leer',
+      wasEmpty: (spool) => `${spool} war leer`,
       wasEmptyHint: (left) =>
         left ? `Nach dem Druck 0 g statt ${left} im Inventar` : 'Nach dem Druck 0 g im Inventar',
-      notEmpty: 'Spule war nicht leer',
+      notEmpty: (spool) => `${spool} war nicht leer`,
       notEmptyHint: 'Der Rest bleibt im Inventar.',
       choose: (slot) => `Welche Spule steckt in ${slot}?`,
+      chooseHolder: 'Welche Spule steckt auf dem Halter?',
       chooseHint: 'Ohne Auswahl bucht der Rest auf keine Spule.',
       chooseBtn: 'Spule wählen',
       next: (slot) => `Neue Spule scannen und in ${slot} schieben, dann fortsetzen.`,
       nextOrOther: (slot) => `Diese oder eine neue Spule scannen und in ${slot} schieben.`,
+      nextHolder: 'Neue Spule auf den Halter stecken, dann fortsetzen.',
+      nextOrOtherHolder: 'Diese oder eine neue Spule auf den Halter stecken.',
       otherSame: 'Gleiches Filament, gleiche Farbe',
       otherColor: (color, before) => `Andere Farbe: ${color} statt ${before}`,
       otherColorPlain: 'Andere Farbe',
@@ -1893,7 +1901,8 @@ function runoutSpool(spool, filament, t) {
  * The run-out of the print that runs (`GET /api/runout`, the live `runout` message) for the print card, or `null`
  * without one: the state `word` and the clock it waits since (the word `null` once a spool sits in the slot: the card is
  * then a paused print like any other), the phase line's `name` and `colorHex` (`null`: the printer's phase stays), whether
- * the resume is `blocked`, the `ask` box (`question` with No and Yes, `answered` with Change), the `choose` box (the
+ * the resume is `blocked`, the `ask` box (`question` with No and Yes, `answered` with Change: about the spool that ran
+ * out, by its name, its code and what the inventory would keep, never the one that feeds now), the `choose` box (the
  * spool pushed in is not known), the spool in another slot (`other`, told, without a button: how the printer goes on
  * from it was never seen, bridge docs/PRINTER_TESTS.md), and the `line` over the buttons. `changing`: the person
  * tapped Change, so the question stands again.
@@ -1903,6 +1912,9 @@ export function runoutView(runout, t, lang, clock, changing = false) {
   const words = t.runoutNow;
   const slot = slotCode(runout.slot.ams_id, runout.slot.tray_id, t);
   const old = runoutSpool(runout.spool, runout.filament, t);
+  const holder = runout.slot.ams_id === EXTERNAL_AMS_ID;
+  const asked = runout.spool?.code ? `${old.name} (${runout.spool.code})` : old.name;
+  const left = runout.left_g > 0 ? formatGrams(runout.left_g, lang) : null;
   const next = runout.next ?? null;
   const waits = runout.waiting === true;
   const waitsForSpool = waits && !next && runout.slot_present !== true;
@@ -1915,19 +1927,24 @@ export function runoutView(runout, t, lang, clock, changing = false) {
     };
   else if (waits && next)
     phase = { name: words.ready(slot), colorHex: runoutSpool(next.spool, null, t).colorHex };
-  else if (waits && runout.choose_spool) phase = { name: words.inserted(slot), colorHex: null };
+  else if (waits && runout.choose_spool && !holder) phase = { name: words.inserted(slot), colorHex: null };
   else if (waits) phase = { name: words.spool(slot, old.name), colorHex: old.colorHex };
 
   let ask = null;
   if (runout.question && (runout.empty === null || changing))
-    ask = { kind: 'question', title: words.question, hint: words.questionHint };
+    ask = {
+      kind: 'question',
+      title: words.question(asked),
+      hint: words.questionHint(left),
+    };
   else if (runout.question && runout.empty)
     ask = {
       kind: 'answered',
-      title: words.wasEmpty,
-      hint: words.wasEmptyHint(formatGrams(runout.left_g, lang)),
+      title: words.wasEmpty(asked),
+      hint: words.wasEmptyHint(left),
     };
-  else if (runout.question) ask = { kind: 'answered', title: words.notEmpty, hint: words.notEmptyHint };
+  else if (runout.question)
+    ask = { kind: 'answered', title: words.notEmpty(asked), hint: words.notEmptyHint };
 
   const colorNames = (spool) => [spool?.color_name, runout.spool?.color_name];
   const candidate = waitsForSpool && Array.isArray(runout.others) ? (runout.others[0] ?? null) : null;
@@ -1953,7 +1970,8 @@ export function runoutView(runout, t, lang, clock, changing = false) {
   }
 
   let line = null;
-  if (waitsForSpool) line = other ? words.nextOrOther(slot) : words.next(slot);
+  if (waitsForSpool && holder) line = other ? words.nextOrOtherHolder : words.nextHolder;
+  else if (waitsForSpool) line = other ? words.nextOrOther(slot) : words.next(slot);
   else if (waits && next && !next.by_itself && next.same_color === false) {
     const [color, before] = colorNames(next.spool);
     const layer = Number.isInteger(runout.layer) ? runout.layer + 1 : null;
@@ -1967,7 +1985,10 @@ export function runoutView(runout, t, lang, clock, changing = false) {
     phase,
     blocked: runout.resume_blocked === true,
     ask,
-    choose: runout.choose_spool === true ? { title: words.choose(slot), hint: words.chooseHint } : null,
+    choose:
+      runout.choose_spool === true
+        ? { title: holder ? words.chooseHolder : words.choose(slot), hint: words.chooseHint }
+        : null,
     other,
     line,
   };
