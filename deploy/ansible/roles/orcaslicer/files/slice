@@ -84,6 +84,11 @@ JOB_DEFAULTS = {
     # The command line takes no colour from a filament preset; without one the 3MF says #FFFFFF.
     "filament_colour": None,
 }
+# How much of OrcaSlicer's purge volumes is purged at a change of the filament. The command line works the volumes out of
+# the filaments' colours like the desktop version, but takes 0.3 of them where projects from the desktop have 1: black
+# to white 201 mm3 instead of 670 (measured with 2.5.4; docs/SLICING_3MF.md of the main repository). Too little leaves
+# the old colour in the new one. Only a job with several filaments gets it: with one there is no change.
+FLUSH_MULTIPLIER = "1"
 # Four AMS with four slots each: more filaments no print can have.
 MAX_FILAMENTS = 16
 COLOUR_PATTERN = re.compile(r"#[0-9A-Fa-f]{6}")
@@ -308,6 +313,8 @@ def orca_argv(job, apprun, datadir, outdir, model, presets):
         argv += ["--filament-colour", job["filament_colour"]]
     if job["filament_colours"] is not None:
         argv += ["--filament-colour", ";".join(job["filament_colours"])]
+        if len(job["filament_colours"]) > 1:
+            argv += ["--flush-multiplier", FLUSH_MULTIPLIER]
     if project:
         # The clean copy says it is of Bambu Studio, in whose newer versions OrcaSlicer reads nothing without this.
         argv += ["--allow-newer-file"]

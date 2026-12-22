@@ -243,6 +243,15 @@ class CommandLines(unittest.TestCase):
         self.assertEqual(argv[argv.index("--slice") + 1], "1")
         self.assertIn("--allow-newer-file", argv)
 
+    def test_only_several_filaments_get_the_flush_multiplier(self):
+        def argv(data):
+            return slice_.orca_argv(slice_.parse_job(data), "/o/AppRun", "/d", "/o", "/m", self.presets)
+
+        several = argv(project_bytes())
+        self.assertEqual(several[several.index("--flush-multiplier") + 1], "1")
+        self.assertNotIn("--flush-multiplier", argv(project_bytes(filaments=["a.json"], filament_colours=["#FFFFFF"])))
+        self.assertNotIn("--flush-multiplier", argv(job_bytes()))
+
     def test_an_stl_is_sliced_as_before(self):
         argv = slice_.orca_argv(slice_.parse_job(job_bytes()), "/o/AppRun", "/d", "/o", "/m", self.presets)
         self.assertEqual(argv[argv.index("--arrange") + 1], "1")

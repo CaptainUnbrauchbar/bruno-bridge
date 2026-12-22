@@ -3679,6 +3679,9 @@ when they need it. Read the section of the area you change; keep it current in t
       the tower (-21), once more with the object in the middle and the tower in a corner.
     - **Figures** per filament from `plate_1.statistics.json`: `grams`, and `purged_grams` of them (purging and prime
       tower), and `filament_changes`. The preview shows the filament of every path.
+    - **Purging:** a job with several filaments is sliced with `--flush-multiplier 1` (`FLUSH_MULTIPLIER` in the wrapper
+      `slice`), because OrcaSlicer's command line takes only 0.3 of the volumes it works out of the colours. Grams and
+      time are those of that run.
     - **Example projects** (`src/shared/example-projects.ts`): made up, the same file in the app's repository; a test
       in each compares the SHA-256 over all of them. `node scripts/write-example-projects.mjs <folder>` writes them.
       The mock slicer slices them with plates, colours, changes and purged grams.
