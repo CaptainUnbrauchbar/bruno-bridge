@@ -3685,6 +3685,10 @@ when they need it. Read the section of the area you change; keep it current in t
     - **Example projects** (`src/shared/example-projects.ts`): made up, the same file in the app's repository; a test
       in each compares the SHA-256 over all of them. `node scripts/write-example-projects.mjs <folder>` writes them.
       The mock slicer slices them with plates, colours, changes and purged grams.
+    - **Trial on the server** (`node --no-warnings scripts/slicer-trial/run.mjs <ssh target>`, by hand, not while the
+      printer prints): the checkout's clean copy and wrapper in a folder of their own beside the installed ones, removed
+      afterwards. On the N150 (2026-12-22) a made-up column of 1,502,394 triangles (19 MB, two colours, a cut-out) took
+      9 s and 114 MB for the clean copy, 21 s and 1.3 GB for OrcaSlicer; a small part in two colours 1.3 s and 0.3 GB.
   - **Slicing for users** (to-do `slicing-for-users`; `docs/SLICING_CHANNEL.md` of the main repository, the contract;
     `src/services/slicing/app.ts`, shapes in `src/shared/slicing-channel.ts`; migration `0025_slicing_origin.sql`):
     a person with the app's permission `slicing.own` slices their own request through the app, which asks over the

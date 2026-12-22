@@ -1,0 +1,143 @@
+"""The server's half of run.mjs: slices projects/*.3mf below this file's folder with the wrapper `slice` beside it.
+
+Runs as root (the wrapper does). Reads the installed OrcaSlicer, the base presets and the packages of the running
+release; writes only below its own folder, with a lock of its own.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+API = "http://127.0.0.1:8788/api"
+COLOURS = ("#FFFFFF", "#1A1A1A", "#FF0000", "#0000FF")
+MACHINE = "P2S 0.4 nozzle (server).json"
+PROCESS = "0.20mm Standard @BBL P2S (server).json"
+
+
+def ask(path):
+    with urllib.request.urlopen(f"{API}/{path}", timeout=10) as answer:
+        return json.load(answer)
+
+
+def busy():
+    """Why nothing may be sliced now, or None. An unreachable printer counts as busy unless its plug is off."""
+    jobs = ask("jobs")
+    jobs = jobs["jobs"] if isinstance(jobs, dict) else jobs
+    if any(job["status"] in ("UPLOADING", "STARTING", "PRINTING", "PAUSED") for job in jobs):
+        return "a job is on its way or prints"
+    printer = ask("printer")
+    if printer["connection"]["reachable"]:
+        if printer["state"] not in ("idle", "finished", "failed"):
+            return f"the printer is {printer['state']}"
+    elif ask("plug").get("state") != "off":
+        return "the printer cannot be reached, and its plug is not off"
+    units = subprocess.run(["systemctl", "list-units", "bruno-slicer*", "--no-legend", "--plain"],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    return f"a slicing runs: {units}" if units else None
+
+
+def load_wrapper():
+    loader = importlib.machinery.SourceFileLoader("slice_trial", HERE + "/slice")
+    wrapper = importlib.util.module_from_spec(importlib.util.spec_from_loader("slice_trial", loader))
+    loader.exec_module(wrapper)
+    wrapper.WORK_DIR = HERE + "/work"
+    wrapper.LOCK_FILE = HERE + "/lock"
+    return wrapper
+
+
+def peak(text):
+    found = re.findall(r"Memory peak: ([^\s(]+)", text)
+    return found[-1] if found else "?"
+
+
+def clean(source, model, user):
+    """The bridge's clean copy, in a unit of its own for its memory; returns (what it says, seconds, peak)."""
+    started = time.monotonic()
+    done = subprocess.run(
+        ["systemd-run", "--wait", "--collect", "--pipe", "--quiet", "--unit=bruno-slicer-clean-trial-copy",
+         f"--uid={user.pw_uid}", "-p", "PrivateNetwork=yes", "-p", "ProtectSystem=strict",
+         "-p", f"ReadWritePaths={os.path.dirname(model)}", "-p", "MemoryMax=1G", "-p", "MemorySwapMax=0", "-p", "Nice=10",
+         "-p", "CPUWeight=20", "--", "/usr/bin/bash", "-c",
+         '/usr/bin/node --no-warnings "$@" && cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.peak"',
+         "bash", HERE + "/bridge/scripts/slicer-trial/clean.mjs", source, model],
+        capture_output=True, text=True, timeout=300)
+    seconds = time.monotonic() - started
+    if done.returncode != 0:
+        raise RuntimeError(f"the clean copy failed: {done.stderr[-500:]}")
+    said, memory = done.stdout.strip().splitlines()[-2:]
+    return json.loads(said), seconds, f"{int(memory) / 2**20:.0f}M"
+
+
+def trial(wrapper, user, group, name):
+    job_id = "trial-" + re.sub(r"[^a-z0-9]", "-", name[:-4])
+    work = f"{wrapper.WORK_DIR}/{job_id}"
+    for folder in (work, work + "/in"):
+        os.mkdir(folder)
+        os.chown(folder, user.pw_uid, group)
+        os.chmod(folder, 0o750)
+    said, seconds, memory = clean(f"{HERE}/projects/{name}", work + "/in/model.3mf", user)
+    print(f"{name}: clean copy {seconds:.1f} s, peak {memory}", flush=True)
+
+    count = said["filaments"]
+    presets = [f"trial-{number}.json" for number in range(1, count + 1)]
+    for number, preset in enumerate(presets, 1):
+        with open(f"{work}/in/{preset}", "w", encoding="utf-8") as file:
+            json.dump({"type": "filament", "from": "User", "name": f"Trial {number}", "version": "2.5.4.0",
+                       "inherits": "Bambu PLA Basic @BBL P2S"}, file)
+    arrange = said["arrange"]
+    for attempt in range(2):
+        with open(work + "/in/job.json", "w", encoding="utf-8") as file:
+            json.dump({"model": "model.3mf", "machine": MACHINE, "process": PROCESS, "filaments": presets,
+                       "filament_colours": COLOURS[:count], "arrange": arrange}, file)
+        started = time.monotonic()
+        code = wrapper.run_job(job_id, {})
+        seconds = time.monotonic() - started
+        with open(work + "/out/run.log", encoding="utf-8", errors="replace") as file:
+            log = file.read()
+        print(f"{name}: sliced with {count} filaments (arrange {arrange}): exit {code}, {seconds:.1f} s, "
+              f"peak {peak(log)}", flush=True)
+        # What the bridge does when the prime tower is in the way (-101) or there is no room for it (-21).
+        if code in (256 - 101, 256 - 21) and attempt == 0:
+            arrange = not arrange
+            continue
+        break
+    if code != 0:
+        print(log[-1500:])
+        return False
+    with zipfile.ZipFile(work + "/out/model.gcode.3mf") as result:
+        summary = json.loads(result.read("Metadata/plate_1.statistics.json"))["summary"]
+        gcode = result.read("Metadata/plate_1.gcode").decode("utf-8", "replace")
+        size = sum(entry.file_size for entry in result.infolist()) / 1e6
+    multiplier = re.findall(r"^; flush_multiplier = (.*)$", gcode, re.MULTILINE)
+    print(f"{name}: {summary['weight']:.1f} g, {summary['time'] / 60:.0f} min, {summary['filament_changes']} changes, "
+          f"flush multiplier {multiplier}, {size:.0f} MB unpacked", flush=True)
+    return True
+
+
+def main():
+    wrapper = load_wrapper()
+    user = pwd.getpwuid(int(os.environ["SUDO_UID"]))
+    group = wrapper.grp.getgrnam(wrapper.SLICER_GROUP).gr_gid
+    os.chmod(HERE, 0o755)
+    os.mkdir(wrapper.WORK_DIR, 0o755)
+    os.symlink("/opt/bruno-bridge/current/node_modules", HERE + "/bridge/node_modules")
+    good = True
+    for name in sorted(os.listdir(HERE + "/projects"), key=lambda n: os.path.getsize(f"{HERE}/projects/{n}")):
+        why = busy()
+        if why:
+            print(f"stopped before {name}: {why}")
+            return 2
+        good = trial(wrapper, user, group, name) and good
+    return 0 if good else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
