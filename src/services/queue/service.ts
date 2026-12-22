@@ -78,6 +78,7 @@ import {
   type JobRecord,
   type PlateRecord,
   type PrintOutcome,
+  type SlicedFrom,
 } from './store.ts';
 import { keepsPrintError, printErrorAfterLook, type PrintErrorLook } from './print-error.ts';
 import { jobFingerprintSource, serializeJob } from './serialize.ts';
@@ -122,6 +123,8 @@ export type NewJob = {
   filePath: string;
   plate: number;
   requestId?: number | null;
+  /** The model the bridge sliced it from; left out for an uploaded file. */
+  sliced?: SlicedFrom | null;
   metadata?: Partial<JobMetadata>;
 };
 
@@ -139,8 +142,8 @@ export type Replacement =
 export type AddReplacingOptions = {
   /** Called for a job that stays (not for one that is gone): a caller that wants no second job beside it throws. */
   onKept?: (reason: ReplacementKept) => void;
-  /** Called with the job added, to store what belongs together with it. */
-  onAdded?: (job: JobRecord) => void;
+  /** Called with the job added and what became of the ones it replaces, to store what belongs together with them. */
+  onAdded?: (job: JobRecord, replacements: readonly Replacement[]) => void;
 };
 
 export type QueueService = {
@@ -726,6 +729,7 @@ export function createQueueService({
             plate: job.plate,
             requestId: job.requestId ?? null,
             requeuedFrom: null,
+            sliced: job.sliced ?? null,
             metadata: job.metadata,
           },
           now(),
@@ -742,6 +746,7 @@ export function createQueueService({
             plate: job.plate,
             requestId: job.requestId ?? null,
             requeuedFrom: null,
+            sliced: job.sliced ?? null,
             metadata: job.metadata,
           },
           now(),
@@ -782,7 +787,7 @@ export function createQueueService({
         };
         const replacements = (typeof replaces === 'number' ? [replaces] : replaces).map(replaceOne);
         const result = mustFind(added.id);
-        onAdded?.(result);
+        onAdded?.(result, replacements);
         return {
           job: result,
           replacement: replacements[0] ?? { replaced: false, reason: 'gone' },
@@ -945,6 +950,8 @@ export function createQueueService({
             plate: job.plate,
             requestId: job.requestId,
             requeuedFrom: job.id,
+            // Still the job of its request and model file: a later slicing of the model has to find it.
+            sliced: job.sliced,
             metadata: {
               thumbnailPath: job.thumbnailPath,
               estimatedTimeSeconds: job.estimatedTimeSeconds,

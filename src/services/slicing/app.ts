@@ -14,7 +14,8 @@
 //
 // A slicing between the line and its row is `beginning`: cancel, discard, sync and a repeated start all see it. A
 // discard ends whatever there is of a slicing – waiting, running or its job on hold – and is then confirmed
-// (`slicing.discarded`); one that comes while the result is imported takes effect the moment the job is there.
+// (`slicing.discarded`); one that comes while the result is imported stops the import, or – the job was there already –
+// takes effect the moment the slicing ends.
 
 import { randomUUID } from 'node:crypto';
 import type { AppModels } from '../../adapters/app/client.ts';
@@ -234,6 +235,7 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
         nozzle: null,
         plate_type: null,
         job_id: null,
+        replaced_job_ids: [],
       },
       at,
     );
@@ -307,6 +309,8 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
           nozzle: params.nozzle ?? null,
           plate_type: params.plateType,
           job_id: dropped ? null : record.jobId,
+          // Also of one that was dropped: those jobs are gone all the same.
+          replaced_job_ids: params.replacedJobIds ?? [],
         },
         record.endedAt ?? isoNow(now()),
       );
@@ -344,6 +348,7 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
             origin: 'app',
             appSlicingId: m.slicing_id,
             requestedBy: m.user_id,
+            byAdmin: m.by_admin,
           });
           beginning = null;
           if (entry.stop === 'cancel') cancel(m.slicing_id);
@@ -416,7 +421,8 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
     if (isActiveSlicing(record.status)) {
       // Its end (below) deletes the job, should it have one by then.
       discarding.add(id);
-      if (record.status !== 'importing') void stopRun(record);
+      if (record.status === 'importing') slicing.dropImport(record.id);
+      else void stopRun(record);
       return;
     }
     slicing.discardResult(id);

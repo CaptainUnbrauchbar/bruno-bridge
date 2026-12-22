@@ -29,6 +29,10 @@ export type SlicingParams = {
   plateType: PlateType;
   /** The job the result is to replace in the queue; not there in rows from before it could be asked for. */
   replacesJobId?: number | null;
+  /** An admin started it through the app: its job is an admin's like one of the slicing view. */
+  byAdmin?: boolean;
+  /** The jobs that went from the queue when its own was added; not there when none did. */
+  replacedJobIds?: number[];
 };
 
 export type StoredError = { code: SlicingErrorCode; detail: string | null; exitCode: number | null };
@@ -184,18 +188,6 @@ export function createSlicingStore(db: Database) {
           fileId,
         ) !== undefined
       );
-    },
-
-    /** The jobs slicings of this request and this model file became, whoever started them; the newest last. */
-    jobsOf(requestId: number, fileId: number): number[] {
-      return db
-        .all<{ job_id: number }>(
-          'SELECT DISTINCT coalesce(job_id, imported_job_id) AS job_id FROM slicings WHERE request_id = ? ' +
-            'AND file_id = ? AND coalesce(job_id, imported_job_id) IS NOT NULL ORDER BY 1',
-          requestId,
-          fileId,
-        )
-        .map((row) => row.job_id);
     },
 
     /** Every slicing under way: more than one only if the rule of the schema were gone. */

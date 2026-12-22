@@ -401,6 +401,7 @@ describe('what a person may do', () => {
       plate: 3,
       requestId: 5,
       requeuedFrom: 1,
+      sliced: null,
       status: 'QUEUED',
       queuePosition: 1,
       onHold: true,
