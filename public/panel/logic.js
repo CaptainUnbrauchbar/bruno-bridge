@@ -518,6 +518,11 @@ export const TEXTS = {
     unsupported: (version) => `Snapshot version ${version} is not supported.`,
     actionFailed: 'Action failed.',
     wakeShieldLabel: 'Screen off. Tap to wake.',
+    // Who watches the printer's camera
+    viewersTitle: 'Watching the camera',
+    viewersLabel: (n) => `Watching the camera: ${n}`,
+    viewerSince: (clock) => `since ${clock}`,
+    viewerUnnamed: 'Admin',
     // The printer's smart plug (AP-44)
     power: {
       off: 'off',
@@ -1015,6 +1020,11 @@ export const TEXTS = {
     unsupported: (version) => `Snapshot-Version ${version} wird nicht unterstützt.`,
     actionFailed: 'Aktion fehlgeschlagen.',
     wakeShieldLabel: 'Bildschirm aus. Tippen zum Wecken.',
+    // Wer der Kamera des Druckers zusieht
+    viewersTitle: 'Zuschauer der Kamera',
+    viewersLabel: (n) => `Zuschauer der Kamera: ${n}`,
+    viewerSince: (clock) => `seit ${clock}`,
+    viewerUnnamed: 'Admin',
     // Die Steckdose des Druckers (AP-44)
     power: {
       off: 'aus',
@@ -1148,6 +1158,11 @@ export function parseLiveMessage(text) {
     const plug = message.plug;
     return plug !== null && typeof plug === 'object' && !Array.isArray(plug)
       ? { type: 'plug', plug }
+      : { type: 'invalid' };
+  }
+  if (message.type === 'camera_viewers') {
+    return Array.isArray(message.viewers)
+      ? { type: 'camera_viewers', viewers: message.viewers }
       : { type: 'invalid' };
   }
   if (message.type === 'nfc' || message.type === 'spool_load') {
@@ -1970,7 +1985,8 @@ export function createTapGuard() {
  * What decides the layout under the finger, as a key: the visible top of the queue column, the open sheets, the
  * job whose details are open and their view (`details`, `confirm-delete`, `error`), the slot details' view, and the
  * queue's view (`queue` or `history`), the top bar's parts that come and go and can be tapped (`bar`: the plug's
- * reading), the plug sheet's view (`plugView`: whether its note and its switch-off button are shown) and the link
+ * reading; the badge of who watches the camera is none of them – it moves no other button when it comes and goes, and
+ * a plate hold must not end because somebody starts to watch), the plug sheet's view (`plugView`: whether its note and its switch-off button are shown) and the link
  * sheet's view (`tagView`: its step and the parts it shows – "Write again" turns into a full-width "Cancel" in its
  * place). Content that changes in place (texts, chips, a busy word) is not part of it.
  */
@@ -2314,6 +2330,28 @@ export function formatWatts(watts, lang) {
 /** Kilowatt hours with two decimals, without the unit (`0,48`); `null` without a value. */
 export function formatKwh(kwh, lang) {
   return formatNumber(kwh, lang, 2, true);
+}
+
+/**
+ * Who watches the printer's camera, as the badge in the top bar and its list show it: `null` while nobody does (no
+ * badge), else the number, the label for a screen reader and one row per person – the name (an admin whose page gave
+ * none is "Admin") and since when. `guest`: somebody among them is no admin.
+ */
+export function viewersView(viewers, t, lang, now, timeZone) {
+  const known = (Array.isArray(viewers) ? viewers : []).filter((v) => typeof v?.id === 'string');
+  if (known.length === 0) return null;
+  return {
+    count: String(known.length),
+    label: t.viewersLabel(known.length),
+    guest: known.some((viewer) => viewer.admin !== true),
+    rows: known.map((viewer) => {
+      const clock = formatClock(viewer.since, now, lang, timeZone);
+      return {
+        name: typeof viewer.name === 'string' && viewer.name !== '' ? viewer.name : t.viewerUnnamed,
+        since: clock === null ? '' : t.viewerSince(clock),
+      };
+    }),
+  };
 }
 
 /**

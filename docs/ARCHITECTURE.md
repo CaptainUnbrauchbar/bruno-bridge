@@ -340,7 +340,8 @@ when they need it. Read the section of the area you change; keep it current in t
   `type`; a reader ignores a type it does not know: `{"type":"snapshot","snapshot":{…}}`, the whole snapshot of
   `GET /api/printer` with its own `schema_version`, first right after the connection opens and then whenever it
   changed (`generated_at` alone is no change); `{"type":"heartbeat","sent_at":"…"}` after 30 s without another
-  message; for the admin and the panel (not the slicer) `{"type":"nfc","event":…,"state":{…}}` with the NFC state
+  message; for the admin and the panel (not the slicer) `{"type":"camera_viewers","viewers":[…]}` ("Who watches the
+  camera") and `{"type":"nfc","event":…,"state":{…}}` with the NFC state
   right after the first snapshot and at every NFC event, unthrottled (see "NFC reader"); for the admin and the
   panel also `{"type":"slots","event":…,"slots":[…]}` with the spools in the slots right after that and at every
   change of an assignment or of the spool copy (see "AMS slots and spool assignment"), `{"type":"spool_load","event":…,"state":{…}}`
@@ -670,6 +671,35 @@ when they need it. Read the section of the area you change; keep it current in t
     ffmpeg; nothing while nobody watches.
   - **Configuration:** `CAMERA_REALTIME` (`true`/`false`, default `true`): on when `APP_URL`, `APP_API_TOKEN` and a
     camera are set up. The playbook writes it (`bridge_camera_realtime`).
+- Who watches the camera (to-do `kiosk-viewer-badge`, owner 2026-12-22): one list of people for the badge on the touch
+  panel and for the kiosk display ("Auto-dim, standby lockscreen and screen-off"), in `src/services/camera/viewers.ts`
+  (`createCameraViewers`; shapes in `src/shared/camera-viewers.ts`). In memory only: no history, nothing in the
+  database, and the log says at most how many watch (debug), never who. It joins two sources, one entry per person
+  whatever their devices, tabs and ways:
+  - **Through the app** (Cloudflare Realtime): `camera.viewers` on the control channel, always the whole list
+    (`docs/CAMERA_CHANNEL.md` section 2.3 of the main repository). An app that never sends it changes nothing. A
+    channel that is gone keeps its last list for 60 s, as the publisher does, then it is empty.
+  - **Directly from the bridge:** a viewer is a lease under the `viewer_id` its page makes for each picture. The page
+    says who watches in the optional body of `POST /api/camera/live/ticket` (`CameraViewing`: `viewer_id`, `person`
+    as the app knows it – `user:<id>` and the name –, `watching_seconds`), the ticket carries it to the WebSocket, and
+    the lease begins with go2rtc's first answer (`onAnswer` of the relay), not with the ticket. With MSE it lasts as
+    long as the WebSocket. With WebRTC the player closes the WebSocket once the video plays, so the page reports
+    `POST /api/camera/viewing` every 15 s while it plays (45 s without a report: gone) and
+    `POST /api/camera/viewing/end` when it stops (`keepalive`, so also while the page closes; a late report never
+    revives an ended viewer). Both answer 204, for the admin and the slicer token, and are logged at debug only. A page
+    from before this, or none: "Admin" without a name, until 45 s after its WebSocket closed.
+  - **Who is what:** everybody with the admin token is an admin; the slicer token's page is always `OrcaSlicer`, an
+    admin, whatever the page says; the panel token is never a viewer, nor are the plate check, the publisher and the
+    720p encoder, which never come through the relay. Names are cut at 80 characters.
+  - **Since when:** somebody back within 60 s goes on with the start they had (a reconnect, a reload, another quality);
+    `watching_seconds` and the app's own `since` keep it across a restart of the bridge. So a new start is an `id`
+    that was not there or whose `since` is later.
+  - **Who may read it:** `GET /api/camera/viewers` and the live message
+    `{"type":"camera_viewers","viewers":[{ "id", "name", "admin", "since" }]}` (on connecting, also when empty, and at
+    every change), the admin and the panel only: never the slicer token, never another viewer.
+
+  Tested in `test/camera/viewers.test.ts` and, through the real `src/index.ts` with a fake app, a fake go2rtc, the
+  kiosk proxy and `display-idle.mjs`, in `test/camera/viewers-entry.test.ts`.
 - Device page (`orca-device-tab-page`, done 2026-12-18): `GET /device` serves a read-only page with the camera
   and the print status for OrcaSlicer's Device tab. In OrcaSlicer 2.5.4 a Bambu printer preset with a third-party
   print host turns the Device tab into a web view (WebView2 on Windows) of the host's "Device UI" URL
@@ -889,6 +919,12 @@ when they need it. Read the section of the area you change; keep it current in t
   is gone. The
   top bar names the printer without its state – the queue column shows it (owner, 2026-12-19) – and keeps beside
   the name only an open door or a missing USB stick, another firmware and the feed's word (`[sim]`, `[polling]`).
+  While somebody watches the camera a badge stands left of the buttons (`#btn-viewers`, an eye and the number, in the
+  plug button's form and height; gone when nobody does, and the other buttons never move for it): a touch unfolds the
+  names under it with "seit 14:03" (`viewersView` in `logic.js`; a long name is cut with an ellipsis, a long list
+  scrolls, a viewer without a name is "Admin"). A touch anywhere else only folds it up, never acting on what lies there,
+  and it folds up by itself when nobody watches any more. It is no part of the tap guard's layout, so somebody who starts
+  or stops watching never swallows a tap or breaks a hold.
   At its right it keeps the build plate type picker always visible (`PUT /api/plate/type` plus idle camera scan via
   `POST /api/plate/detect` when `plate.state === 'clear'`, never confirming the plate clear), then the chamber
   light toggle (`POST /api/printer/light`), then, at the very right, the plug button (below). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
@@ -904,8 +940,12 @@ when they need it. Read the section of the area you change; keep it current in t
   the Wayland HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends VCP
   `0xD6 = 4`). After `kiosk_idle_standby_max_seconds` (3600 s, `0` = no limit; env
   `KIOSK_IDLE_STANDBY_MAX_SECONDS`) in `standby` it turns the screen off the same way even while the printer is
-  reachable (backlight, image retention); only a touch wakes it from there, printer reachability changes keep it
-  off. It keeps the output scale: every 15 s and on every wake it reads `wlr-randr` and re-applies
+  reachable (backlight, image retention); only a touch or a wake event wakes it from there, printer reachability
+  changes keep it off. **While somebody watches the camera who is no admin** (`setGuestWatching`, from the live
+  `camera_viewers` list) the display dims as usual and stays `dimmed`: no standby image, never off, also past the standby
+  limit and with the printer unreachable; a display in `standby` or `off` comes up to `dimmed`. After the last of them
+  left, the usual timers run on from `dimmed`. A live feed that is gone (a bridge restart) keeps the rule for 60 s. Only
+  admins watching changes nothing. It keeps the output scale: every 15 s and on every wake it reads `wlr-randr` and re-applies
   `kiosk_output_scale` to an enabled output that lost it (cage recreates the output after an HDMI hotplug); a disabled
   output is never touched. It keeps an `off` display off (to-do `kiosk-backlight-not-dark`, found 2026-12-19): a
   restart of `bruno-kiosk` (a deploy) or an HDMI hotplug brings cage's output back enabled and lights the display
@@ -1065,8 +1105,9 @@ when they need it. Read the section of the area you change; keep it current in t
   (`PUT /api/jobs/{id}/power-off-after`), also while the job prints, and the tap guard counts the row and its state.
 - Kiosk display wakes on events (AP-45, to-do `kiosk-wake-on-events`): besides a touch, `bruno-kiosk-idle.service`
   wakes the display to active from every state when a print turns `finished`, `failed` or `paused` (live
-  snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`) or a new job arrives (the highest id in
-  `GET /api/queue`, asked through the kiosk proxy every 15 s while the printer is reachable) – transitions only, so a
+  snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`), somebody starts watching the camera (admin
+  or not; an `id` in `camera_viewers` that is new, or back with a `since` more than 30 s later) or a new job arrives (the
+  highest id in `GET /api/queue`, asked through the kiosk proxy every 15 s while the printer is reachable) – transitions only, so a
   state that stays, the first snapshot after a start and a reconnect that brings back the same state wake nothing;
   rules, switches and defaults in `deploy/ansible/README.md` (role `kiosk`), the pure logic in `display-idle-lib.mjs`.
   A display that wakes by itself must never turn a resting hand or a blind touch into an action: the helper tells
@@ -1075,7 +1116,7 @@ when they need it. Read the section of the area you change; keep it current in t
   dark (out of `off` 1.5 s longer, for the HDMI sync), and a touch there only wakes it; a finger already down when
   the page appears is swallowed (`createTapGuard`), and the page swallows taps for 1.5 s after it came out of
   standby or off without a touch on its own shield (0.32 s after such a touch). One event wake per kind in 10
-  minutes, only a tag a person placed (not `already_on_reader` or `back_on_reader`), and an event never clears the
+  minutes (a tag and a new viewer are exempt: `PERSON_EVENT_KINDS`), only a tag a person placed (not `already_on_reader` or `back_on_reader`), and an event never clears the
   standby limit. No quiet hours at night (an open question for the owner).
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate

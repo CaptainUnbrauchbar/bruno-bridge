@@ -13,6 +13,7 @@ import type { TicketStore } from '../lib/tickets.ts';
 import { isoNow } from '../lib/time.ts';
 import { messageBytes } from '../lib/websocket.ts';
 import { CAMERA_CLOSE, type CameraRelay, type CameraSession } from '../services/camera/relay.ts';
+import type { CameraViewers, ViewerConnection } from '../services/camera/viewers.ts';
 import {
   CAMERA_LIVE_PATH,
   CameraMessageSchema,
@@ -20,12 +21,22 @@ import {
   CameraStatusSchema,
   DEFAULT_CAMERA_QUALITY,
 } from '../shared/camera.ts';
+import {
+  CAMERA_VIEWERS_PATH,
+  CAMERA_VIEWING_END_PATH,
+  CAMERA_VIEWING_PATH,
+  CameraViewerListSchema,
+  CameraViewingEndSchema,
+  CameraViewingSchema,
+} from '../shared/camera-viewers.ts';
 import { LiveTicketSchema } from '../shared/live.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 
 export type CameraRouteDeps = {
   /** `null`: the bridge offers no camera. */
   camera: CameraRelay | null;
+  /** Who watches; `null` without a camera. */
+  viewers?: CameraViewers | null;
   tickets: TicketStore;
   log: Logger;
 };
@@ -35,8 +46,12 @@ const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 // The touch panel shows the camera, and so does the page in OrcaSlicer's Device tab (`/device`), which carries the
 // slicer's key.
 const WATCHERS = ['admin', 'panel', 'slicer'] as const;
+/** Who reads the names of those who watch: never the slicer's key. */
+export const VIEWER_LIST_ROLES = ['admin', 'panel'] as const;
+/** Whose pages count as viewers: not the panel's, which stands next to the printer. */
+const VIEWER_ROLES = ['admin', 'slicer'] as const;
 
-export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
+export function cameraRoutes({ camera, viewers = null, tickets, log }: CameraRouteDeps) {
   const app = createRouter();
 
   app.openapi(
@@ -65,7 +80,11 @@ export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
         'As for the live API: a browser fetches a ticket here with its token and opens ' +
         '`GET /api/camera/live?ticket=…` with it. A ticket opens one connection, within 30 s, on this path ' +
         'only, for the kind of token that fetched it; it is void after a restart of the bridge. Fetch a new one ' +
-        'for every connection, also for every reconnect.',
+        'for every connection, also for every reconnect. The optional body says who watches, for the list on the ' +
+        'touch panel (`GET /api/camera/viewers`); without one an admin token counts as an admin without a name.',
+      request: {
+        body: { required: false, content: { 'application/json': { schema: CameraViewingSchema } } },
+      },
       responses: {
         200: jsonContent(LiveTicketSchema, 'The ticket'),
         503: { description: 'The bridge has no camera (`unavailable`)', content: errorContent },
@@ -73,9 +92,73 @@ export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
     }),
     (c) => {
       if (!camera) throw unavailable((m) => m.errors.cameraOff);
-      const { ticket, expiresAt } = tickets.issue(c.get('role'), CAMERA_LIVE_PATH);
+      // Without a body there is nothing to read: the validator then gives an empty object.
+      const viewing = CameraViewingSchema.safeParse(c.req.valid('json')).data;
+      const { ticket, expiresAt } = tickets.issue(c.get('role'), CAMERA_LIVE_PATH, undefined, viewing);
       const seconds = Math.max(1, Math.round((expiresAt - Date.now()) / 1000));
       return c.json({ ticket, expires_at: isoNow(new Date(expiresAt)), expires_in_seconds: seconds }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: CAMERA_VIEWERS_PATH,
+      ...allow(...VIEWER_LIST_ROLES),
+      tags: ['Camera'],
+      summary: 'Who watches the camera',
+      description:
+        "Everybody who watches the printer's camera right now, one entry per person: through the app " +
+        '(Cloudflare Realtime) and directly through the bridge. The touch panel is no viewer. Kept in memory only. ' +
+        'The live WebSocket sends the same as `camera_viewers` at every change.',
+      responses: {
+        200: jsonContent(CameraViewerListSchema, 'The viewers; an empty list when nobody watches'),
+      },
+    }),
+    (c) => c.json({ viewers: viewers?.list() ?? [] }, 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: CAMERA_VIEWING_PATH,
+      ...allow(...VIEWER_ROLES),
+      tags: ['Camera'],
+      summary: 'Report a live picture',
+      description:
+        'A page that shows the live picture says so every 15 s, with the `viewer_id` of its ticket: with WebRTC it ' +
+        'closes the WebSocket once the video plays, and only this tells the bridge that somebody still watches. ' +
+        'Without a report the page counts as gone after 45 s.',
+      request: { body: { required: true, content: { 'application/json': { schema: CameraViewingSchema } } } },
+      responses: {
+        204: { description: 'Noted' },
+        503: { description: 'The bridge has no camera (`unavailable`)', content: errorContent },
+      },
+    }),
+    (c) => {
+      if (!viewers) throw unavailable((m) => m.errors.cameraOff);
+      viewers.report(c.get('role'), c.req.valid('json'));
+      return c.body(null, 204);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: CAMERA_VIEWING_END_PATH,
+      ...allow(...VIEWER_ROLES),
+      tags: ['Camera'],
+      summary: 'End a live picture',
+      description:
+        'The page stopped its live picture, or closes. Also answers for one the bridge does not know.',
+      request: {
+        body: { required: true, content: { 'application/json': { schema: CameraViewingEndSchema } } },
+      },
+      responses: { 204: { description: 'Noted' } },
+    }),
+    (c) => {
+      viewers?.end(c.get('role'), c.req.valid('json').viewer_id);
+      return c.body(null, 204);
     },
   );
 
@@ -136,8 +219,13 @@ export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
       if (!camera.accepting()) throw unavailable((m) => m.errors.cameraUnavailable);
       // One of the fixed names, checked by the schema; the relay's adapter maps it to a configured stream.
       const { quality } = c.req.valid('query');
+      const role = c.get('role');
+      const viewing = c.get('ticketViewing') ?? null;
 
       let session: CameraSession | null = null;
+      // Watching from go2rtc's first answer on; the picture may outlive this WebSocket when it came by WebRTC.
+      let watching: ViewerConnection | null = null;
+      let byWebrtc = false;
       const upgrade = upgradeWebSocket(
         c,
         {
@@ -153,14 +241,24 @@ export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
                 terminate: () => socket.terminate(),
                 buffered: () => socket.bufferedAmount,
               },
-              { quality },
+              {
+                quality,
+                onAnswer: (way) => {
+                  byWebrtc ||= way === 'webrtc';
+                  watching ??= viewers?.connected(role, viewing) ?? null;
+                },
+              },
             );
             // Full since the check above (another handshake was faster), or stopping.
             if (!session) return socket.close(CAMERA_CLOSE.tryAgainLater, 'Too many viewers');
             socket.on('message', (data, isBinary) => session?.message(messageBytes(data), isBinary));
             socket.on('pong', () => session?.pong());
           },
-          onClose: () => session?.closed(),
+          onClose: () => {
+            session?.closed();
+            watching?.closed(byWebrtc);
+            watching = null;
+          },
         },
         { onError: (err) => log.error('Error in a camera connection', { err }) },
       );

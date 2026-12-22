@@ -37,6 +37,7 @@ import { createMockSlicer, seedMockPresets } from './adapters/slicer/mock.ts';
 import { HMS_CATALOGUE_FILE, loadHmsCatalogue } from './services/hms/catalogue.ts';
 import { createNfcService, type NfcService } from './services/nfc/service.ts';
 import { createCameraRelay } from './services/camera/relay.ts';
+import { createCameraViewers } from './services/camera/viewers.ts';
 import { createUsageBookings, type UsageBookings } from './services/channel/bookings.ts';
 import { createJobEvents } from './services/channel/events.ts';
 import { createNoticeWatch, noticeHintsFrom } from './services/channel/notices.ts';
@@ -411,6 +412,8 @@ const { nfc, nfcMock } = openNfc();
 const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
   : null;
+// Who watches it, directly or through the app: for the panel's badge and the kiosk display.
+const viewers = camera ? createCameraViewers({ log }) : null;
 // The spools in the slots (AP-33): kept in the database, watching the printer's reports from the start. Read-only in
 // the replay: the watcher would release assignments for slots of a recording, and nothing may change them there.
 const slots = createSlotService({
@@ -636,6 +639,7 @@ const cameraForViewers =
         reading: () => printerSource.current(),
         activeJob: () => queue.activeJob(),
         hello: false,
+        viewers,
         channel: (handlers) => controlHub.area('camera', handlers),
         publisher: (onState) =>
           createPublisherControl({
@@ -679,6 +683,7 @@ const live = createPrinterLive({
   spoolLoad,
   queue: queueRevision,
   plug,
+  viewers,
   slicing: slicing ? slicingLiveSource(slicing, config.defaultLanguage) : null,
 });
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
@@ -738,6 +743,7 @@ const app = createApp(config, {
   jobFiles,
   control: printerControl,
   camera,
+  viewers,
   runner,
   nfc,
   nfcMock,
@@ -789,6 +795,7 @@ const shutdown = createShutdown({
         ]
       : []),
     ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
+    ...(viewers ? [{ name: 'camera viewers', run: () => viewers.close() }] : []),
     // The publisher removes its publication at the app and ends; the channel closes.
     ...(cameraForViewers ? [{ name: 'camera for viewers', run: () => cameraForViewers.close() }] : []),
     ...(appSlicing ? [{ name: 'slicing for the app', run: () => appSlicing.close() }] : []),

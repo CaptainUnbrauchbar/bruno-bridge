@@ -136,6 +136,7 @@ export function testApp(
     control?: AppDeps['control'];
     tickets?: AppDeps['tickets'];
     camera?: AppDeps['camera'];
+    viewers?: AppDeps['viewers'];
     queue?: QueueService;
     jobFiles?: JobFileStore;
     runner?: AppDeps['runner'];
@@ -191,6 +192,7 @@ export function testApp(
     jobFiles,
     tickets: extra.tickets,
     camera: extra.camera,
+    viewers: extra.viewers,
     runner: extra.runner,
     nfc: nfc?.nfc ?? null,
     nfcMock: nfc?.mock ?? null,
