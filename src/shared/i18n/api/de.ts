@@ -396,6 +396,8 @@ export const de = {
     notFound: 'Diesen Slicing-Vorgang gibt es nicht.',
     noPreview: 'Zu diesem Slicing-Vorgang gibt es keine Vorschau.',
     busy: 'Gerade wird ein anderes Modell geslict. Warte, bis es fertig ist, oder brich es ab.',
+    busyAhead:
+      'Gerade wird ein anderes Modell geslict. Warte, bis es fertig ist, oder brich es ab. Startest du innerhalb von zwei Minuten danach, kommt deins vor den wartenden dran.',
     noMachinePreset: (diameter: string, highFlow: boolean) =>
       `Auf dem Server fehlt das Druckerprofil für den P2S mit der ${diameter.replace('.', ',')}-mm-${highFlow ? 'High-Flow-' : ''}Düse, deshalb kann dafür nichts geslict werden.`,
     nozzleUnknown:
@@ -450,6 +452,8 @@ export const de = {
       internal: 'In der Bridge ist etwas schiefgegangen. Details stehen in ihrem Log.',
       already_released:
         'Das frühere Ergebnis dieses Modells wurde inzwischen zum Druck freigegeben, deshalb wurde nicht neu gesliced. Frag den Admin.',
+      sliced_by_admin:
+        'Ein Admin hat dieses Modell schon gesliced, du musst also nichts weiter tun. Wenn du es anders haben möchtest, frag den Admin.',
       spool_unknown:
         'Die gewählte Spule ist nicht mehr im Inventar, oder sie nennt kein Material. Wähl eine andere.',
       profile_unknown: 'Dieses Profil gibt es auf dem Server nicht mehr. Wähl das Profil noch einmal.',

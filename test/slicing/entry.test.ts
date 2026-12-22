@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { SPOOL_FRESH_MAX_AGE_MS } from '../../src/services/spools/service.ts';
 import { boxStl } from '../../src/services/slicing/stl.ts';
 
 const REQUEST = 17;
@@ -39,6 +40,11 @@ let bridgeUrl: string;
 let socket: WebSocket | null;
 let events: { type: string; data: Record<string, unknown> }[];
 let previews: { path: string; bytes: number }[];
+/** What the bridge sent over the channel, on every connection. */
+let messages: Record<string, unknown>[];
+/** While set, the app does not answer: the spools (a slicing begins) or the model (it fetches). */
+let hold: { spools: Promise<void> | null; model: Promise<void> | null };
+let asked: { spools: number; model: number };
 
 const body = async (req: IncomingMessage): Promise<Buffer> => {
   const chunks: Buffer[] = [];
@@ -69,6 +75,9 @@ beforeEach(async () => {
   socket = null;
   events = [];
   previews = [];
+  messages = [];
+  hold = { spools: null, model: null };
+  asked = { spools: 0, model: 0 };
   dataDir = mkdtempSync(join(tmpdir(), 'bruno-entry-'));
   server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://app');
@@ -76,15 +85,21 @@ beforeEach(async () => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(value === undefined ? undefined : JSON.stringify(value));
     };
-    void body(req).then((sent) => {
+    void body(req).then(async (sent) => {
       const files = `/api/bridge/requests/${REQUEST}/files`;
       if (url.pathname === '/api/bridge/hello')
         return answer(200, { contract: 1, contracts: [1], event_types: ['slicing_ended'] });
-      if (url.pathname === '/api/admin/inventory/items') return answer(200, { items: [SPOOL_ITEM] });
+      if (url.pathname === '/api/admin/inventory/items') {
+        asked.spools += 1;
+        await hold.spools;
+        return answer(200, { items: [SPOOL_ITEM] });
+      }
       if (url.pathname === `/api/admin/inventory/items/${SPOOL}`) return answer(200, SPOOL_ITEM);
       if (url.pathname === files)
         return answer(200, { files: [{ id: FILE, filename: 'clip.stl', size: MODEL.length }] });
       if (url.pathname === `${files}/${FILE}`) {
+        asked.model += 1;
+        await hold.model;
         res.writeHead(200, { 'Content-Type': 'model/stl', 'Content-Length': MODEL.length });
         return res.end(MODEL);
       }
@@ -109,6 +124,9 @@ beforeEach(async () => {
   server.on('upgrade', (req, raw, head) => {
     wss.handleUpgrade(req, raw, head, (ws) => {
       socket = ws;
+      ws.on('message', (data) => {
+        messages.push(JSON.parse((data as Buffer).toString('utf8')) as Record<string, unknown>);
+      });
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -147,54 +165,141 @@ afterEach(async () => {
   rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
+const ID_A = '5b0f0a9e-6c1d-4b8e-9a51-0f2c3d4e5f60';
+const ID_B = '6c1f0a9e-6c1d-4b8e-9a51-0f2c3d4e5f61';
+const headers = { Authorization: `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' };
+
+const tell = (message: Record<string, unknown>) => socket!.send(JSON.stringify(message));
+const start = (id: string, profile: string) =>
+  tell({
+    type: 'slicing.start',
+    slicing_id: id,
+    request_id: REQUEST,
+    file_id: FILE,
+    profile_id: profile,
+    filament: { kind: 'spool', spool_id: SPOOL },
+    rotate: null,
+    orient: false,
+    replaces_job_id: null,
+    user_id: 2,
+  });
+const endOf = (id: string) =>
+  events.find((event) => event.type === 'slicing_ended' && event.data.app_slicing_id === id)?.data;
+const confirmed = (id: string) =>
+  messages.filter((m) => m.type === 'slicing.discarded' && m.slicing_id === id).length;
+
+async function requestJobs(): Promise<number[]> {
+  const res = await fetch(`${bridgeUrl}/api/queue`, { headers });
+  expect(res.status).toBe(200);
+  const { jobs } = (await res.json()) as { jobs: { id: number; request_id: number | null }[] };
+  return jobs.filter((job) => job.request_id === REQUEST).map((job) => job.id);
+}
+
+/** The channel open, a plate type set, and the catalog that follows from it: a server profile of it. */
+async function ready(): Promise<string> {
+  await until(() => socket, 'the channel opened');
+  const plate = await fetch(`${bridgeUrl}/api/plate/type`, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ type: 'textured_plate' }),
+  });
+  expect(plate.status).toBe(200);
+  const catalog = await until(
+    () => messages.find((m) => m.type === 'slicing.catalog' && m.available === true),
+    'a catalog to slice with',
+  );
+  return (catalog.profiles as { id: string }[])[0]!.id;
+}
+
+function held(what: 'spools' | 'model'): () => void {
+  let open!: () => void;
+  hold[what] = new Promise((resolve) => (open = resolve));
+  return () => {
+    hold[what] = null;
+    open();
+  };
+}
+
 describe('the bridge as it starts', () => {
   it('slices with a spool of the app’s inventory, uploads the preview and reports the end', async () => {
-    const channel = await until(() => socket, 'the channel opened');
-    const headers = { Authorization: `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' };
-    const plate = await fetch(`${bridgeUrl}/api/plate/type`, {
-      method: 'PUT',
-      headers,
-      body: JSON.stringify({ type: 'textured_plate' }),
-    });
-    expect(plate.status).toBe(200);
-    // The mock writes its presets right after the start; the next catalog on the channel would take 30 s.
-    let profile: { id: string } | undefined;
-    for (let tries = 0; tries < 100 && !profile; tries += 1) {
-      const res = await fetch(`${bridgeUrl}/api/slicing/profiles`, { headers });
-      const { profiles } = (await res.json()) as { profiles: { id: string }[] };
-      profile = profiles.find(({ id }) => id.startsWith('server:'));
-      if (!profile) await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    expect(profile).toBeDefined();
+    start(ID_A, await ready());
 
-    const slicingId = '5b0f0a9e-6c1d-4b8e-9a51-0f2c3d4e5f60';
-    channel.send(
-      JSON.stringify({
-        type: 'slicing.start',
-        slicing_id: slicingId,
-        request_id: REQUEST,
-        file_id: FILE,
-        profile_id: profile!.id,
-        filament: { kind: 'spool', spool_id: SPOOL },
-        rotate: null,
-        orient: false,
-        replaces_job_id: null,
-        user_id: 2,
-      }),
-    );
-
-    const ended = await until(() => events.find((event) => event.type === 'slicing_ended'), 'the end');
-    expect(ended.data).toMatchObject({
-      app_slicing_id: slicingId,
+    const ended = await until(() => endOf(ID_A), 'the end');
+    expect(ended).toMatchObject({
+      app_slicing_id: ID_A,
       origin: 'app',
       request_id: REQUEST,
       status: 'done',
       error: null,
       filament: { material: 'PETG', color_hex: '#FF8800', spool_id: SPOOL },
     });
-    expect(ended.data.job_id).toEqual(expect.any(Number));
-    expect(previews).toEqual([
-      { path: `/api/bridge/slicings/${slicingId}/preview`, bytes: expect.any(Number) },
-    ]);
+    expect(ended.job_id).toEqual(expect.any(Number));
+    expect(previews).toEqual([{ path: `/api/bridge/slicings/${ID_A}/preview`, bytes: expect.any(Number) }]);
+  }, 45_000);
+
+  it('sends the catalog at once after the start and a change of the plate type, not after 30 s', async () => {
+    const since = Date.now();
+    await ready();
+    expect(Date.now() - since).toBeLessThan(20_000);
+  }, 45_000);
+
+  it('hears a cancel and a sync while a slicing begins', async () => {
+    const profile = await ready();
+    // The spools read at the start are fresh enough for a while: only after that a slicing asks for them again.
+    await new Promise((resolve) => setTimeout(resolve, SPOOL_FRESH_MAX_AGE_MS + 200));
+    const before = asked.spools;
+    const open = held('spools');
+    start(ID_A, profile);
+    await until(() => asked.spools > before, 'the spools asked for');
+    messages = [];
+    tell({ type: 'slicing.sync', open: [ID_A] });
+    await until(() => messages.some((m) => m.slicing_id === ID_A), 'the answer to the sync');
+    expect(messages.filter((m) => m.slicing_id === ID_A).map((m) => m.status)).toEqual(['waiting']);
+    tell({ type: 'slicing.cancel', slicing_id: ID_A });
+    // A second message proves that the first was heard before the slicing may go on.
+    tell({ type: 'slicing.discard', slicing_id: ID_B });
+    await until(() => confirmed(ID_B), 'the cancel heard');
+    open();
+    expect((await until(() => endOf(ID_A), 'the end')).status).toBe('cancelled');
+    expect(await requestJobs()).toEqual([]);
+  }, 45_000);
+
+  it('stops a slicing under way when it is discarded, and confirms it', async () => {
+    const profile = await ready();
+    const open = held('model');
+    start(ID_A, profile);
+    await until(() => asked.model > 0, 'the model asked for');
+    tell({ type: 'slicing.discard', slicing_id: ID_A });
+    await until(() => confirmed(ID_A), 'the confirmation');
+    open();
+    expect(await until(() => endOf(ID_A), 'the end')).toMatchObject({ status: 'cancelled', job_id: null });
+    // The slicer is free for the next.
+    start(ID_B, profile);
+    expect((await until(() => endOf(ID_B), 'the next')).status).toBe('done');
+    expect(await requestJobs()).toEqual([endOf(ID_B)!.job_id]);
+  }, 45_000);
+
+  it('takes a discard that comes with a new connection, as often as it is told', async () => {
+    const profile = await ready();
+    start(ID_A, profile);
+    const ended = await until(() => endOf(ID_A), 'the end');
+    expect(await requestJobs()).toEqual([ended.job_id]);
+    const old = socket!;
+    old.terminate();
+    await until(() => socket !== old, 'a new connection');
+    tell({ type: 'slicing.discard', slicing_id: ID_A });
+    await until(() => confirmed(ID_A) === 1, 'the confirmation');
+    expect(await requestJobs()).toEqual([]);
+    tell({ type: 'slicing.discard', slicing_id: ID_A });
+    await until(() => confirmed(ID_A) === 2, 'the second confirmation');
+  }, 45_000);
+
+  it('keeps one job when the same file is sliced twice without a word of the first', async () => {
+    const profile = await ready();
+    start(ID_A, profile);
+    await until(() => endOf(ID_A), 'the first');
+    start(ID_B, profile);
+    const second = await until(() => endOf(ID_B), 'the second');
+    expect(await requestJobs()).toEqual([second.job_id]);
   }, 45_000);
 });

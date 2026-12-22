@@ -44,6 +44,7 @@ function job(id: number, status: JobStatus, file: string, ended: string | null =
     holdReason: null,
     outcome: null,
     requeuedFrom: null,
+    sliced: null,
     printMapping: null,
     preflightResult: null,
     remoteName: null,
