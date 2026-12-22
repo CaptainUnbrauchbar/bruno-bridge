@@ -11,8 +11,15 @@
 // the ticket or the printer off means looking again every 15 to 30 s (and at once when the printer feed sees the
 // printer come back); a player that shows no new frame for 10 s, or whose printer the feed reports gone, is torn
 // down (socket closed, decoder freed) and the state says why instead of [live]. One player, one socket at a time.
+// Deploy: OrcaSlicer keeps the page open for days. When the feed comes back after it was gone, the page asks which
+// build the bridge serves now and reloads itself once if that is another one.
 
 import {
+  BUILD_CHECK_DELAY_MS,
+  buildRetryDelay,
+  CAMERA_GAP_MS,
+  reloadsNow,
+  buildFromHtml,
   cameraAction,
   cameraIdleWord,
   cameraRetryDelay,
@@ -31,6 +38,7 @@ import {
   pickTheme,
   printerReachability,
   reconnectDelay,
+  shouldReload,
   SILENCE_MS,
   slotLabel,
   TEXTS,
@@ -319,7 +327,15 @@ function textItem(text) {
 // --- the live feed, with polling while it is down -------------------------------------------------------------
 
 // `polling`: the generation of the running poll loop, 0 for none.
-const feed = { socket: null, attempt: 0, lastMessage: 0, polling: 0, retryTimer: 0, live: false };
+const feed = {
+  socket: null,
+  attempt: 0,
+  lastMessage: 0,
+  polling: 0,
+  retryTimer: 0,
+  live: false,
+  everLive: false,
+};
 
 /** Asks for the snapshot every 5 s until `stopPolling()`; a newer start ends an older loop. */
 async function pollLoop(generation) {
@@ -398,6 +414,12 @@ async function connectFeed() {
     if (message.type !== 'snapshot') return;
     if (!feed.live) {
       feed.live = true;
+      // It was gone: the bridge may have come back as another release.
+      if (feed.everLive) {
+        buildTries = 0;
+        scheduleBuildCheck(BUILD_CHECK_DELAY_MS);
+      }
+      feed.everLive = true;
       feed.attempt = 0;
       stopPolling();
       setLed($('feed-state'), t.feed.live, 's-ready');
@@ -412,6 +434,60 @@ setInterval(() => {
   if (feed.socket && Date.now() - feed.lastMessage > SILENCE_MS) feedDown();
 }, 5_000);
 
+// --- reloading after a deploy ---------------------------------------------------------------------------------
+
+const RELOAD_KEY = 'bruno.device.reloadFor';
+const loadedBuild = buildFromHtml(document.querySelector('meta[name="device-build"]')?.outerHTML);
+let buildTimer = 0;
+/** How often in a row the bridge did not say its build. */
+let buildTries = 0;
+
+function scheduleBuildCheck(delay) {
+  clearTimeout(buildTimer);
+  buildTimer = setTimeout(() => void checkBuild(), delay);
+}
+
+/** Reads the page the bridge serves now and reloads into it if it is another build. */
+async function checkBuild() {
+  if (stopped || !loadedBuild) return;
+  let served = null;
+  try {
+    const response = await fetch(location.pathname, { cache: 'no-store' });
+    if (response.ok) served = buildFromHtml(await response.text());
+  } catch {
+    // The bridge is away again.
+  }
+  // Without the feed the check starts over when it comes back.
+  if (!feed.live) return;
+  if (served === null) {
+    scheduleBuildCheck(buildRetryDelay(buildTries));
+    buildTries += 1;
+    return;
+  }
+  reloadInto(served, Date.now());
+}
+
+/** Reloads into the build once, as soon as that does not interrupt the camera's start. */
+function reloadInto(served, waitingSince) {
+  if (stopped || !feed.live) return;
+  try {
+    if (!shouldReload({ loaded: loadedBuild, served, attempted: sessionStorage.getItem(RELOAD_KEY) })) return;
+    const { phase, checking, progressAt, playingSince } = cam;
+    const camera = { phase, checking, progressAt, playingSince, now: Date.now() };
+    if (!reloadsNow({ camera, waitingSince })) {
+      clearTimeout(buildTimer);
+      buildTimer = setTimeout(() => reloadInto(served, waitingSince), 2_000);
+      return;
+    }
+    sessionStorage.setItem(RELOAD_KEY, served);
+    if (sessionStorage.getItem(RELOAD_KEY) !== served) return;
+  } catch {
+    // The one try cannot be noted, so it could become many.
+    return;
+  }
+  location.reload();
+}
+
 // --- the camera -----------------------------------------------------------------------------------------------
 
 const WATCH_MS = 1_000;
@@ -424,6 +500,8 @@ const cam = {
   player: null,
   phase: 'idle',
   progressAt: 0,
+  // When the picture last began to move: at a start, and after a gap in which the player connected again.
+  playingSince: 0,
   frames: 0,
   failures: 0,
   available: null,
@@ -552,7 +630,9 @@ function stopPlayer(requestFailed = false) {
 
 /** A frame arrived: the camera plays. */
 function frameSeen() {
-  cam.progressAt = Date.now();
+  const now = Date.now();
+  if (cam.phase === 'starting' || now - cam.progressAt > CAMERA_GAP_MS) cam.playingSince = now;
+  cam.progressAt = now;
   if (cam.phase === 'starting') {
     cam.phase = 'playing';
     cam.failures = 0;

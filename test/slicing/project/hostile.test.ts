@@ -499,6 +499,24 @@ describe('the clean copy', () => {
     ).toBe('project_too_large');
   });
 
+  it('counts what is painted: a small file whose one part is used often would unpack to gigabytes', async () => {
+    const paint = `<triangle v1="0" v2="2" v3="1" paint_supports="${'4'.repeat(60_000)}"/>`;
+    const often = `<object id="2"><components>${'<component objectid="1"/>'.repeat(40)}</components></object>`;
+    for (const kind of ['paint_supports', 'paint_seam']) {
+      const from = file(
+        `${kind}.3mf`,
+        project(
+          model(mesh(1, VERTICES, paint.replace('paint_supports', kind)) + often, '<item objectid="2"/>'),
+        ),
+      );
+      const to = join(dir, `${kind}-to.3mf`);
+      const limits = { ...PROJECT_LIMITS, unpackedBytes: 2_000_000 };
+      expect(await codeOf(writeCleanCopy({ from, to, plate: null, colours: one, limits }))).toBe(
+        'project_too_large',
+      );
+    }
+  });
+
   it('holds little of a large project in memory', { timeout: 60_000 }, async () => {
     const from = join(dir, 'large.3mf');
     const triangles = 300_000;

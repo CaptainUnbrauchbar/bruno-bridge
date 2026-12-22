@@ -1,9 +1,8 @@
+import { GCODE_MAX_LAYERS, GCODE_MAX_LINE_CHARS } from '../../src/services/gcode/reader.ts';
 import { describe, expect, it } from 'vitest';
 import {
   buildPreview,
   decodePreview,
-  PREVIEW_MAX_LAYERS,
-  PREVIEW_MAX_LINE_CHARS,
   PREVIEW_MAX_PATH_POINTS,
   PreviewAbortedError,
   PreviewPathStore,
@@ -579,7 +578,7 @@ describe('a G-code that is broken, or made to break the bridge', () => {
   });
 
   it('skips a line that is too long, whole, wherever the chunks cut it', async () => {
-    const long = `G1 X50 Y50 E1 ;${'x'.repeat(PREVIEW_MAX_LINE_CHARS)}`;
+    const long = `G1 X50 Y50 E1 ;${'x'.repeat(GCODE_MAX_LINE_CHARS)}`;
     const gcode = [...START, 'G1 X0 Y0', 'G1 X10 Y0 E1', long, 'G1 X10 Y10 E1', ''].join('\n');
     const expected = [0, 0, 10, 0, 10, 10];
 
@@ -588,8 +587,8 @@ describe('a G-code that is broken, or made to break the bridge', () => {
       expect(paths.map((path) => path.points)).toEqual([expected]);
     }
     // One of exactly the limit is still read.
-    const edge = `G1 X50 Y50 E1 ;${'x'.repeat(PREVIEW_MAX_LINE_CHARS - 15)}`;
-    expect(edge).toHaveLength(PREVIEW_MAX_LINE_CHARS);
+    const edge = `G1 X50 Y50 E1 ;${'x'.repeat(GCODE_MAX_LINE_CHARS - 15)}`;
+    expect(edge).toHaveLength(GCODE_MAX_LINE_CHARS);
     const read = await decoded([...START, 'G1 X0 Y0', edge, ''].join('\n'));
     expect(read.layers[0]!.paths[0]!.points).toEqual([0, 0, 50, 50]);
   });
@@ -609,7 +608,7 @@ describe('a G-code that is broken, or made to break the bridge', () => {
     // And one that ends inside such a line leaves nothing half-read behind.
     async function* cut(): AsyncIterable<Uint8Array> {
       yield Buffer.from(`${START.join('\n')}\nG1 X0 Y0\nG1 X10 Y0 E1\n`);
-      yield Buffer.alloc(PREVIEW_MAX_LINE_CHARS * 2, 'G1 X5 Y5 E1 ');
+      yield Buffer.alloc(GCODE_MAX_LINE_CHARS * 2, 'G1 X5 Y5 E1 ');
     }
     expect(decodePreview((await buildPreview(cut())).file).layers[0]!.paths[0]!.points).toEqual([
       0, 0, 10, 0,
@@ -649,12 +648,12 @@ describe('a G-code that is broken, or made to break the bridge', () => {
   });
 
   it('has no preview for a file of more layers than a printer could stack', async () => {
-    const marks = '; CHANGE_LAYER\n'.repeat(PREVIEW_MAX_LAYERS);
-    expect((await build(marks)).header.layer_count).toBe(PREVIEW_MAX_LAYERS);
+    const marks = '; CHANGE_LAYER\n'.repeat(GCODE_MAX_LAYERS);
+    expect((await build(marks)).header.layer_count).toBe(GCODE_MAX_LAYERS);
 
     const error = await build(`${marks}; CHANGE_LAYER\n`).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(PreviewTooLargeError);
-    expect((error as Error).message).toContain(`more than ${PREVIEW_MAX_LAYERS} layers`);
+    expect((error as Error).message).toContain(`More than ${GCODE_MAX_LAYERS} layers`);
   });
 
   it('ends when it is told to stop, before it begins and while it reads', async () => {

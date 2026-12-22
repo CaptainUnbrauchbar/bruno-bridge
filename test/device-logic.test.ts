@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BUILD_CAMERA_WAIT_MS,
+  BUILD_RETRY_MS,
+  buildFromHtml,
+  buildRetryDelay,
+  cameraSettled,
+  reloadsNow,
   CAMERA_STALL_MS,
   CAMERA_START_MS,
   cameraAction,
@@ -20,6 +26,7 @@ import {
   pickTheme,
   printerReachability,
   reconnectDelay,
+  shouldReload,
   SILENCE_MS,
   SNAPSHOT_VERSION,
   slotLabel,
@@ -362,5 +369,55 @@ describe('what the page says of its live picture', () => {
     expect(reports).toHaveLength(3);
     viewing.stopped();
     expect(ended).toEqual([]);
+  });
+});
+
+describe('reloading after a deploy', () => {
+  const [old, fresh] = ['3f9a1c0e5b7d2a64', '0123456789abcdef'];
+
+  it('happens once for another build, and never for the same or an unknown one', () => {
+    expect(shouldReload({ loaded: old, served: fresh, attempted: null })).toBe(true);
+    // For an earlier release: not this one.
+    expect(shouldReload({ loaded: old, served: fresh, attempted: old })).toBe(true);
+    // The old page came back from a cache.
+    expect(shouldReload({ loaded: old, served: fresh, attempted: fresh })).toBe(false);
+    expect(shouldReload({ loaded: old, served: old, attempted: null })).toBe(false);
+    expect(shouldReload({ loaded: null, served: fresh, attempted: null })).toBe(false);
+    expect(shouldReload({ loaded: old, served: null, attempted: null })).toBe(false);
+  });
+
+  it('waits while the camera starts or has only just begun to play, but not for ever', () => {
+    const now = 1_000_000;
+    const playing = { phase: 'playing', checking: false, now, progressAt: now, playingSince: now - 30_000 };
+    expect(cameraSettled(playing)).toBe(true);
+    // No camera, or none to be had: nothing to interrupt.
+    expect(cameraSettled({ ...playing, phase: 'idle' })).toBe(true);
+    const unsettled = [
+      { ...playing, phase: 'starting' },
+      { ...playing, phase: 'idle', checking: true },
+      { ...playing, playingSince: now - 29_000 },
+      // The picture stands: the player connects again.
+      { ...playing, progressAt: now - 5_000 },
+    ];
+    for (const camera of unsettled) {
+      expect(cameraSettled(camera)).toBe(false);
+      expect(reloadsNow({ camera, waitingSince: now - BUILD_CAMERA_WAIT_MS + 1 })).toBe(false);
+      expect(reloadsNow({ camera, waitingSince: now - BUILD_CAMERA_WAIT_MS })).toBe(true);
+    }
+    expect(reloadsNow({ camera: playing, waitingSince: now })).toBe(true);
+    expect(BUILD_CAMERA_WAIT_MS).toBeLessThanOrEqual(5 * 60_000);
+  });
+
+  it('asks a bridge that does not say its build less and less often', () => {
+    const delays = Array.from({ length: 12 }, (_, tries) => buildRetryDelay(tries));
+    expect(delays.slice(0, 4)).toEqual([1, 2, 4, 8].map((times) => times * BUILD_RETRY_MS));
+    expect(delays.at(-1)).toBe(3_600_000);
+    expect(buildRetryDelay(5000)).toBe(3_600_000);
+  });
+
+  it('reads the build from the page and from nothing else', () => {
+    expect(buildFromHtml(`<meta name="device-build" content="${old}" />`)).toBe(old);
+    for (const other of ['<meta name="device-build" content="">', '<h1>502</h1>', undefined])
+      expect(buildFromHtml(other)).toBeNull();
   });
 });

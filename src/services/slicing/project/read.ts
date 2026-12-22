@@ -45,6 +45,8 @@ export type Mesh = {
   unit: number;
   vertices: number;
   triangles: number;
+  /** Characters of what is painted on them: colours, supports and seams. */
+  paintChars: number;
   /** In mm. */
   box: Box;
   /** The colours painted on it, without 0 (the part's own). */
@@ -201,6 +203,8 @@ async function readModel(
         for (const corner of ['v1', 'v2', 'v3']) whole(at.get(corner), 0, mesh.vertices - 1);
         if (at.size > 3 && PRUSA_PAINTING.some((painting) => local(at, painting)))
           throw unsupported('a painted project of PrusaSlicer, whose painting the bridge does not read');
+        for (const kind of ['paint_color', 'paint_supports', 'paint_seam'])
+          mesh.paintChars += at.get(kind)?.length ?? 0;
         const paint = at.get('paint_color');
         if (paint === undefined || paint === '') {
           mesh.ownColourShows = true;
@@ -235,6 +239,7 @@ async function readModel(
           unit,
           vertices: 0,
           triangles: 0,
+          paintChars: 0,
           box: emptyBox(),
           painted: new Set(),
           paintUnreadable: false,

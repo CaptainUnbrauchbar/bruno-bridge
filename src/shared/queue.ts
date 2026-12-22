@@ -171,6 +171,16 @@ export const JobSchema = z
     has_thumbnail: z.boolean().meta({
       description: 'True when `GET /api/jobs/{id}/thumbnail` serves a PNG preview for this job',
     }),
+    thumbnail_version: z
+      .string()
+      .nullable()
+      .meta({
+        description:
+          'An opaque value that changes with the picture, `null` without one: a job first has the picture from its ' +
+          'file, and some seconds later the one the bridge draws from the G-code, which shows what is really printed ' +
+          '(cut-outs included). Load the picture again when it changes. Added after 0.13.0',
+        example: '9f2c61d07a3e',
+      }),
     filament_overrides: z.array(ManualFilamentMappingSchema).meta({
       description:
         'The slots a person chose by hand, per filament of the file; every pre-flight of the job (release, start, ' +

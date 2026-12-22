@@ -7,6 +7,7 @@
 import { readFile } from 'node:fs/promises';
 import type { Context } from 'hono';
 import { createRouter } from '../lib/openapi.ts';
+import { buildOf } from './page-build.ts';
 
 /** The page's address. */
 export const DEVICE_PATH = '/device';
@@ -54,6 +55,23 @@ const COMMON_HEADERS = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
 
+/** The `<meta>` of the page that carries its build; the file has it with an empty `content`. */
+const BUILD_META = /(<meta name="device-build" content=")[^"]*(")/;
+
+let build: string | null = null;
+
+/**
+ * The build of the page this bridge serves, read once per process (`page-build.ts`). The page compares the one it was
+ * loaded with to the one `GET /device` carries now, and reloads itself after a deploy: OrcaSlicer keeps it open for days.
+ */
+export function deviceBuild(): string {
+  build ??= buildOf([
+    ['index.html', new URL('index.html', ROOT)],
+    ...[...ASSETS].map(([name, asset]) => [name, new URL(asset.file, ROOT)] as const),
+  ]);
+  return build;
+}
+
 async function serve(c: Context, file: string, type: string, cache: string) {
   const body = await readFile(new URL(file, ROOT));
   return c.body(body, 200, { ...COMMON_HEADERS, 'Content-Type': type, 'Cache-Control': cache });
@@ -62,7 +80,17 @@ async function serve(c: Context, file: string, type: string, cache: string) {
 export function deviceRoutes() {
   const app = createRouter();
 
-  const page = (c: Context) => serve(c, 'index.html', 'text/html; charset=utf-8', 'no-store');
+  // Pinned when the bridge starts, so that the value names the release that runs.
+  deviceBuild();
+
+  const page = async (c: Context) => {
+    const html = await readFile(new URL('index.html', ROOT), 'utf8');
+    return c.body(html.replace(BUILD_META, `$1${deviceBuild()}$2`), 200, {
+      ...COMMON_HEADERS,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+  };
   app.get(DEVICE_PATH, page);
   app.get(`${DEVICE_PATH}/`, page);
 

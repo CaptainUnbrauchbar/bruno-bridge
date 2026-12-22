@@ -716,6 +716,32 @@ when they need it. Read the section of the area you change; keep it current in t
 
   Tested in `test/camera/viewers.test.ts` and, through the real `src/index.ts` with a fake app, a fake go2rtc, the
   kiosk proxy and `display-idle.mjs`, in `test/camera/viewers-entry.test.ts`.
+- **Pictures of the jobs** (to-do `job-picture-cut-outs`; `src/services/pictures/`): OrcaSlicer draws the picture in a
+  `.gcode.3mf` without the cut-outs, so a correct print looked wrong on the panel and in the app. The bridge draws its own from
+  the plate's G-code, for every job that has not ended, uploaded or sliced here: a file does not say whether it had any.
+  - **What it shows** (`picture.ts`, `draw.ts`; look approved by the owner on 2026-12-22): the object alone – no supports,
+    skirt, brim or prime tower – in the colours of its filaments, from OrcaSlicer's view (parallel, over the front left
+    corner, 45° from above, a margin of 5 %) with its light, 512 × 512 with a transparent background. Every path is a bar as wide as its
+    line and as high as its layer in a depth buffer, five times finer than the picture; the light is evened out over
+    about a pixel within a surface, and every fine row is looked at in another place, or layers and rows would beat into rings.
+    Dark filaments are lifted (black to 36 % brightness) to be seen on a dark card, in their order: black stays darker than
+    grey. The G-code is read twice, for the space and for the paths (`src/services/gcode/reader.ts`, shared with the
+    layer preview), so nothing grows with the print. Paths outside -50 to 310 mm, lines and layers over 5 mm thick are
+    left out, or one stray path would leave the object a dot; a picture in which nothing is to be seen is none.
+  - **How** (`service.ts`): in a process of its own (`src/lib/limited-process.ts`, the one of the 3MF projects: 128 MB of
+    heap, three minutes, nice 10), one at a time, after the job is in the queue; at the start of the bridge for the jobs
+    without one. While a job is `UPLOADING` or `STARTING` none is drawn, and one under way is ended and drawn later. `jobs.picture`
+    (migration 0029): NULL not tried, `drawn`, `failed` (the file gives none; not tried again). Until then and on a failure
+    the thumbnail is the file's. A fault of the disk leaves it NULL for the next start. A job queued again shares it.
+    A replaced picture that cannot be deleted is swept by the retention once it is a day old.
+  - **For the clients:** `thumbnail_version` of a job changes with the picture; `GET /api/jobs/{id}/thumbnail` has it
+    as ETag and is asked every time (`no-cache`). The panel puts it into the picture's address.
+  - **The printer's screen** shows the picture inside the file. With `PRINTER_PICTURE=true` (**default `false`, until a print
+    has proven it**) the runner sends a copy (`printer-copy.ts`) in which `Metadata/plate_N.png` and `plate_N_small.png` are
+    the bridge's, in their old sizes; every other entry keeps its bytes, header and order, the G-code and its MD5 among
+    them. Only archives of OrcaSlicer's shape are taken, the copy is read again and compared before it is sent, and
+    anything unexpected sends the file as it is; a job cancelled meanwhile is not sent. The stored file is never changed; the copy lies in
+    `DATA_DIR/printer-copies/` for the time of the upload.
 - **Stills of prints** (AP-48; the owner's decision of 2026-12-22): while a print runs the bridge saves pictures of the
   camera, so that the printer's failure detection, or another one, can be judged on real prints, good and failed ones.
   `src/services/stills/service.ts` (no Hono, no route), the picture from go2rtc's `/api/frame.jpeg` of the 1080p stream
@@ -810,6 +836,14 @@ when they need it. Read the section of the area you change; keep it current in t
   browser) stops the page with one line saying that it belongs in OrcaSlicer's Device tab with the slicer key in
   the printer preset; a 403 says to add the page's origin to `APP_ORIGINS`. Confirmed live inside OrcaSlicer's Device
   tab on the server (2026-12-18; follow-up `device-camera-live-badge-red`).
+  **After a deploy the page reloads itself once** (to-do `device-page-reload-after-update`; OrcaSlicer keeps it open for
+  days): it carries its build in `<meta name="device-build">` (`src/routes/page-build.ts`, a hash over its files as for the
+  panel). When the live feed comes back after it was gone, it waits 10 s, reads `/device` again and reloads if that names
+  another build, at most once per build (`sessionStorage`; without it, never). It waits, for three minutes at most, while
+  the camera starts or has played for less than 30 s. A bridge that does not say its build (one from before this, after a
+  rollback) is asked again after 30 s, 1 min, 2 min … up to an hour. OrcaSlicer's key survives: its script adds it
+  again at every load. The camera starts again by itself. A page from before this has no such code: OrcaSlicer has to be
+  restarted once. The `GET /api/printer` every 5 s with the slicer key are the filament plug-in's (`poll_seconds`), by design.
 - OrcaSlicer plug-in (AP-37, `orca-plugin/`, not part of the build or of `npm run check`): one Python file that
   OrcaSlicer 2.5.4 loads on the owner's desktop. Its printer agent `bruno-bridge`, chosen in the bridge's printer
   preset, turns `GET /api/printer` into printer-shaped status messages, so OrcaSlicer's own AMS sync sets the
@@ -3742,7 +3776,7 @@ when they need it. Read the section of the area you change; keep it current in t
     meshes of the plate, the kinds of their parts (normal, cut-out, modifier, support blocker and enforcer), their
     places and their filaments, every element and number written anew – no name, setting, script or picture. The
     original is deleted before the slicer starts. A modifier's own settings are not taken over.
-    - **A process of its own** (`process.ts`, its entry `main.ts`) does the reading and writing, so that no file can
+    - **A process of its own** (`process.ts`, its entry `main.ts`, run by `src/lib/limited-process.ts`) does the reading and writing, so that no file can
       hold up or end the bridge: one at a time, a heap of 192 MB, three minutes, none of the bridge's environment, a
       lower priority (nice 10), and the first the kernel ends when the unit's memory runs out (`oom_score_adj`, and
       `OOMPolicy=continue` in the unit). Too much time or memory is `project_too_large`, a stop signal from outside
@@ -3754,7 +3788,7 @@ when they need it. Read the section of the area you change; keep it current in t
       of 255 characters, 400 MB unpacked, 4 MB per config; no encrypted entry, no path outside, no name twice, no
       DOCTYPE or CDATA; an XML element of 256 KiB with 64 attributes, a painted value of 64 Ki digits; over the whole
       project 5000 parts, 20,000 objects and components, 8 levels of them, and 50,000 parts times their places on the
-      plates; at most twice the unpacked limit read for the copy, 256 MiB written. Only what a plate uses is looked up.
+      plates; at most twice the unpacked limit read for the copy, 256 MiB written, painted colours, supports and seams counted. Only what a plate uses is looked up.
       `test/slicing/project/hostile.test.ts` has a file for each, and `test/slicing/entry.test.ts` asks the running
       bridge while it reads the worst.
     - **What is said against the settings:** a part entry of `model_settings.config` that matches no part of the model

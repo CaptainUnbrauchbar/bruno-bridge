@@ -76,6 +76,8 @@ export async function queueSavedThreeMf({
       requestId,
       metadata: {
         thumbnailPath,
+        // Drawn after the job is in the queue.
+        picture: null,
         estimatedTimeSeconds: chosen.prediction_seconds,
         weightGrams: chosen.weight_grams,
         plateType: chosen.plate_type,

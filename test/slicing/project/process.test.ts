@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { silentEnd } from '../../../src/lib/limited-process.ts';
 import { zipArchive } from '../../../src/adapters/slicer/zip.ts';
 import { writeCleanCopy } from '../../../src/services/slicing/project/copy.ts';
 import {
@@ -11,7 +12,7 @@ import {
   copyInProcess,
   filamentsOfPlate,
   PROCESS_LIMITS,
-  silentEnd,
+  silentError,
   type CopyInput,
 } from '../../../src/services/slicing/project/process.ts';
 import { exampleProject } from '../../../src/shared/example-projects.ts';
@@ -80,7 +81,8 @@ describe('the process that reads a project', { timeout: 60_000 }, () => {
 
   it('ends for a project that takes too long or too much memory: too large', async () => {
     const slow = input(slowProject());
-    await expect(copyInProcess(slow, { limits: { ...PROCESS_LIMITS, timeMs: 700 } })).rejects.toMatchObject({
+    // Less than a process needs to start, however fast the machine.
+    await expect(copyInProcess(slow, { limits: { ...PROCESS_LIMITS, timeMs: 50 } })).rejects.toMatchObject({
       code: 'project_too_large',
       detail: 'reading the project took too long',
     });
@@ -92,23 +94,24 @@ describe('the process that reads a project', { timeout: 60_000 }, () => {
   });
 
   it('says of an end without a word whether it was stopped, ran out of memory or broke', () => {
-    expect(silentEnd(null, 'SIGTERM')).toMatchObject({ name: 'ReadingStopped' });
-    expect(silentEnd(null, 'SIGINT')).toMatchObject({ name: 'ReadingStopped' });
+    const said = (code: number | null, killed: NodeJS.Signals | null) => silentError(silentEnd(code, killed));
+    expect(said(null, 'SIGTERM')).toMatchObject({ name: 'ReadingStopped' });
+    expect(said(null, 'SIGINT')).toMatchObject({ name: 'ReadingStopped' });
     for (const [code, killed] of [
       [null, 'SIGABRT'],
       [null, 'SIGKILL'],
       [134, null],
     ] as const)
-      expect(silentEnd(code, killed)).toMatchObject({ code: 'project_too_large' });
-    expect(silentEnd(1, null)).toMatchObject({ code: 'project_invalid' });
-    expect(silentEnd(null, 'SIGSEGV')).toMatchObject({ code: 'project_invalid' });
+      expect(said(code, killed)).toMatchObject({ code: 'project_too_large' });
+    expect(said(1, null)).toMatchObject({ code: 'project_invalid' });
+    expect(said(null, 'SIGSEGV')).toMatchObject({ code: 'project_invalid' });
   });
 
   it('is killed at a cancel, and not started after one', async () => {
     const slow = input(slowProject());
     const cancel = new AbortController();
     const settled = expect(copyInProcess(slow, { signal: cancel.signal })).rejects.toBe('cancel');
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    await new Promise((resolve) => setTimeout(resolve, 50));
     const at = Date.now();
     cancel.abort('cancel');
     await settled;

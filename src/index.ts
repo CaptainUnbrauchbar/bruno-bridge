@@ -68,6 +68,7 @@ import { createRunoutService } from './services/runout/service.ts';
 import { createQueueRevision } from './services/queue/revision.ts';
 import { watchSlotValues } from './services/printer/slot-resync.ts';
 import { TRAY_READ_STATES } from './services/printer/model.ts';
+import { createPictureService } from './services/pictures/service.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
 import { watchFirmware } from './services/printer/firmware.ts';
@@ -272,6 +273,7 @@ log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length
 // opened and anything checks or starts a job: a file for another kind of nozzle must not start, and one that names
 // none waits blocked. Only the first start after that change has anything to read.
 await backfillNozzleFlow({ queue, files: jobFiles, log });
+const pictures = createPictureService({ queue, files: jobFiles, log, forPrinter: config.printerPicture });
 // The printer state: with real hardware the MQTT connection feeds the state store (reading only); with mock hardware
 // the simulation, or the replay of a recording feeding the same store. The plate always comes from the queue.
 /** Reads the recording the replay plays back. One that cannot be read stops the start. */
@@ -746,6 +748,7 @@ const runner = runnerPrinter
       control: runnerControl,
       uploader: runnerPrinter.uploader,
       files: jobFiles,
+      printerFile: (job) => pictures.printerFile(job),
       printer: runnerPrinter.look,
       spools: () => printer.spools(),
       log,
@@ -753,6 +756,8 @@ const runner = runnerPrinter
     })
   : null;
 if (!runner) log.info('The queue runner is off: the replay of a recording is read-only');
+// The pictures of the jobs, drawn from their G-code one after the other.
+pictures.start();
 // The files of ended jobs beyond ENDED_JOB_FILES_KEEP and ENDED_JOB_FILES_MAX_GIB go: now and every hour.
 const retention = createJobFileRetention({
   queue,
@@ -797,6 +802,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
     mock_hardware: config.mockHardware,
     camera: camera !== null,
     camera_for_viewers: cameraForViewers !== null,
+    printer_picture: config.printerPicture,
     print_stills: config.printStills.enabled,
     slicing_for_users: controlHub !== null && config.slicingForUsers && slicing !== null,
     nfc: nfc !== null,
@@ -857,6 +863,7 @@ const shutdown = createShutdown({
     // Waits a moment for a slot that is being set up, so that its assignment is kept before the database closes.
     ...(spoolLoad ? [{ name: 'load window', run: () => spoolLoad.close() }] : []),
     { name: 'slot assignment', run: () => slots.stop() },
+    { name: 'job pictures', run: () => pictures.close() },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
     { name: 'job file retention', run: () => retention.stop() },
     // A picture under way is cut off. Before the database: it reads the print records.

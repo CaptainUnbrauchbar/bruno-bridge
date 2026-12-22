@@ -398,3 +398,55 @@ export function cameraIdleWord({ requestFailed, available, printerReachable }) {
   if (available === false || printerReachable === false) return 'off';
   return 'away';
 }
+
+// --- reloading after a deploy ---------------------------------------------------------------------------------
+
+/**
+ * How long after the live feed came back the page asks which build the bridge serves: a deploy restarts the bridge, and
+ * one that has just started may stop again.
+ */
+export const BUILD_CHECK_DELAY_MS = 10_000;
+/** The next try when the bridge did not say. */
+export const BUILD_RETRY_MS = 30_000;
+
+/**
+ * How long before the `tries`-th next one: a bridge from before the page's build was in it never says it, so the page asks
+ * less and less often, at most once an hour in the end.
+ */
+export const buildRetryDelay = (tries) => Math.min(BUILD_RETRY_MS * 2 ** tries, 3_600_000);
+
+/** How long a reload waits for the camera at most. */
+export const BUILD_CAMERA_WAIT_MS = 180_000;
+const CAMERA_SETTLED_MS = 30_000;
+/** A picture that has not moved for this long is starting again: the player connects anew by itself. */
+export const CAMERA_GAP_MS = 3_000;
+
+/**
+ * Whether a reload interrupts no start of the camera: there is no picture to wait for, or it has played for a while.
+ * `playingSince`: when it last began to move.
+ */
+export function cameraSettled({ phase, checking, now, progressAt, playingSince }) {
+  if (phase === 'idle') return !checking;
+  return phase === 'playing' && now - progressAt <= CAMERA_GAP_MS && now - playingSince >= CAMERA_SETTLED_MS;
+}
+
+/** Whether the page reloads now into the build it found at `waitingSince`. */
+export const reloadsNow = ({ camera, waitingSince }) =>
+  cameraSettled(camera) || camera.now - waitingSince >= BUILD_CAMERA_WAIT_MS;
+
+/** The build in a page of the bridge (`<meta name="device-build">`), or `null`. */
+export function buildFromHtml(html) {
+  const match = /<meta\s+name="device-build"\s+content="([0-9a-f]{8,64})"/.exec(
+    typeof html === 'string' ? html : '',
+  );
+  return match ? match[1] : null;
+}
+
+/**
+ * Whether the page, loaded with `loaded`, reloads itself for the build `served` by the bridge now. `attempted`: the
+ * build it reloaded for last. Once per build only: when the old page came back, a cache serves it, and trying again
+ * would never end.
+ */
+export function shouldReload({ loaded, served, attempted }) {
+  return Boolean(loaded && served) && served !== loaded && served !== attempted;
+}

@@ -112,6 +112,8 @@ async function harness(
     spools?: () => readonly SpoolRemainingInfo[];
     /** How long a job waits for the reports since a reconnect before the queue says so. */
     reportsShownMs?: number;
+    /** What is sent in place of a job's file (the runner's `printerFile`). */
+    printerFile?: (job: { id: number }) => Promise<{ path: string; done(): void }>;
   } = {},
 ) {
   const fake: FakePrinter = await startFakePrinter();
@@ -175,11 +177,13 @@ async function harness(
     },
   };
   const uploads: string[] = [];
+  const sentPaths: string[] = [];
   let uploadGate: Promise<void> | null = null;
   const uploader: PrinterFileUploader = {
     ...ftpsUploader,
     upload: async (input) => {
       uploads.push(input.remoteName);
+      sentPaths.push(input.localPath);
       if (uploadGate) await uploadGate;
       return ftpsUploader.upload(input);
     },
@@ -222,6 +226,7 @@ async function harness(
       files,
       printer: () => ({ reading: store.current(), stickReportedAt: null }),
       spools: options.spools,
+      printerFile: options.printerFile,
       log,
       autostart: options.autostart ?? true,
       nowMs,
@@ -313,6 +318,7 @@ async function harness(
       return runner;
     },
     uploads,
+    sentPaths,
     /** Every call of `control.startPrint` by the runner, refused or not. */
     starts,
     startSpools,
@@ -406,6 +412,48 @@ async function sentTaskId(h: Harness): Promise<string> {
   await waitFor(() => expect(h.projectFiles()).toHaveLength(1));
   return String(h.projectFiles()[0]?.task_id);
 }
+
+describe('the queue runner: the file for the printer', () => {
+  it('is the one it is given, let go once it was sent', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bruno-printer-file-'));
+    const path = join(dir, 'copy.gcode.3mf');
+    writeFileSync(path, 'the copy with the picture');
+    const done = vi.fn();
+    const h = await harness({ printerFile: () => Promise.resolve({ path, done }) });
+    h.releasedJob('cube');
+    h.confirmPlate();
+    await sentTaskId(h);
+    expect(h.sentPaths).toEqual([path]);
+    expect(done).toHaveBeenCalledTimes(1);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('the queue runner: a cancel while the file for the printer is made', () => {
+  it('sends nothing: no upload, no start', async () => {
+    let made = () => {};
+    const done = vi.fn();
+    const making = new Promise<void>((resolve) => (made = resolve));
+    const asked = vi.fn();
+    const h = await harness({
+      async printerFile() {
+        asked();
+        await making;
+        return { path: 'the copy', done };
+      },
+    });
+    const job = h.releasedJob('cube');
+    h.confirmPlate();
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await h.runner.cancel(job.id);
+    made();
+    await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+    await h.quiet();
+    expect(h.uploads).toEqual([]);
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.queue.job(job.id).status).toBe('CANCELLED');
+  });
+});
 
 describe('the queue runner: the happy path', () => {
   it('uploads, starts with the released mapping and a fresh task_id, and follows the print to COMPLETED', async () => {
