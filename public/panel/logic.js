@@ -310,6 +310,43 @@ export const TEXTS = {
       paused: 'Paused',
     },
     layersDone: 'layers done',
+    layerOf: (current, total) => `Layer ${current} / ${total}`,
+    // The run-out of the print that runs: the print card, the question about the old spool and the slot's row.
+    runoutNow: {
+      word: 'out of filament',
+      since: (clock) => `waiting since ${clock}`,
+      spool: (slot, name) => `${slot} · ${name}`,
+      inserted: (slot) => `${slot} · spool pushed in`,
+      ready: (slot) => `${slot} · new spool ready`,
+      goesOn: (slot, next) => `${slot} empty · continuing from ${next}`,
+      question: 'Was the spool empty?',
+      questionHint: 'Yes sets it to 0 g in the inventory.',
+      yes: 'Yes, empty',
+      no: 'No',
+      change: 'Change',
+      wasEmpty: 'The spool was empty',
+      wasEmptyHint: (left) =>
+        left
+          ? `After the print 0 g instead of ${left} in the inventory`
+          : 'After the print 0 g in the inventory',
+      notEmpty: 'The spool was not empty',
+      notEmptyHint: 'The inventory keeps what is left on it.',
+      choose: (slot) => `Which spool is in ${slot}?`,
+      chooseHint: 'Without a choice the rest is booked to no spool.',
+      chooseBtn: 'Choose spool',
+      next: (slot) => `Scan a new spool and push it into ${slot}, then resume.`,
+      nextOrOther: (slot) => `Scan this one or a new spool and push it into ${slot}.`,
+      otherSame: 'Same filament, same colour',
+      otherColor: (color, before) => `Another colour: ${color} instead of ${before}`,
+      otherColorPlain: 'Another colour',
+      nextColor: (layer, color, before) =>
+        `Another colour: ${layer ? `from layer ${layer} ` : ''}${color} instead of ${before}. Resume prints on like this.`,
+      nextColorPlain: 'Another colour than before. Resume prints on like this.',
+      slotWaits: 'waiting',
+      slotTakes: (material, id) => `takes ${material} (${id})`,
+      slotEmpty: 'empty',
+      slotGoesOn: (next) => `continuing from ${next}`,
+    },
     drying: 'drying',
     dryingLeft: (duration) => `${duration} left`,
     active: 'active',
@@ -807,6 +844,40 @@ export const TEXTS = {
       paused: 'Pausiert',
     },
     layersDone: 'Schichten fertig',
+    layerOf: (current, total) => `Schicht ${current} / ${total}`,
+    runoutNow: {
+      word: 'filament leer',
+      since: (clock) => `wartet seit ${clock}`,
+      spool: (slot, name) => `${slot} · ${name}`,
+      inserted: (slot) => `${slot} · Spule eingeschoben`,
+      ready: (slot) => `${slot} · neue Spule bereit`,
+      goesOn: (slot, next) => `${slot} leer · weiter aus ${next}`,
+      question: 'War die Spule leer?',
+      questionHint: 'Ja setzt sie im Inventar auf 0 g.',
+      yes: 'Ja, leer',
+      no: 'Nein',
+      change: 'Ändern',
+      wasEmpty: 'Spule war leer',
+      wasEmptyHint: (left) =>
+        left ? `Nach dem Druck 0 g statt ${left} im Inventar` : 'Nach dem Druck 0 g im Inventar',
+      notEmpty: 'Spule war nicht leer',
+      notEmptyHint: 'Der Rest bleibt im Inventar.',
+      choose: (slot) => `Welche Spule steckt in ${slot}?`,
+      chooseHint: 'Ohne Auswahl bucht der Rest auf keine Spule.',
+      chooseBtn: 'Spule wählen',
+      next: (slot) => `Neue Spule scannen und in ${slot} schieben, dann fortsetzen.`,
+      nextOrOther: (slot) => `Diese oder eine neue Spule scannen und in ${slot} schieben.`,
+      otherSame: 'Gleiches Filament, gleiche Farbe',
+      otherColor: (color, before) => `Andere Farbe: ${color} statt ${before}`,
+      otherColorPlain: 'Andere Farbe',
+      nextColor: (layer, color, before) =>
+        `Andere Farbe: ${layer ? `ab Schicht ${layer} ` : ''}${color} statt ${before}. Fortsetzen druckt so weiter.`,
+      nextColorPlain: 'Andere Farbe als bisher. Fortsetzen druckt so weiter.',
+      slotWaits: 'wartet',
+      slotTakes: (material, id) => `nimmt ${material} (${id})`,
+      slotEmpty: 'leer',
+      slotGoesOn: (next) => `weiter aus ${next}`,
+    },
     drying: 'trocknet',
     dryingLeft: (duration) => `noch ${duration}`,
     active: 'aktiv',
@@ -1148,6 +1219,13 @@ export function parseLiveMessage(text) {
     const plug = message.plug;
     return plug !== null && typeof plug === 'object' && !Array.isArray(plug)
       ? { type: 'plug', plug }
+      : { type: 'invalid' };
+  }
+  if (message.type === 'runout') {
+    // `null`: no run-out (any more).
+    const { runout } = message;
+    return runout === null || (typeof runout === 'object' && !Array.isArray(runout))
+      ? { type: 'runout', runout }
       : { type: 'invalid' };
   }
   if (message.type === 'nfc' || message.type === 'spool_load') {
@@ -1786,6 +1864,119 @@ export function phaseView(snapshot, t, activeJob = null) {
     detail: plain ? null : label,
     figures: !handover && phase !== 'preparing' && phase !== 'finishing',
   };
+}
+
+/** A spool or filament of the run-out for its ring and name: `{ name, colorHex }`. */
+function runoutSpool(spool, filament, t) {
+  return {
+    name: spool?.name || filament?.material || t.unknownValue,
+    colorHex: cssColor(spool?.color_hex) ?? cssColor(filament?.color_hex),
+  };
+}
+
+/**
+ * The run-out of the print that runs (`GET /api/runout`, the live `runout` message) for the print card, or `null`
+ * without one: the state `word` and the clock it waits since (the word `null` once a spool sits in the slot: the card is
+ * then a paused print like any other), the phase line's `name` and `colorHex` (`null`: the printer's phase stays), whether
+ * the resume is `blocked`, the `ask` box (`question` with No and Yes, `answered` with Change), the `choose` box (the
+ * spool pushed in is not known), the spool in another slot (`other`, told, without a button: how the printer goes on
+ * from it was never seen, bridge docs/PRINTER_TESTS.md), and the `line` over the buttons. `changing`: the person
+ * tapped Change, so the question stands again.
+ */
+export function runoutView(runout, t, lang, clock, changing = false) {
+  if (!runout?.slot) return null;
+  const words = t.runoutNow;
+  const slot = slotCode(runout.slot.ams_id, runout.slot.tray_id, t);
+  const old = runoutSpool(runout.spool, runout.filament, t);
+  const next = runout.next ?? null;
+  const waits = runout.waiting === true;
+  const waitsForSpool = waits && !next && runout.slot_present !== true;
+
+  let phase = null;
+  if (next?.by_itself)
+    phase = {
+      name: words.goesOn(slot, slotCode(next.slot.ams_id, next.slot.tray_id, t)),
+      colorHex: runoutSpool(next.spool, runout.filament, t).colorHex,
+    };
+  else if (waits && next)
+    phase = { name: words.ready(slot), colorHex: runoutSpool(next.spool, null, t).colorHex };
+  else if (waits && runout.choose_spool) phase = { name: words.inserted(slot), colorHex: null };
+  else if (waits) phase = { name: words.spool(slot, old.name), colorHex: old.colorHex };
+
+  let ask = null;
+  if (runout.question && (runout.empty === null || changing))
+    ask = { kind: 'question', title: words.question, hint: words.questionHint };
+  else if (runout.question && runout.empty)
+    ask = {
+      kind: 'answered',
+      title: words.wasEmpty,
+      hint: words.wasEmptyHint(formatGrams(runout.left_g, lang)),
+    };
+  else if (runout.question) ask = { kind: 'answered', title: words.notEmpty, hint: words.notEmptyHint };
+
+  const colorNames = (spool) => [spool?.color_name, runout.spool?.color_name];
+  const candidate = waitsForSpool && Array.isArray(runout.others) ? (runout.others[0] ?? null) : null;
+  let other = null;
+  if (candidate) {
+    const held = runoutSpool(candidate.spool, candidate, t);
+    const [color, before] = colorNames(candidate.spool);
+    other = {
+      title: [
+        slotCode(candidate.slot.ams_id, candidate.slot.tray_id, t),
+        held.name,
+        formatGrams(candidate.spool?.quantity_g, lang),
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      hint: candidate.same_color
+        ? words.otherSame
+        : color && before
+          ? words.otherColor(color, before)
+          : words.otherColorPlain,
+      colorHex: held.colorHex,
+    };
+  }
+
+  let line = null;
+  if (waitsForSpool) line = other ? words.nextOrOther(slot) : words.next(slot);
+  else if (waits && next && !next.by_itself && next.same_color === false) {
+    const [color, before] = colorNames(next.spool);
+    const layer = Number.isInteger(runout.layer) ? runout.layer + 1 : null;
+    line = color && before ? words.nextColor(layer, color, before) : words.nextColorPlain;
+  }
+
+  const since = waits ? clock(runout.ran_out_at) : null;
+  return {
+    word: waitsForSpool ? words.word : null,
+    since: since ? words.since(since) : null,
+    phase,
+    blocked: runout.resume_blocked === true,
+    ask,
+    choose: runout.choose_spool === true ? { title: words.choose(slot), hint: words.chooseHint } : null,
+    other,
+    line,
+  };
+}
+
+/**
+ * What the row of an AMS slot says about the run-out, or `null` for every other slot: the slot that ran out waits
+ * for a spool (`waits`, with the filament it takes) or, the printer having gone on by itself, says from where.
+ */
+export function runoutSlotHint(runout, amsId, trayId, t) {
+  if (!runout?.slot || runout.slot.ams_id !== amsId || runout.slot.tray_id !== trayId) return null;
+  if (runout.slot_present === true) return null;
+  const words = t.runoutNow;
+  if (runout.next?.by_itself) {
+    const { slot } = runout.next;
+    return {
+      waits: false,
+      text: words.slotEmpty,
+      meta: words.slotGoesOn(slotCode(slot.ams_id, slot.tray_id, t)),
+    };
+  }
+  if (runout.waiting !== true) return null;
+  const { material, filament_id: id } = runout.filament ?? {};
+  return { waits: true, text: words.slotWaits, meta: material && id ? words.slotTakes(material, id) : null };
 }
 
 /**
@@ -2543,6 +2734,14 @@ export function formatPrintErrorCode(code) {
   if (typeof code !== 'number' || !Number.isInteger(code) || code <= 0) return null;
   const hex = (code >>> 0).toString(16).toUpperCase().padStart(8, '0');
   return `${hex.slice(0, 4)}-${hex.slice(4)}`;
+}
+
+/** Whether a `print_error` says that the filament ran out (the bridge's rule, `isRunoutError`). */
+export function isRunoutCode(code) {
+  if (typeof code !== 'number' || !Number.isInteger(code) || code <= 0) return false;
+  if (code === 0x03008004 || code === 0x03008015) return true;
+  const [module, low] = [(code >>> 24) & 0xff, code & 0xffff];
+  return [0x07, 0x12, 0x18, 0x2a].includes(module) && (low === 0x8011 || low === 0x801a);
 }
 
 /**

@@ -99,16 +99,20 @@ export function runoutOf({ record, reading, slots, spool, taken, booked }: Runou
   const present = slot.ams_id === EXTERNAL_AMS_ID ? null : (reported?.present ?? null);
 
   const ranOut = viewOf(ended.spool_id, ended.spool_name);
-  const setting = ended.setting ?? null;
+  // What the slot was set to; a print begun before the bridge kept it takes it from the spool.
+  const known = ended.spool_id === null ? null : spool(ended.spool_id);
+  const setting =
+    ended.setting ??
+    (known && known.filament_id !== null
+      ? { filament_id: known.filament_id, material: known.material, color_hex: known.color_hex }
+      : null);
   const ranOutColour = ranOut?.color_hex ?? setting?.color_hex ?? null;
   // The spool assigned at the run-out stays with the open segment until the AMS reports the slot empty: not a new one.
   const another = after !== null && after.spool_id !== null && after.spool_id !== ended.spool_id;
   const nextSpool = after && (byItself || another) ? viewOf(after.spool_id, after.spool_name) : null;
   const fedNow = slots.slots.find((candidate) => sameSlot(candidate, feed));
 
-  const filamentId = text(
-    setting?.filament_id ?? (ended.spool_id === null ? null : spool(ended.spool_id)?.filament_id),
-  );
+  const filamentId = text(setting?.filament_id);
   const feeds = feedSlots(segments);
   const others: Runout['others'] = [];
   if (waiting && slots.fresh && filamentId !== '') {

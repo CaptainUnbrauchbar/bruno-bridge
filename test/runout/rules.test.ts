@@ -143,6 +143,18 @@ describe('the spool pushed in', () => {
   });
 });
 
+describe('a print begun before the bridge kept what the slot was set to', () => {
+  it('takes the filament from the spool', () => {
+    const old = ranOut().map((segment) => ({ ...segment, setting: undefined }));
+    expect(look(old, slots(emptySlot(1), slot(3, NEW)))).toMatchObject({
+      filament: { filament_id: 'GFL99', material: 'PLA', color_hex: '#161616' },
+      resume_blocked: false,
+      others: [{ spool: { id: 9 }, same_color: true }],
+    });
+    expect(look(old, { spool: () => null })).toMatchObject({ filament: null, others: [] });
+  });
+});
+
 describe('a resume is refused only on what is certain', () => {
   it.each<[string, Partial<RunoutInput>]>([
     ['the reports are not fresh', { slots: { fresh: false, slots: [emptySlot(1)] } }],

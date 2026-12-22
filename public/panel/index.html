@@ -175,11 +175,38 @@
               </div>
               <!-- The printer's phase and stage ("Fast fertig · Kammerluft reinigen"), the progress on the right -->
               <div class="active-phase" id="active-phase" hidden>
+                <span class="spool spool-xs" id="active-phase-ring" hidden></span>
                 <span class="active-phase-text" id="active-phase-text"></span>
                 <span class="mono active-phase-figure" id="active-phase-figure"></span>
               </div>
               <div class="layer-bar" id="active-bar"><i></i></div>
               <p class="active-warn" id="active-warn" hidden></p>
+              <!-- The filament ran out: the question about the old spool, which spool was pushed in, the same filament
+                   in another slot, and what to do next -->
+              <div class="ask" id="runout-ask" hidden>
+                <span class="ask-text">
+                  <span class="ask-q" id="runout-ask-title"></span>
+                  <span class="ask-hint" id="runout-ask-hint"></span>
+                </span>
+                <button class="btn btn-secondary" id="btn-runout-no" type="button">No</button>
+                <button class="btn btn-secondary" id="btn-runout-yes" type="button">Yes, empty</button>
+                <button class="btn btn-secondary" id="btn-runout-change" type="button" hidden>Change</button>
+              </div>
+              <div class="ask" id="runout-choose" hidden>
+                <span class="ask-text">
+                  <span class="ask-q" id="runout-choose-title"></span>
+                  <span class="ask-hint" id="runout-choose-hint"></span>
+                </span>
+                <button class="btn btn-tonal" id="btn-runout-choose" type="button">Choose spool</button>
+              </div>
+              <div class="ask ask-other" id="runout-other" hidden>
+                <span class="spool" id="runout-other-ring"></span>
+                <span class="ask-text">
+                  <span class="ask-q" id="runout-other-title"></span>
+                  <span class="ask-hint" id="runout-other-hint"></span>
+                </span>
+              </div>
+              <p class="top-sub" id="runout-line" hidden></p>
               <button
                 class="switch-row"
                 id="active-power-off"
