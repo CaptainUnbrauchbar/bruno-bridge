@@ -1,6 +1,14 @@
 // The jobs of the queue get their pictures: one after the other, never while a print is being started.
 
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +16,7 @@ import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { createPictureService, type PictureService } from '../../src/services/pictures/service.ts';
 import type { drawInProcess, PictureInput } from '../../src/services/pictures/process.ts';
+import { createJobFileRetention } from '../../src/services/retention/service.ts';
 import { createJobFileStore, type JobFileStore } from '../../src/services/queue/files.ts';
 import { queueSavedThreeMf } from '../../src/services/queue/intake.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
@@ -121,6 +130,41 @@ describe('the pictures of the jobs', () => {
     await settled();
     expect(draws).toHaveLength(1);
     expect(thumbnails()).toBe(1);
+  });
+
+  it('stay when the one from the file cannot be deleted: that one is swept later', async () => {
+    const job = await add();
+    const second = await add();
+    const locked = {
+      ...files,
+      resolvePath: files.resolvePath.bind(files),
+      readThumbnail: files.readThumbnail.bind(files),
+      removeFile(path: string) {
+        if (path === job.thumbnailPath) throw new Error('EBUSY');
+        files.removeFile(path);
+      },
+    };
+    start({ files: locked });
+    await drawing(1);
+    draws[0]!.end(null);
+    await drawing(2);
+    const { picture, thumbnailPath } = queue.job(job.id);
+    expect(picture).toBe('drawn');
+    expect(readFileSync(files.resolvePath(thumbnailPath!), 'utf8')).toBe('drawn');
+    draws[1]!.end(null);
+    await vi.waitFor(() => expect(queue.job(second.id).picture).toBe('drawn'));
+
+    // The hourly look for files no job names takes it once it is a day old.
+    const left = files.resolvePath(job.thumbnailPath!);
+    expect(existsSync(left)).toBe(true);
+    const old = new Date(Date.now() - 2 * 24 * 3600 * 1000);
+    utimesSync(left, old, old);
+    const limits = { keep: 1000, maxBytes: Number.MAX_SAFE_INTEGER } as never;
+    const retention = createJobFileRetention({ queue, db, files, limits, log: log.log });
+    retention.start();
+    await vi.waitFor(() => expect(existsSync(left)).toBe(false));
+    retention.stop();
+    expect(existsSync(files.resolvePath(thumbnailPath!))).toBe(true);
   });
 
   it('are tried again after the next start when the disk was at fault', async () => {

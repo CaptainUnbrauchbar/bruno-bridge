@@ -17,6 +17,31 @@ const LEFT_OUT: ReadonlySet<BlpFeature> = new Set([
   'support_transition',
   'prime_tower',
 ]);
+/**
+ * Where something can be printed, in mm: the P2S's 256 with room around it. What lies outside is no part of the object,
+ * and one such path would make everything else a dot in the picture.
+ */
+const SPACE = { from: -50, to: 310 } as const;
+/** A thicker layer and a wider line than any nozzle here makes. */
+const MAX_LAYER_MM = 5;
+const MAX_LINE_MM = 5;
+
+/** The pieces of a path that lie where something can be printed: the path itself, but for a stray one. */
+function* printable(points: number[]): Iterable<number[]> {
+  // Never true for what is no number.
+  const inside = (at: number) =>
+    points[at]! >= SPACE.from &&
+    points[at]! <= SPACE.to &&
+    points[at + 1]! >= SPACE.from &&
+    points[at + 1]! <= SPACE.to;
+  let from = 0;
+  for (let at = 0; at <= points.length; at += 2) {
+    if (at < points.length && inside(at)) continue;
+    if (at - from >= 4) yield at - from === points.length ? points : points.slice(from, at);
+    from = at + 2;
+  }
+}
+
 /** Paths come in pieces of this many points: only the drawing grows with nothing. */
 const MAX_PATH_POINTS = 4096;
 
@@ -30,22 +55,27 @@ async function readObject(
   let below = 0;
   let thickness = 0.2;
   let told = true;
+  /** Whether the layer lies where something can be printed. */
+  let real = false;
   const facts = await readGcode(
     gcode,
     {
       layer(next) {
-        below = top;
+        if (real) below = top;
         layer = next;
         told = false;
       },
       path(path) {
         // Its comments come before its first path. One that names no thickness takes that of the layer before it.
         if (!told) {
-          thickness = layer.h ?? thickness;
-          top = layer.z > 0 ? layer.z : below + thickness;
+          if (layer.h !== null && layer.h > 0 && layer.h <= MAX_LAYER_MM) thickness = layer.h;
+          top = layer.z !== 0 ? layer.z : below + thickness;
+          real = top > 0 && top <= SPACE.to;
           told = true;
         }
-        if (path.feature === null || !LEFT_OUT.has(path.feature)) draw(path, top, thickness);
+        if (!real || path.width > MAX_LINE_MM) return true;
+        if (path.feature !== null && LEFT_OUT.has(path.feature)) return true;
+        for (const points of printable(path.points)) draw({ ...path, points }, top, thickness);
         return true;
       },
     },
@@ -55,7 +85,7 @@ async function readObject(
 }
 
 /**
- * Draws the plate of a `.gcode.3mf`, RGBA; `null` when it has no G-code or prints nothing. The G-code is read twice, for
+ * Draws the plate of a `.gcode.3mf`, RGBA; `null` when it has no G-code or nothing of it is to be seen. The G-code is read twice, for
  * the space the object takes and for its paths, so that none of it is held, however long the print.
  */
 export async function drawPlate(
@@ -86,5 +116,8 @@ export async function drawPlate(
       drawing.path(path.points, path.width, top, thickness, path.filament),
     ),
   );
-  return drawing.finish((colours ?? []).map((colour) => drawnColour(colour)));
+  const rgba = drawing.finish((colours ?? []).map((colour) => drawnColour(colour)));
+  // An empty picture is none: the one from the file is better.
+  for (let at = 3; at < rgba.length; at += 4) if (rgba[at]! > 0) return rgba;
+  return null;
 }

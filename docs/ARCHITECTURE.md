@@ -726,19 +726,21 @@ when they need it. Read the section of the area you change; keep it current in t
     about a pixel within a surface, and every fine row is looked at in another place, or layers and rows would beat into rings.
     Dark filaments are lifted (black to 36 % brightness) to be seen on a dark card, in their order: black stays darker than
     grey. The G-code is read twice, for the space and for the paths (`src/services/gcode/reader.ts`, shared with the
-    layer preview), so nothing grows with the print.
+    layer preview), so nothing grows with the print. Paths outside -50 to 310 mm, lines and layers over 5 mm thick are
+    left out, or one stray path would leave the object a dot; a picture in which nothing is to be seen is none.
   - **How** (`service.ts`): in a process of its own (`src/lib/limited-process.ts`, the one of the 3MF projects: 128 MB of
     heap, three minutes, nice 10), one at a time, after the job is in the queue; at the start of the bridge for the jobs
     without one. While a job is `UPLOADING` or `STARTING` none is drawn, and one under way is ended and drawn later. `jobs.picture`
     (migration 0029): NULL not tried, `drawn`, `failed` (the file gives none; not tried again). Until then and on a failure
     the thumbnail is the file's. A fault of the disk leaves it NULL for the next start. A job queued again shares it.
+    A replaced picture that cannot be deleted is swept by the retention once it is a day old.
   - **For the clients:** `thumbnail_version` of a job changes with the picture; `GET /api/jobs/{id}/thumbnail` has it
     as ETag and is asked every time (`no-cache`). The panel puts it into the picture's address.
   - **The printer's screen** shows the picture inside the file. With `PRINTER_PICTURE=true` (**default `false`, until a print
     has proven it**) the runner sends a copy (`printer-copy.ts`) in which `Metadata/plate_N.png` and `plate_N_small.png` are
     the bridge's, in their old sizes; every other entry keeps its bytes, header and order, the G-code and its MD5 among
     them. Only archives of OrcaSlicer's shape are taken, the copy is read again and compared before it is sent, and
-    anything unexpected sends the file as it is. The stored file is never changed; the copy lies in
+    anything unexpected sends the file as it is; a job cancelled meanwhile is not sent. The stored file is never changed; the copy lies in
     `DATA_DIR/printer-copies/` for the time of the upload.
 - **Stills of prints** (AP-48; the owner's decision of 2026-12-22): while a print runs the bridge saves pictures of the
   camera, so that the printer's failure detection, or another one, can be judged on real prints, good and failed ones.
@@ -837,7 +839,9 @@ when they need it. Read the section of the area you change; keep it current in t
   **After a deploy the page reloads itself once** (to-do `device-page-reload-after-update`; OrcaSlicer keeps it open for
   days): it carries its build in `<meta name="device-build">` (`src/routes/page-build.ts`, a hash over its files as for the
   panel). When the live feed comes back after it was gone, it waits 10 s, reads `/device` again and reloads if that names
-  another build, at most once per build (`sessionStorage`; without it, never). OrcaSlicer's key survives: its script adds it
+  another build, at most once per build (`sessionStorage`; without it, never). It waits, for three minutes at most, while
+  the camera starts or has played for less than 30 s. A bridge that does not say its build (one from before this, after a
+  rollback) is asked again after 30 s, 1 min, 2 min … up to an hour. OrcaSlicer's key survives: its script adds it
   again at every load. The camera starts again by itself. A page from before this has no such code: OrcaSlicer has to be
   restarted once. The `GET /api/printer` every 5 s with the slicer key are the filament plug-in's (`poll_seconds`), by design.
 - OrcaSlicer plug-in (AP-37, `orca-plugin/`, not part of the build or of `npm run check`): one Python file that

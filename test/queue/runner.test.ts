@@ -429,6 +429,32 @@ describe('the queue runner: the file for the printer', () => {
   });
 });
 
+describe('the queue runner: a cancel while the file for the printer is made', () => {
+  it('sends nothing: no upload, no start', async () => {
+    let made = () => {};
+    const done = vi.fn();
+    const making = new Promise<void>((resolve) => (made = resolve));
+    const asked = vi.fn();
+    const h = await harness({
+      async printerFile() {
+        asked();
+        await making;
+        return { path: 'the copy', done };
+      },
+    });
+    const job = h.releasedJob('cube');
+    h.confirmPlate();
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await h.runner.cancel(job.id);
+    made();
+    await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+    await h.quiet();
+    expect(h.uploads).toEqual([]);
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.queue.job(job.id).status).toBe('CANCELLED');
+  });
+});
+
 describe('the queue runner: the happy path', () => {
   it('uploads, starts with the released mapping and a fresh task_id, and follows the print to COMPLETED', async () => {
     const h = await harness();

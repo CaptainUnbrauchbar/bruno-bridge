@@ -100,6 +100,50 @@ describe('the picture drawn from the G-code', () => {
     expect(await drawPlate(empty, 2)).toBeNull();
   });
 
+  it('leaves out what lies where no printer prints, and is none when nothing else is left', async () => {
+    const block = gcode(4, () => [top([0, 0, 40, 40])]);
+    const draw = (text: string) => drawPlate(file(orcaArchive(text)), 1, 128);
+    const plain = (await draw(block))!;
+    const end = '; EXECUTABLE_BLOCK_END';
+    const layer = (z: string, h = '1') =>
+      `; CHANGE_LAYER\n; Z_HEIGHT: ${z}\n; LAYER_HEIGHT: ${h}\n; FEATURE: Outer wall\n`;
+    const line = 'G1 X10 Y10\nG1 X30 Y10 E1\n';
+    for (const stray of [
+      'G1 X2000 Y10\nG1 X2010 Y10 E1\n',
+      'G1 X10 Y-1000\nG1 X20 Y-1000 E1\n',
+      `${layer('5000')}${line}`,
+      `${layer('1e300')}${line}`,
+      `${layer('-900')}${line}`,
+      `${layer('5', '4000')}G1 X1500 Y0\nG1 X1600 Y0 E1\n`,
+      `; LINE_WIDTH: 90\n${line}`,
+    ])
+      expect(Buffer.from((await draw(block.replace(end, stray + end)))!).equals(plain), stray).toBe(true);
+    // One path that goes out and comes back keeps what it prints on the bed.
+    const out = `${layer('5')}G1 X0 Y0\nG1 X40 Y0 E1\nG1 X2000 Y0 E1\nG1 X40 Y40 E1\nG1 X0 Y40 E1\n`;
+    const { at } = await drawn(block.replace(end, out + end), [40, 40, 5]);
+    expect(at(20, 0, 5)[3]).toBeGreaterThan(128);
+    expect(at(20, 40, 5)[3]).toBeGreaterThan(128);
+
+    // Nothing but such paths: no picture, instead of an empty one.
+    const head = '; filament_colour = #FF0000\n';
+    for (const text of [
+      `${head}${layer('5000')}${line}`,
+      `${head}${layer('1')}G1 X90000 Y0\nG1 X90010 Y0 E1\n`,
+      `${head}${layer('1', '1e300')}; LINE_WIDTH: 90\n${line}`,
+    ])
+      expect(await draw(text), text).toBeNull();
+  });
+
+  it('leaves out supports, skirt and tower by the names PrusaSlicer gives them', async () => {
+    const names = ['Support material', 'Support material interface', 'Skirt', 'Skirt/Brim', 'Wipe tower'];
+    const others = names.map((feature): Piece => ({ feature, box: [60, 60, 100, 100] }));
+    const block = top([0, 0, 40, 40]);
+    const text = gcode(3, () => [block, ...others]).replaceAll('; FEATURE:', ';TYPE:');
+    const alone = gcode(3, () => [block]).replaceAll('; FEATURE:', ';TYPE:');
+    const draw = async (one: string) => Buffer.from((await drawPlate(file(orcaArchive(one)), 1, 128))!);
+    expect((await draw(text)).equals(await draw(alone))).toBe(true);
+  });
+
   it('draws black lighter than it is, and still darker than any grey', () => {
     const greys = ['#000000', '#1A1A1A', '#444444', '#6E6E6E', '#8E9089', '#FFFFFF'].map(
       (hex) => drawnColour(hex)[1],

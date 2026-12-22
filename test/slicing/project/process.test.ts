@@ -81,7 +81,8 @@ describe('the process that reads a project', { timeout: 60_000 }, () => {
 
   it('ends for a project that takes too long or too much memory: too large', async () => {
     const slow = input(slowProject());
-    await expect(copyInProcess(slow, { limits: { ...PROCESS_LIMITS, timeMs: 700 } })).rejects.toMatchObject({
+    // Less than a process needs to start, however fast the machine.
+    await expect(copyInProcess(slow, { limits: { ...PROCESS_LIMITS, timeMs: 50 } })).rejects.toMatchObject({
       code: 'project_too_large',
       detail: 'reading the project took too long',
     });
@@ -110,7 +111,7 @@ describe('the process that reads a project', { timeout: 60_000 }, () => {
     const slow = input(slowProject());
     const cancel = new AbortController();
     const settled = expect(copyInProcess(slow, { signal: cancel.signal })).rejects.toBe('cancel');
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    await new Promise((resolve) => setTimeout(resolve, 50));
     const at = Date.now();
     cancel.abort('cancel');
     await settled;

@@ -594,7 +594,11 @@ export function createQueueRunner({
 
     let file: PrinterFile | null = null;
     try {
-      file = printerFile ? await printerFile(job) : null;
+      if (printerFile) {
+        file = await printerFile(job);
+        // Cancelled, or deleted, while it was made: nothing is sent.
+        if (queue.activeJob()?.id !== job.id) return;
+      }
       const current = printer();
       await uploader.upload({
         localPath: file?.path ?? files.resolvePath(job.filePath),

@@ -69,6 +69,18 @@ export function cameraIdleWord(input: {
 
 export const BUILD_CHECK_DELAY_MS: number;
 export const BUILD_RETRY_MS: number;
+export function buildRetryDelay(tries: number): number;
+export const BUILD_CAMERA_WAIT_MS: number;
+export const CAMERA_GAP_MS: number;
+export type CameraLook = {
+  phase: string;
+  checking: boolean;
+  now: number;
+  progressAt: number;
+  playingSince: number;
+};
+export function cameraSettled(camera: CameraLook): boolean;
+export function reloadsNow(input: { camera: CameraLook; waitingSince: number }): boolean;
 export function buildFromHtml(html: unknown): string | null;
 export function shouldReload(input: {
   loaded: string | null;

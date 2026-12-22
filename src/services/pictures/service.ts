@@ -75,9 +75,18 @@ export function createPictureService({
         return;
       }
       if (changed === 0) return; // Deleted meanwhile.
-      const named = new Set(queue.jobs().map((other) => other.thumbnailPath));
-      for (const old of new Set(replaced.map((other) => other.thumbnailPath)))
-        if (old !== null && !named.has(old)) files.removeFile(old);
+      // From here on the jobs name the new one: whatever happens to the old one, it stays.
+      try {
+        const named = new Set(queue.jobs().map((other) => other.thumbnailPath));
+        for (const old of new Set(replaced.map((other) => other.thumbnailPath)))
+          if (old !== null && !named.has(old)) files.removeFile(old);
+      } catch (err) {
+        // The look for files no job names takes it (`src/services/retention/`), also after a restart.
+        log.warn('The picture a drawn one replaced could not be deleted; it is swept later', {
+          job: job.id,
+          err,
+        });
+      }
       log.info('Drew the picture of a job from its G-code', {
         job: job.id,
         ms: Math.round(performance.now() - started),

@@ -67,6 +67,11 @@ const FEATURE_NAMES = new Map<string, BlpFeature>([
   ['support transition', 'support_transition'],
   ['prime tower', 'prime_tower'],
   ['ironing', 'ironing'],
+  // What PrusaSlicer names differently and is no part of the object.
+  ['skirt/brim', 'skirt'],
+  ['support material', 'support'],
+  ['support material interface', 'support_interface'],
+  ['wipe tower', 'prime_tower'],
 ]);
 
 /** The number after the letter at `at` (`X12.5`), or `NaN`. */

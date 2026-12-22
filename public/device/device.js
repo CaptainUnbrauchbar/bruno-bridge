@@ -16,7 +16,9 @@
 
 import {
   BUILD_CHECK_DELAY_MS,
-  BUILD_RETRY_MS,
+  buildRetryDelay,
+  CAMERA_GAP_MS,
+  reloadsNow,
   buildFromHtml,
   cameraAction,
   cameraIdleWord,
@@ -413,7 +415,10 @@ async function connectFeed() {
     if (!feed.live) {
       feed.live = true;
       // It was gone: the bridge may have come back as another release.
-      if (feed.everLive) scheduleBuildCheck(BUILD_CHECK_DELAY_MS);
+      if (feed.everLive) {
+        buildTries = 0;
+        scheduleBuildCheck(BUILD_CHECK_DELAY_MS);
+      }
       feed.everLive = true;
       feed.attempt = 0;
       stopPolling();
@@ -434,6 +439,8 @@ setInterval(() => {
 const RELOAD_KEY = 'bruno.device.reloadFor';
 const loadedBuild = buildFromHtml(document.querySelector('meta[name="device-build"]')?.outerHTML);
 let buildTimer = 0;
+/** How often in a row the bridge did not say its build. */
+let buildTries = 0;
 
 function scheduleBuildCheck(delay) {
   clearTimeout(buildTimer);
@@ -450,9 +457,28 @@ async function checkBuild() {
   } catch {
     // The bridge is away again.
   }
-  if (served === null || !feed.live) return scheduleBuildCheck(BUILD_RETRY_MS);
+  // Without the feed the check starts over when it comes back.
+  if (!feed.live) return;
+  if (served === null) {
+    scheduleBuildCheck(buildRetryDelay(buildTries));
+    buildTries += 1;
+    return;
+  }
+  reloadInto(served, Date.now());
+}
+
+/** Reloads into the build once, as soon as that does not interrupt the camera's start. */
+function reloadInto(served, waitingSince) {
+  if (stopped || !feed.live) return;
   try {
     if (!shouldReload({ loaded: loadedBuild, served, attempted: sessionStorage.getItem(RELOAD_KEY) })) return;
+    const { phase, checking, progressAt, playingSince } = cam;
+    const camera = { phase, checking, progressAt, playingSince, now: Date.now() };
+    if (!reloadsNow({ camera, waitingSince })) {
+      clearTimeout(buildTimer);
+      buildTimer = setTimeout(() => reloadInto(served, waitingSince), 2_000);
+      return;
+    }
     sessionStorage.setItem(RELOAD_KEY, served);
     if (sessionStorage.getItem(RELOAD_KEY) !== served) return;
   } catch {
@@ -474,6 +500,8 @@ const cam = {
   player: null,
   phase: 'idle',
   progressAt: 0,
+  // When the picture last began to move: at a start, and after a gap in which the player connected again.
+  playingSince: 0,
   frames: 0,
   failures: 0,
   available: null,
@@ -602,7 +630,9 @@ function stopPlayer(requestFailed = false) {
 
 /** A frame arrived: the camera plays. */
 function frameSeen() {
-  cam.progressAt = Date.now();
+  const now = Date.now();
+  if (cam.phase === 'starting' || now - cam.progressAt > CAMERA_GAP_MS) cam.playingSince = now;
+  cam.progressAt = now;
   if (cam.phase === 'starting') {
     cam.phase = 'playing';
     cam.failures = 0;
