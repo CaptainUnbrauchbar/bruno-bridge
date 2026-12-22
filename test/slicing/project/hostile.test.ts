@@ -435,6 +435,21 @@ describe('the clean copy', () => {
     expect(await sizeWith({ x: 90, y: 0, z: 90 })).toEqual([z, x, y]);
   });
 
+  it('keeps colours, painted supports and seams on their triangles when the object is turned or mirrored', async () => {
+    const painted =
+      '<triangle v1="0" v2="2" v3="1" paint_color="8"/><triangle v1="1" v2="2" v3="3" paint_supports="4"/>' +
+      '<triangle v1="0" v2="1" v3="3" paint_seam="8"/><triangle v1="0" v2="3" v3="2"/>';
+    for (const [index, transform] of ['0 1 0 0 0 1 1 0 0 7 7 7', '-1 0 0 0 0 1 0 -1 0 7 7 7'].entries()) {
+      const item = `<item objectid="1" transform="${transform}"/>`;
+      const from = file(`from-${index}.3mf`, project(model(mesh(1, VERTICES, painted), item)));
+      const to = join(dir, `to-${index}.3mf`);
+      const colours = (used: readonly number[]) => new Map(used.map((colour) => [colour, colour]));
+      await writeCleanCopy({ from, to, plate: null, colours, turn: { x: 0, y: 90, z: 0 } });
+      const written = [...(await textsOf(to))['3D/3dmodel.model']!.matchAll(/<triangle [^>]*>/g)];
+      expect(written.map(([triangle]) => triangle)).toEqual(painted.match(/<triangle [^>]*>/g));
+    }
+  });
+
   it('takes no text of the project along: no name, setting, script or picture', async () => {
     const evil = 'EVIL"/><x';
     const text = 'EVIL&quot;/&gt;&lt;x';

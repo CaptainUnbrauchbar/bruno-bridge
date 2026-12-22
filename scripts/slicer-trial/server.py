@@ -88,13 +88,13 @@ def unit_like_the_bridge(folder, memory):
 
 
 def read(user, names):
-    """Reads projects in one unit like the bridge's, then the largest in one whose memory runs out."""
+    """Reads projects in one unit like the bridge's, then the large one in a unit whose memory runs out."""
     folder = HERE + "/work/read"
     os.mkdir(folder)
     os.chown(folder, user.pw_uid, user.pw_gid)
     good = True
     for title, memory, more, chosen in (("as the bridge", "768M", [], names),
-                                        ("too little memory", "95M", ["-p", "MemorySwapMax=0"], names[-1:])):
+                                        ("too little memory", "68M", ["-p", "MemorySwapMax=0"], ["../projects/large.3mf"])):
         done = subprocess.run(
             ["systemd-run", "--wait", "--collect", "--pipe", "--quiet", "--unit=bruno-slicer-read-trial-copy",
              f"--uid={user.pw_uid}", *unit_like_the_bridge(folder, memory), *more, "--", "/usr/bin/bash", "-c",

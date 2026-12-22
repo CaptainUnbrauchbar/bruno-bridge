@@ -26,6 +26,7 @@ import { silentLogger } from '../../src/lib/log.ts';
 import { as, testApp } from '../helpers.ts';
 import { readyP2sSource } from '../upload-fixtures.ts';
 import {
+  copyHere,
   slicingDirs,
   slot,
   writeFilamentIds,
@@ -73,6 +74,7 @@ beforeEach(() => {
   const fakeApp = createFakeApp();
   fake = fakeApp.controls;
   slicing = createSlicingService({
+    copyProject: copyHere,
     db,
     log: silentLogger,
     slicer: dirs.slicer,

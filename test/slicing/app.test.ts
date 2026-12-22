@@ -32,6 +32,7 @@ import { capturingLogger } from '../helpers.ts';
 import { readyP2sSource } from '../upload-fixtures.ts';
 import {
   SERVER_PROFILE,
+  copyHere,
   slicingDirs,
   slot,
   spool,
@@ -84,6 +85,7 @@ function setup(): void {
   const fake = createFakeApp();
   app = fake.controls;
   service = createSlicingService({
+    copyProject: copyHere,
     db,
     log: logs.log,
     slicer: dirs.slicer,

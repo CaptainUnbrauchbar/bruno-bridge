@@ -50,7 +50,6 @@ import {
   type StartSlicingBody,
 } from '../../src/shared/slicing.ts';
 import { ProjectError } from '../../src/services/slicing/project/error.ts';
-import { colourMapOf, type copyInProcess } from '../../src/services/slicing/project/process.ts';
 import { writeCleanCopy } from '../../src/services/slicing/project/copy.ts';
 import { EXAMPLE_PROJECTS, exampleProject } from '../../src/shared/example-projects.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
@@ -70,6 +69,7 @@ import {
   writeServerPresets,
   writeSystemPresets,
   type SlicingDirs,
+  copyHere,
 } from './fixtures.ts';
 
 const PROFILE = `server:${SERVER_PROFILE}`;
@@ -107,15 +107,6 @@ function listOf(): SlotList {
     spools_synced_at: '2026-12-20T10:00:00Z',
   };
 }
-
-/** The clean copy without a process for each: `process.test.ts` and `entry.test.ts` have the real one. */
-const copyHere: typeof copyInProcess = async ({ filaments, ...input }) => {
-  const { plate, ...copy } = await writeCleanCopy({
-    ...input,
-    colours: (used) => colourMapOf(filaments, used),
-  });
-  return { ...copy, plate: plate.number, colours: plate.colours };
-};
 
 function create(overrides: Partial<SlicingServiceOptions> = {}): SlicingService {
   const printer = createPrinterService({

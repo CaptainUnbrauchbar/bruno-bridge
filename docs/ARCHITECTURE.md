@@ -3714,6 +3714,11 @@ when they need it. Read the section of the area you change; keep it current in t
       printer prints): the checkout's clean copy and wrapper in a folder of their own beside the installed ones, removed
       afterwards. On the N150 (2026-12-22) a made-up column of 1,502,394 triangles (19 MB, two colours, a cut-out) took
       9 s and 114 MB for the clean copy, 21 s and 1.3 GB for OrcaSlicer; a small part in two colours 1.3 s and 0.3 GB.
+      With `--read <folder>` it also reads the projects there in a unit with the limits and the hardening of the
+      bridge's own (this checkout's template), and once in one too small. 14 files made to hold the bridge up
+      (2026-12-22): the reading process took at most 146 MB, the unit 171 MB of its 768, and the process in the bridge's
+      place stood still for at most 10 ms; the largest allowed file (390 MB unpacked) took 27 s. In a unit of 68 MB the
+      kernel ended the reading process only.
   - **Slicing for users** (to-do `slicing-for-users`; `docs/SLICING_CHANNEL.md` of the main repository, the contract;
     `src/services/slicing/app.ts`, shapes in `src/shared/slicing-channel.ts`; migration `0025_slicing_origin.sql`):
     a person with the app's permission `slicing.own` slices their own request through the app, which asks over the

@@ -5,6 +5,8 @@
 // slicing runs (`service.ts`), and it waits for the end of the process also after a cancel.
 
 import { fork } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { setPriority } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { CleanCopy, ColourMap } from './copy.ts';
 import type { Turn } from './matrix.ts';
@@ -68,6 +70,21 @@ const entry = () =>
   fileURLToPath(new URL(`./main${import.meta.url.endsWith('.ts') ? '.ts' : '.js'}`, import.meta.url));
 
 /**
+ * Behind everything else on the server, and the first to go when the bridge's unit runs out of memory. Set from here at
+ * once, before the process has loaded anything: it may run out right then, and its later threads inherit it.
+ */
+function yieldToOthers(pid: number) {
+  if (process.platform !== 'linux') return;
+  for (const set of [() => setPriority(pid, 10), () => writeFileSync(`/proc/${pid}/oom_score_adj`, '1000')]) {
+    try {
+      set();
+    } catch {
+      // Then it runs like the rest.
+    }
+  }
+}
+
+/**
  * `writeCleanCopy` in that process. Rejects with a `ProjectError`, with an `Error` for a fault of the disk, or with
  * the signal's reason; the process has ended in every case.
  */
@@ -87,6 +104,7 @@ export function copyInProcess(
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       serialization: 'json',
     });
+    if (child.pid !== undefined) yieldToOthers(child.pid);
     let answer: CopyAnswer | null = null;
     let end: 'time' | 'cancel' | null = null;
     const kill = (why: 'time' | 'cancel') => {

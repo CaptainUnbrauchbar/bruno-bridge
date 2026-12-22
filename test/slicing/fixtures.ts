@@ -8,6 +8,8 @@ import type { SlicerConfig } from '../../src/config.ts';
 import type { PresetKind } from '../../src/services/slicing/presets.ts';
 import type { Slot } from '../../src/shared/slots.ts';
 import type { Spool } from '../../src/shared/spools.ts';
+import { writeCleanCopy } from '../../src/services/slicing/project/copy.ts';
+import { colourMapOf, type copyInProcess } from '../../src/services/slicing/project/process.ts';
 
 export const SERVER_MACHINE = 'P2S 0.4 nozzle (server)';
 export const SYSTEM_MACHINE = 'Bambu Lab P2S 0.4 nozzle';
@@ -386,3 +388,12 @@ export function writeSystemPresets(file: string, presets = SYSTEM_FILAMENTS): vo
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, filamentBundle(presets));
 }
+
+/** The clean copy without a process for each: `process.test.ts` and `entry.test.ts` have the real one. */
+export const copyHere: typeof copyInProcess = async ({ filaments, ...input }) => {
+  const { plate, ...copy } = await writeCleanCopy({
+    ...input,
+    colours: (used) => colourMapOf(filaments, used),
+  });
+  return { ...copy, plate: plate.number, colours: plate.colours };
+};
