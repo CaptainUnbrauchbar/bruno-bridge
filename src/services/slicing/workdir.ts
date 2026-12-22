@@ -1,8 +1,9 @@
 // The work folder of a slicing (AP-60), `<SLICER_WORK_DIR>/<id>/`: the only thing the bridge and the slicer share.
 //
-//   in/model.stl       the model, fetched from the app
+//   in/model.stl       the model, fetched from the app – or in/model.3mf, the clean copy of a project (`project/`)
 //   in/job.json        what to slice with (`SlicerJob`); the slicer refuses a key it does not know
-//   in/filament.json   the spool's own filament preset
+//   in/filament.json   the spool's own filament preset; for a project in/filament-1.json, -2.json, … per filament
+//   project.3mf        a stranger's project while its clean copy is written: never in `in/`, gone before the slicer runs
 //   out/               made by the slicer's wrapper, written by OrcaSlicer and the wrapper: `model.gcode.3mf`,
 //                      `result.json`, `exit_code`, `run.log`
 //
@@ -43,7 +44,9 @@ export type SlicerJob = {
    */
   machine: string;
   process: string;
-  filament: string;
+  /** Exactly one of `filament` and `filaments`: the latter for a project, in the order of its filament numbers. */
+  filament?: string;
+  filaments?: string[];
   /** Degrees about the bed's axes, applied in the order X, Y, Z; the model is then set down on the bed. */
   rotate: { x: number; y: number; z: number };
   /** OrcaSlicer lays the model down itself. */
@@ -53,11 +56,20 @@ export type SlicerJob = {
   thumbnails: boolean;
   /** `#RRGGBB`: OrcaSlicer's command line takes the colour of a filament only as an option, not from a preset. */
   filament_colour?: string;
+  /** With `filaments`: the colour of each. */
+  filament_colours?: string[];
+  /** `false`: the objects stay where the clean copy of a project puts them. Default `true`. */
+  arrange?: boolean;
 };
 
 export const MODEL_FILE = 'model.stl';
+/** The clean copy of a 3MF project (`project/copy.ts`). */
+export const PROJECT_FILE = 'model.3mf';
+/** The project as the app has it, beside `in/`, while its copy is written. */
+export const SOURCE_FILE = 'project.3mf';
 export const JOB_FILE = 'job.json';
 export const FILAMENT_FILE = 'filament.json';
+export const filamentFile = (number: number) => `filament-${number}.json`;
 /** Where the slicer's wrapper says in `out/` why it refused or how the run went. */
 export const RUN_LOG_FILE = 'run.log';
 /** The real exit code of a run: `systemctl` only says whether the unit succeeded. */

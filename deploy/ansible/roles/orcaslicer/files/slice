@@ -54,8 +54,10 @@ LOCK_FILE = "/run/bruno-slicer.lock"
 HIDDEN_PATHS = ("/etc/bruno-bridge", "/var/lib/bruno-bridge", SLICER_ROOT + "/profiles.git")
 
 PRESET_TYPES = ("machine", "process", "filament")
-# STL only (decided 2026-12-20): the bridge sends STL, and a 3MF could carry project settings such as post_process.
-MODEL_NAMES = ("model.stl",)
+# An STL, or the clean copy of a 3MF project (docs/SLICING_3MF.md of the main repository): the bridge writes that file
+# itself, with the shapes and the kinds of the parts of one plate and no setting, script or G-code of the project.
+PROJECT_NAME = "model.3mf"
+MODEL_NAMES = ("model.stl", PROJECT_NAME)
 OUTPUT_3MF = "model.gcode.3mf"
 # The plate types OrcaSlicer 2.5.4 takes for --curr-bed-type (an unknown one ends its run with 254).
 BED_TYPES = (
@@ -66,8 +68,15 @@ BED_TYPES = (
     "Textured Cool Plate",
     "Supertack Plate",
 )
-JOB_REQUIRED = ("model", "machine", "process", "filament")
+JOB_REQUIRED = ("model", "machine", "process")
 JOB_DEFAULTS = {
+    # Exactly one of the two: one filament, or a list of them, whose places are the filament numbers of a project.
+    "filament": None,
+    "filaments": None,
+    # Beside "filaments": the colour of each, in the same order.
+    "filament_colours": None,
+    # False: the objects stay where the project puts them (it fits the bed, as the bridge has measured).
+    "arrange": True,
     "rotate": {"x": 0, "y": 0, "z": 0},
     "orient": False,
     "bed_type": "Textured PEI Plate",
@@ -75,6 +84,8 @@ JOB_DEFAULTS = {
     # The command line takes no colour from a filament preset; without one the 3MF says #FFFFFF.
     "filament_colour": None,
 }
+# Four AMS with four slots each: more filaments no print can have.
+MAX_FILAMENTS = 16
 COLOUR_PATTERN = re.compile(r"#[0-9A-Fa-f]{6}")
 
 ID_PATTERN = re.compile(r"[a-z0-9-]{8,64}")
@@ -163,6 +174,13 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def selected_presets(job, kind):
+    """The preset paths a job names of a kind: one, or for the filaments a list of them."""
+    if kind == "filament" and job["filaments"] is not None:
+        return job["filaments"]
+    return [job[kind]]
+
+
 def parse_job(raw):
     """Checks job.json (bytes) and returns it complete, with the defaults filled in. Raises Refused."""
     if len(raw) > JOB_MAX_BYTES:
@@ -183,10 +201,28 @@ def parse_job(raw):
     result = {**JOB_DEFAULTS, **job}
     if result["model"] not in MODEL_NAMES:
         raise Refused(f"job.json: model must be one of {', '.join(MODEL_NAMES)}")
+    if (result["filament"] is None) == (result["filaments"] is None):
+        raise Refused("job.json: exactly one of filament and filaments must be given")
+    if result["filaments"] is not None:
+        names = result["filaments"]
+        if not isinstance(names, list) or not 1 <= len(names) <= MAX_FILAMENTS:
+            raise Refused(f"job.json: filaments must be a list of 1 to {MAX_FILAMENTS} preset paths")
+        colours = result["filament_colours"]
+        if not isinstance(colours, list) or len(colours) != len(names):
+            raise Refused("job.json: filament_colours must have one colour per filament")
+        if not all(isinstance(colour, str) and COLOUR_PATTERN.fullmatch(colour) for colour in colours):
+            raise Refused("job.json: filament_colours must be #RRGGBB each")
+        if result["filament_colour"] is not None:
+            raise Refused("job.json: filament_colour is for a single filament")
+        if len(set(map(str, names))) != len(names):
+            raise Refused("job.json: a preset stands twice in filaments")
+    elif result["filament_colours"] is not None:
+        raise Refused("job.json: filament_colours is for a list of filaments")
     for kind in PRESET_TYPES:
-        name = result[kind]
-        if not is_preset_path(name):
-            raise Refused(f"job.json: {kind} is not a preset path ([<folder>/]<name>.json, no ';' or leading '.')")
+        for name in selected_presets(result, kind):
+            if not is_preset_path(name):
+                raise Refused(
+                    f"job.json: {kind} is not a preset path ([<folder>/]<name>.json, no ';' or leading '.')")
 
     rotate = result["rotate"]
     if not isinstance(rotate, dict) or set(rotate) - {"x", "y", "z"}:
@@ -197,7 +233,7 @@ def parse_job(raw):
             raise Refused(f"job.json: rotate.{axis} must be a number of degrees from -360 to 360")
     result["rotate"] = rotate
 
-    for key in ("orient", "thumbnails"):
+    for key in ("orient", "thumbnails", "arrange"):
         if not isinstance(result[key], bool):
             raise Refused(f"job.json: {key} must be true or false")
     colour = result["filament_colour"]
@@ -252,14 +288,16 @@ def _degrees(value):
 
 
 def orca_argv(job, apprun, datadir, outdir, model, presets):
-    """OrcaSlicer's command line, as spike D found it (bridge spikes/README.md)."""
+    """OrcaSlicer's command line, as spike D found it (bridge spikes/README.md). `presets`: per kind the paths of
+    its files, in the job's order."""
+    project = job["model"] == PROJECT_NAME
     argv = [
         apprun,
         "--datadir", datadir,
-        "--load-settings", f"{presets['machine']};{presets['process']}",
-        "--load-filaments", presets["filament"],
+        "--load-settings", f"{presets['machine'][0]};{presets['process'][0]}",
+        "--load-filaments", ";".join(presets["filament"]),
         "--orient", "1" if job["orient"] else "0",
-        "--arrange", "1",
+        "--arrange", "1" if job["arrange"] else "0",
         # Without it, what a turn moves below the bed is cut off without a word (spike D).
         "--ensure-on-bed",
     ]
@@ -268,9 +306,15 @@ def orca_argv(job, apprun, datadir, outdir, model, presets):
         argv += [option, _degrees(job["rotate"][axis])]
     if job["filament_colour"] is not None:
         argv += ["--filament-colour", job["filament_colour"]]
+    if job["filament_colours"] is not None:
+        argv += ["--filament-colour", ";".join(job["filament_colours"])]
+    if project:
+        # The clean copy says it is of Bambu Studio, in whose newer versions OrcaSlicer reads nothing without this.
+        argv += ["--allow-newer-file"]
     argv += [
         "--curr-bed-type", job["bed_type"],
-        "--slice", "0",
+        # A project holds the one plate to slice; 0 would put the objects of all plates onto one.
+        "--slice", "1" if project else "0",
         "--export-statistics",
         "--outputdir", outdir,
         "--export-3mf", OUTPUT_3MF,
@@ -655,9 +699,13 @@ def compose(job, run, in_fd, orca_uid, slicer_gid):
     profiles_fd = open_optional_dir(PROFILES_DIR)
     fds = []
     try:
-        selected = {kind: find_preset(kind, job[kind], in_fd, base_fd, profiles_fd) for kind in PRESET_TYPES}
+        selected = {
+            kind: {path: find_preset(kind, path, in_fd, base_fd, profiles_fd) for path in selected_presets(job, kind)}
+            for kind in PRESET_TYPES
+        }
         for kind in PRESET_TYPES:
-            check_preset(selected[kind], kind, job[kind])
+            for path, data in selected[kind].items():
+                check_preset(data, kind, path)
 
         data_fd = make_dir(run.work_fd, "datadir", orca_uid, slicer_gid)
         fds.append(data_fd)
@@ -687,7 +735,7 @@ def compose(job, run, in_fd, orca_uid, slicer_gid):
                     files.update(collect_presets(type_fd))
                 finally:
                     os.close(type_fd)
-            files[job[kind]] = selected[kind]
+            files.update(selected[kind])
             for path, data in files.items():
                 data = sanitize_preset(data)
                 if data is not None:
@@ -769,7 +817,7 @@ def slice_in_work(run, job_id, limits, orca_uid, slicer_gid):
         datadir = f"{workdir}/datadir"
         outdir = f"{workdir}/out"
         user = f"{datadir}/user/default"
-        presets = {kind: f"{user}/{kind}/{job[kind]}" for kind in PRESET_TYPES}
+        presets = {kind: [f"{user}/{kind}/{path}" for path in selected_presets(job, kind)] for kind in PRESET_TYPES}
         inner = orca_argv(job, ORCA_DIR + "/AppRun", datadir, outdir, f"{datadir}/input/{job['model']}", presets)
         argv = systemd_run_argv(job_id, workdir, outdir, datadir, inner, limits)
 

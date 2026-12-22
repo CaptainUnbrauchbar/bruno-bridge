@@ -415,7 +415,7 @@ describe('POST /api/slicings', () => {
   });
 
   it('refuses a body that is too large before it reads it', async () => {
-    const res = await post('/api/slicings', { ...BODY, padding: 'x'.repeat(5000) });
+    const res = await post('/api/slicings', { ...BODY, padding: 'x'.repeat(17_000) });
 
     expect(res.status).toBe(413);
   });
@@ -442,11 +442,11 @@ describe('a slicing that failed', () => {
   });
 
   it('names the limit when the model is no STL or too large', async () => {
-    const wrong = await sliced({ ...BODY, file_id: 4 });
+    const wrong = await sliced({ ...BODY, file_id: 5 });
 
     expect(wrong.error).toMatchObject({
       code: 'model_not_stl',
-      message: 'Only STL files can be sliced on the server. Slice other files in OrcaSlicer on the desktop.',
+      message: expect.stringMatching(/STL.*3MF/),
     });
   });
 });

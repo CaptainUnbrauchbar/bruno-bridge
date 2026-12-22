@@ -93,7 +93,7 @@ function setup(): void {
     dataDir: dirs.dataDir,
     check: releasePreflightCheck(printer),
     slots: () => ({
-      slots: [slot()],
+      slots: [0, 1, 2, 3].map((tray_id) => slot({ tray_id })),
       fresh: true,
       stale_since: null,
       stale_reason: null,
@@ -246,6 +246,33 @@ describe('slicing through the app', () => {
     expect(states(ID_A)).toEqual(expect.arrayContaining(['waiting', 'fetching', 'slicing', 'done']));
     // The event's texts are in both languages.
     expect(outbox[0]).toMatchObject({ kind: 'slicing_ended', path: '/api/bridge/events' });
+  });
+
+  it('slices a plate of a project in the filaments given to its colours', async () => {
+    spools.set(8, spool({ id: 8, material: 'PETG', color_hex: '#0000FF', filament_id: null }));
+    start(ID_A, {
+      file_id: 13,
+      plate: 1,
+      filament: null,
+      filaments: [
+        { colour: 1, filament: { kind: 'spool', spool_id: 7 } },
+        { colour: 2, filament: { kind: 'material', material: 'PETG', color_hex: '#0000FF' } },
+      ],
+    });
+    await until(() => endedOf(ID_A) !== undefined, 'the end');
+
+    const data = endedOf(ID_A)!;
+    expect(data).toMatchObject({
+      status: 'done',
+      plate: 1,
+      filament: { material: 'PETG', color_hex: '#FF8800', spool_id: 7 },
+      filaments: [
+        { colours: [1], material: 'PETG', color_hex: '#FF8800', spool_id: 7 },
+        { colours: [2], material: 'PETG', color_hex: '#0000FF', spool_id: null },
+      ],
+    });
+    expect(data.filament_changes).toBeGreaterThan(0);
+    expect(data.filaments.every((entry) => entry.grams! > entry.purged_grams!)).toBe(true);
   });
 
   it('answers a repeated start with its state and starts nothing new', async () => {

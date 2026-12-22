@@ -3,7 +3,13 @@
 // section 4.6). A side ignores what it does not know, so the area can grow without a new contract.
 
 import { z } from 'zod';
-import type { SlicingErrorCode, SlicingWarningCode } from './slicing.ts';
+import {
+  coloursOnce,
+  SLICING_MAX_COLOUR,
+  SLICING_MAX_PLATE,
+  type SlicingErrorCode,
+  type SlicingWarningCode,
+} from './slicing.ts';
 
 /** The feature the bridge names in `hello` when it slices for the app. */
 export const SLICING_FEATURE = 'slicing';
@@ -26,6 +32,7 @@ export const SLICING_ENDED_MAX = {
   filename: 255,
   preset: 300,
   material: 50,
+  filaments: 16,
 } as const;
 /** The event type of an ended slicing. */
 export const SLICING_ENDED_EVENT = 'slicing_ended';
@@ -33,28 +40,44 @@ export const SLICING_ENDED_EVENT = 'slicing_ended';
 const AppIdSchema = z.uuid();
 const Degrees = z.number().min(-360).max(360);
 
-export const SlicingStartMessageSchema = z.object({
-  type: z.literal('slicing.start'),
-  slicing_id: AppIdSchema,
-  request_id: z.number().int().positive(),
-  file_id: z.number().int().positive(),
-  profile_id: z.string().min(1).max(300),
-  filament: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('spool'), spool_id: z.number().int().positive() }),
-    z.object({
-      kind: z.literal('material'),
-      material: z.string().min(1).max(50),
-      color_hex: z
-        .string()
-        .regex(/^#[0-9A-Fa-f]{6}$/)
-        .nullable(),
-    }),
-  ]),
-  rotate: z.object({ x: Degrees, y: Degrees, z: Degrees }).nullable().optional(),
-  orient: z.boolean().default(false),
-  replaces_job_id: z.number().int().positive().nullable().optional(),
-  user_id: z.number().int().positive(),
-});
+/** What the app names for a colour, or for everything: a spool of the inventory, or a material with a colour. */
+const FilamentSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('spool'), spool_id: z.number().int().positive() }),
+  z.object({
+    kind: z.literal('material'),
+    material: z.string().min(1).max(50),
+    color_hex: z
+      .string()
+      .regex(/^#[0-9A-Fa-f]{6}$/)
+      .nullable(),
+  }),
+]);
+
+export const SlicingStartMessageSchema = z
+  .object({
+    type: z.literal('slicing.start'),
+    slicing_id: AppIdSchema,
+    request_id: z.number().int().positive(),
+    file_id: z.number().int().positive(),
+    profile_id: z.string().min(1).max(300),
+    /** The plate of a 3MF project; `null` or absent: the only one. */
+    plate: z.number().int().min(1).max(SLICING_MAX_PLATE).nullable().optional(),
+    /** Everything in this filament. Exactly one of `filament` and `filaments` is given. */
+    filament: FilamentSchema.nullable().optional(),
+    /** A filament per colour the plate uses, by the project's filament number, each colour once. */
+    filaments: z
+      .array(z.object({ colour: z.number().int().min(1).max(SLICING_MAX_COLOUR), filament: FilamentSchema }))
+      .min(1)
+      .max(SLICING_MAX_COLOUR)
+      .refine(coloursOnce)
+      .nullable()
+      .optional(),
+    rotate: z.object({ x: Degrees, y: Degrees, z: Degrees }).nullable().optional(),
+    orient: z.boolean().default(false),
+    replaces_job_id: z.number().int().positive().nullable().optional(),
+    user_id: z.number().int().positive(),
+  })
+  .refine((start) => (start.filament == null) !== (start.filaments == null));
 export type SlicingStartMessage = z.infer<typeof SlicingStartMessageSchema>;
 
 /** What the app sends in the area `slicing`; other types are ignored. */
@@ -86,6 +109,10 @@ export type SlicingCatalogMessage = {
   nozzle: { diameter_mm: number; flow: string } | null;
   plate_type: string | null;
   max_model_bytes: number;
+  /** The model files a slicing takes, by their ending; absent from an older bridge: `["stl"]`. */
+  model_formats: string[];
+  /** How many different filaments one print may have; absent from an older bridge: 1. */
+  max_filaments: number;
   mock: boolean;
   profiles: {
     id: string;
@@ -137,6 +164,20 @@ export type SlicingEndedData = {
     color_hex: string | null;
     spool_id: number | null;
   } | null;
+  /** The plate of a 3MF project; `null` for an STL and for a slicing that never read its project. */
+  plate: number | null;
+  /** Every filament of the print, each once; `filament` is the first. Empty for one that never began. */
+  filaments: {
+    /** The project's colours printed in it; none for an STL. */
+    colours: number[];
+    material: string | null;
+    color_hex: string | null;
+    spool_id: number | null;
+    /** What the print takes of it, `purged_grams` (purged at changes, and the prime tower) included. */
+    grams: number | null;
+    purged_grams: number | null;
+  }[];
+  filament_changes: number | null;
   nozzle: { diameter_mm: number | null; flow: string | null } | null;
   plate_type: string | null;
   job_id: number | null;
