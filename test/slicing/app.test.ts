@@ -32,6 +32,7 @@ import { capturingLogger } from '../helpers.ts';
 import { readyP2sSource } from '../upload-fixtures.ts';
 import {
   SERVER_PROFILE,
+  copyHere,
   slicingDirs,
   slot,
   spool,
@@ -84,6 +85,7 @@ function setup(): void {
   const fake = createFakeApp();
   app = fake.controls;
   service = createSlicingService({
+    copyProject: copyHere,
     db,
     log: logs.log,
     slicer: dirs.slicer,
@@ -106,7 +108,7 @@ function setup(): void {
     dataDir: dirs.dataDir,
     check: releasePreflightCheck(printer),
     slots: () => ({
-      slots: [slot()],
+      slots: [0, 1, 2, 3].map((tray_id) => slot({ tray_id })),
       fresh: true,
       stale_since: null,
       stale_reason: null,
@@ -262,6 +264,33 @@ describe('slicing through the app', () => {
     expect(outbox[0]).toMatchObject({ kind: 'slicing_ended', path: '/api/bridge/events' });
   });
 
+  it('slices a plate of a project in the filaments given to its colours', async () => {
+    spools.set(8, spool({ id: 8, material: 'PETG', color_hex: '#0000FF', filament_id: null }));
+    start(ID_A, {
+      file_id: 13,
+      plate: 1,
+      filament: null,
+      filaments: [
+        { colour: 1, filament: { kind: 'spool', spool_id: 7 } },
+        { colour: 2, filament: { kind: 'material', material: 'PETG', color_hex: '#0000FF' } },
+      ],
+    });
+    await until(() => endedOf(ID_A) !== undefined, 'the end');
+
+    const data = endedOf(ID_A)!;
+    expect(data).toMatchObject({
+      status: 'done',
+      plate: 1,
+      filament: { material: 'PETG', color_hex: '#FF8800', spool_id: 7 },
+      filaments: [
+        { colours: [1], material: 'PETG', color_hex: '#FF8800', spool_id: 7 },
+        { colours: [2], material: 'PETG', color_hex: '#0000FF', spool_id: null },
+      ],
+    });
+    expect(data.filament_changes).toBeGreaterThan(0);
+    expect(data.filaments.every((entry) => entry.grams! > entry.purged_grams!)).toBe(true);
+  });
+
   it('answers a repeated start with its state and starts nothing new', async () => {
     start(ID_A);
     await until(() => endedOf(ID_A) !== undefined, 'the end');
@@ -407,7 +436,7 @@ function gate() {
 const cancel = (id: string) => handlers.onMessage({ type: 'slicing.cancel', slicing_id: id });
 const discard = (id: string) => handlers.onMessage({ type: 'slicing.discard', slicing_id: id });
 const discarded = (id: string) => sent.some((m) => m.type === 'slicing.discarded' && m.slicing_id === id);
-const admin = (extra: { file_id?: number; replaces_job_id?: number } = {}) =>
+const admin = (extra: { file_id?: number; plate?: number; replaces_job_id?: number } = {}) =>
   service.start({
     request_id: 12,
     file_id: 1,
@@ -669,6 +698,66 @@ describe('one job per request and file, by the bridge’s own look', () => {
     discard(ID_A);
     expect(discarded(ID_A)).toBe(true);
     expect(queue.openJobs().map((entry) => entry.id)).toEqual([again.id]);
+  });
+
+  // plates.3mf of the example projects: two plates with something on them.
+  const plate = (number: number) => ({ file_id: 12, plate: number });
+  const adminPlate = async (number: number, replaces?: number): Promise<number> => {
+    const record = await admin({ ...plate(number), ...(replaces ? { replaces_job_id: replaces } : {}) });
+    await until(() => service.get(record.id).endedAt !== null, 'the admin’s');
+    expect(service.get(record.id).status).toBe('done');
+    return service.get(record.id).jobId!;
+  };
+
+  it('counts each plate of a project on its own', async () => {
+    const one = await done(ID_A, plate(1));
+    const two = await done(ID_B, plate(2));
+    expect(endedOf(ID_B)!.replaced_job_ids).toEqual([]);
+    expect(queue.job(two).sliced).toEqual({ fileId: 12, plate: 2, by: 'app' });
+
+    // Plate 1 is the admin's by now: that takes nothing from plate 2.
+    release(one);
+    const again = await done(ID_C, plate(2));
+    expect(endedOf(ID_C)!.replaced_job_ids).toEqual([two]);
+    expect(jobIds().sort()).toEqual([one, again].sort());
+  });
+
+  it('lets a person slice plate 2 beside an admin’s job of plate 1, and refuses only plate 1', async () => {
+    const one = await adminPlate(1);
+    const two = await done(ID_A, plate(2));
+    start(ID_B, plate(1));
+    await until(() => endedOf(ID_B) !== undefined, 'the refusal');
+    expect(endedOf(ID_B)!.error!.code).toBe('sliced_by_admin');
+    expect(jobIds().sort()).toEqual([one, two].sort());
+  });
+
+  it('never lets an admin replace the job of another plate, whatever the view names', async () => {
+    const one = await done(ID_A, plate(1));
+    const two = await adminPlate(2, one);
+    expect(jobIds().sort()).toEqual([one, two].sort());
+    const again = await adminPlate(1, one);
+    expect(jobIds().sort()).toEqual([two, again].sort());
+  });
+
+  it('finds a job of plate 1 that was queued again, for plate 1 only', async () => {
+    const one = await done(ID_A, plate(1));
+    endJob(one);
+    const requeued = queue.requeue(one);
+    queue.remove(one);
+    db.run('DELETE FROM slicings');
+    expect(queue.job(requeued.id).sliced).toEqual({ fileId: 12, plate: 1, by: 'app' });
+    const two = await done(ID_B, plate(2));
+    expect(jobIds().sort()).toEqual([requeued.id, two].sort());
+    const again = await done(ID_C, plate(1));
+    expect(endedOf(ID_C)!.replaced_job_ids).toEqual([requeued.id]);
+    expect(jobIds().sort()).toEqual([two, again].sort());
+  });
+
+  it('takes a job without a plate for the only one of its file', async () => {
+    const old = await done(ID_A, plate(1));
+    db.run('UPDATE jobs SET sliced_plate = NULL WHERE id = ?', old);
+    const one = await done(ID_B, plate(1));
+    expect(jobIds()).toEqual([one]);
   });
 
   it('leaves alone a job that was linked to another request', async () => {

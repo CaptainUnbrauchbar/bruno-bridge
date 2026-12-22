@@ -1,4 +1,5 @@
-// Slicing on the server (AP-60): one STL of a request in the app becomes an ordinary job of the queue. No Hono.
+// Slicing on the server (AP-60): one model of a request in the app – an STL, or a plate of a 3MF project
+// (docs/SLICING_3MF.md of the main repository) – becomes an ordinary job of the queue. No Hono.
 //
 // A slicing is a row of `slicings` that moves through these states, each change told to the listeners (the live
 // feed):
@@ -17,6 +18,8 @@
 //     still waits on hold for the same request),
 //     `queue.edit` gives the filament its slot and runs the pre-flight. Nothing here releases or starts a job, and
 //     nothing touches the plate. A slicing ends at a job a person still has to release.
+//   - A project of a stranger never reaches the slicer: the bridge reads it and writes a clean copy (`project/`), and
+//     a result that does not use exactly the filaments given to its colours becomes no job.
 //   - One slicing at a time (also a rule of the schema): the server has one slicer.
 //   - The model belongs to the app and the presets to the server and the desktop: the bridge fetches a copy of the
 //     one and reads the others, writes only into its own work folder and removes that folder when it is done.
@@ -43,11 +46,13 @@ import { isoNow } from '../../lib/time.ts';
 import type { FilamentTarget } from '../../shared/preflight.ts';
 import {
   isActiveSlicing,
+  SLICING_DEFAULT_FILAMENTS,
   SLICING_MAX_MODEL_BYTES,
   SLICING_MODEL_FORMATS,
   type SlicingNozzleState,
   type SlicingOrigin,
   type SlicingProfileList,
+  type SlicingFilamentChoice,
   type SlicingRefusalCode,
   type SlicingStatus,
   type StartSlicingBody,
@@ -76,7 +81,14 @@ import {
   type SlotFilament,
 } from './filament.ts';
 import { nozzleOf } from './nozzle.ts';
-import { failureOf, parseSlicerResult, type SlicerResult, type SlicingFailure } from './outcome.ts';
+import {
+  failureOf,
+  parseSlicerResult,
+  NO_ROOM,
+  PATH_CONFLICT,
+  type SlicerResult,
+  type SlicingFailure,
+} from './outcome.ts';
 import {
   findProcess,
   findProfile,
@@ -86,6 +98,8 @@ import {
   readPresetLibrary,
   type PresetFile,
 } from './presets.ts';
+import { ProjectError } from './project/error.ts';
+import { copyInProcess, filamentsOfPlate, type CopyResult } from './project/process.ts';
 import { buildPreview, PreviewAbortedError, type PreviewBuilder } from './preview.ts';
 import { stlKindOfFile } from './stl.ts';
 import { createSlicingStore, type SlicingRecord, type StoredResult, type StoredWarning } from './store.ts';
@@ -93,15 +107,18 @@ import {
   clearOutput,
   createWorkFolder,
   FILAMENT_FILE,
+  filamentFile,
   findSlicedFile,
   JOB_FILE,
   MODEL_FILE,
   openSlicedFile,
   ORCA_BED_TYPES,
+  PROJECT_FILE,
   readOutputText,
   readRunNotes,
   removeWorkFolder,
   RESULT_FILE,
+  SOURCE_FILE,
   workFolderIds,
   writeInput,
   type SlicerJob,
@@ -220,6 +237,8 @@ export type SlicingServiceOptions = {
   /** Builds the preview from a plate's G-code; `buildPreview` unless given. */
   preview?: PreviewBuilder;
   now?: () => Date;
+  /** The clean copy of a project, by default in a process of its own. */
+  copyProject?: typeof copyInProcess;
   newId?: () => string;
 };
 
@@ -229,12 +248,23 @@ export type SlicingFilamentSource =
   | { kind: 'spool'; spoolId: number }
   | { kind: 'material'; material: string; colorHex: string | null };
 
+/** A filament as the API and the channel name it. */
+export function sourceOf(choice: SlicingFilamentChoice): SlicingFilamentSource {
+  if (choice.kind === 'slot') return choice;
+  return choice.kind === 'spool'
+    ? { kind: 'spool', spoolId: choice.spool_id }
+    : { kind: 'material', material: choice.material, colorHex: choice.color_hex };
+}
+
 /** A slicing to begin, whoever asks for it. */
 export type BeginSlicing = {
   requestId: number;
   fileId: number;
+  /** The plate of a 3MF project; `null` or left out: the only one. */
+  plate?: number | null;
   profileId: string;
-  filament: SlicingFilamentSource;
+  /** A filament per colour of a project, or one with `colour` `null`: everything in it. */
+  filaments: { colour: number | null; source: SlicingFilamentSource }[];
   rotate?: { x: number; y: number; z: number };
   orient: boolean;
   replacesJobId?: number | null;
@@ -253,6 +283,8 @@ export type SlicingCatalog = {
   nozzle: { diameter_mm: number; flow: string } | null;
   plate_type: string | null;
   max_model_bytes: number;
+  model_formats: string[];
+  max_filaments: number;
   mock: boolean;
   profiles: {
     id: string;
@@ -275,6 +307,8 @@ export type RefusalCode =
   | 'nozzle_unknown'
   | 'no_machine_preset'
   | 'plate_unknown'
+  | 'materials_mixed'
+  | 'too_many_filaments'
   | 'other';
 
 const refusalCodes = new WeakMap<object, RefusalCode>();
@@ -334,6 +368,25 @@ const sameTarget = (slot: Slot, target: FilamentTarget) =>
     ? slot.ams_id === EXTERNAL_AMS_ID && slot.tray_id === EXTERNAL_TRAY_ID
     : slot.ams_id === target.unit && slot.tray_id === target.slot;
 
+/**
+ * Whether a job was sliced from this plate of this model file. No plate on either side is any: an STL has none, nor a
+ * job from before the plates, and a start that names none is of a project with one plate only.
+ */
+const slicedFrom = ({ sliced }: JobRecord, fileId: number, plate: number | null): boolean =>
+  sliced?.fileId === fileId && (plate === null || sliced.plate === null || sliced.plate === plate);
+
+/** The slot of the AMS a spool of the app is in. */
+const slotOfSpool = (slots: readonly Slot[], spoolId: number | null): FilamentTarget | null => {
+  const slot =
+    spoolId === null
+      ? undefined
+      : slots.find((entry) => !entry.external && entry.present !== false && entry.spool?.id === spoolId);
+  return slot ? { kind: 'ams', unit: slot.ams_id, slot: slot.tray_id } : null;
+};
+
+/** What OrcaSlicer is told for a filament without a colour, where it needs one of each. */
+const NO_COLOUR = '#FFFFFF';
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -352,15 +405,26 @@ export type PlateStatistics = {
   supportGrams: number | null;
   meters: number | null;
   layers: number | null;
+  /** Per filament, by its number in the file: all of its grams, and those purged or in the prime tower. */
+  filaments: { id: number; grams: number | null; purgedGrams: number | null }[];
+  changes: number | null;
 };
 
 /**
  * What the bridge reads of OrcaSlicer's statistics of a plate (`plate_N.statistics.json`, version 1): the whole
- * time in s, the grams, the layers, and per filament its length in mm and the supports' grams. Anything it cannot
- * read is `null`.
+ * time in s, the grams, the layers, the changes of the filament, and per filament its length in mm, its grams and
+ * those of the supports, the prime tower and the purging. Anything it cannot read is `null`.
  */
 export function parseStatistics(text: string): PlateStatistics {
-  const none = { seconds: null, grams: null, supportGrams: null, meters: null, layers: null };
+  const none = {
+    seconds: null,
+    grams: null,
+    supportGrams: null,
+    meters: null,
+    layers: null,
+    filaments: [],
+    changes: null,
+  };
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -375,25 +439,41 @@ export function parseStatistics(text: string): PlateStatistics {
   );
   const length = sum(filaments.map((entry) => amount(entry.length)));
   const layers = amount(summary.layer_count);
+  const changes = amount(summary.filament_changes);
+  const weightOf = (value: unknown) => (isRecord(value) ? amount(value.weight) : null);
   return {
     seconds: amount(summary.time),
     grams: amount(summary.weight),
     supportGrams: support === null ? null : Math.round(support * 100) / 100,
     meters: length === null ? null : Math.round(length / 10) / 100,
     layers: layers === null ? null : Math.round(layers),
+    filaments: filaments.flatMap((entry) => {
+      const id = amount(entry.id);
+      if (id === null) return [];
+      const purged = sum([weightOf(entry.prime_tower), weightOf(entry.flush)]);
+      return [
+        {
+          id,
+          grams: amount(entry.weight),
+          purgedGrams: purged === null ? null : Math.round(purged * 100) / 100,
+        },
+      ];
+    }),
+    changes: changes === null ? null : Math.round(changes),
   };
 }
 
-/** The name of the job's file: the model's, with the ending of a sliced file. */
-function slicedName(model: string | null): string {
-  const base = (model ?? '').replace(/\.stl$/i, '').trim();
-  return `${base === '' ? 'model' : base}.gcode.3mf`;
+/** The name of the job's file: the model's, with the plate of a project with several and the ending of a sliced file. */
+function slicedName(model: string | null, plate: number | null): string {
+  const base = (model ?? '').replace(/(?:\.stl)?\.3mf$|\.stl$/i, '').trim();
+  return `${base === '' ? 'model' : base}${plate === null ? '' : ` - plate ${plate}`}.gcode.3mf`;
 }
 
 export function createSlicingService(options: SlicingServiceOptions): SlicingService {
   const { db, log, slicer, runner, models, queue, files, dataDir, check } = options;
   const now = options.now ?? (() => new Date());
   const newId = options.newId ?? randomUUID;
+  const copyProject = options.copyProject ?? copyInProcess;
   const preview: PreviewBuilder = options.preview ?? ((gcode, build) => buildPreview(gcode, build));
   const store = createSlicingStore(db);
   const listeners = new Set<(slicing: SlicingRecord) => void>();
@@ -456,12 +536,12 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   }
 
   /**
-   * The jobs of this request and model file that have not ended, whoever sliced them: by what the jobs themselves
-   * say, not by what the app believes. One queued again after its print is still one of them; one linked to another
-   * request meanwhile is not.
+   * The jobs of this request, model file and plate that have not ended, whoever sliced them: by what the jobs
+   * themselves say, not by what the app believes. One queued again after its print is still one of them; one linked to
+   * another request meanwhile is not.
    */
-  const openJobsOf = (requestId: number, fileId: number): JobRecord[] =>
-    queue.openJobs().filter((job) => job.requestId === requestId && job.sliced?.fileId === fileId);
+  const openJobsOf = (requestId: number, fileId: number, plate: number | null): JobRecord[] =>
+    queue.openJobs().filter((job) => job.requestId === requestId && slicedFrom(job, fileId, plate));
 
   const alreadyReleased = () =>
     tagged(
@@ -470,12 +550,17 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
     );
 
   /**
-   * The jobs a slicing through the app takes the place of. A person never adds a second job of a model, whatever the
+   * The jobs a slicing through the app takes the place of. A person never adds a second job of a plate of a model, whatever the
    * app believes, and never takes one away that is an admin's: a job from an admin's slicing refuses it, however far
    * that job is, and so does one of a person that was released or prints.
    */
-  function replaceableByApp(requestId: number, fileId: number, byAdmin: boolean): JobRecord[] {
-    const open = openJobsOf(requestId, fileId);
+  function replaceableByApp(
+    requestId: number,
+    fileId: number,
+    plate: number | null,
+    byAdmin: boolean,
+  ): JobRecord[] {
+    const open = openJobsOf(requestId, fileId, plate);
     if (!byAdmin && open.some((job) => job.sliced?.by === 'admin')) {
       throw tagged(
         conflict((m) => m.slicing.failures.sliced_by_admin),
@@ -487,10 +572,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   }
 
   /** Whether slicing this model again may replace a job: one an earlier slicing of the very model became. */
-  function becameJob(jobId: number, requestId: number, fileId: number): boolean {
-    if (store.becameJob(jobId, requestId, fileId)) return true;
+  function becameJob(jobId: number, requestId: number, fileId: number, plate: number | null): boolean {
+    if (store.becameJob(jobId, requestId, fileId, plate)) return true;
     const job = openJob(jobId);
-    return job?.requestId === requestId && job.sliced?.fileId === fileId;
+    return job?.requestId === requestId && slicedFrom(job, fileId, plate);
   }
 
   /** Removes the rows and previews of the ended slicings beyond the newest few. */
@@ -522,8 +607,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   async function readResult(folder: WorkFolder, filename: string | null): Promise<SlicerResult | null> {
     const text = await readOutputText(folder, RESULT_FILE, MAX_RESULT_BYTES);
     const result = text === null ? null : parseSlicerResult(text);
-    if (!result || !filename || filename === MODEL_FILE) return result;
-    const named = (said: string) => said.replaceAll(MODEL_FILE, filename);
+    if (!result || !filename) return result;
+    const own = filename.toLowerCase().endsWith('.3mf') ? PROJECT_FILE : MODEL_FILE;
+    if (filename === own) return result;
+    const named = (said: string) => said.replaceAll(own, filename);
     return {
       ...result,
       errorText: result.errorText === null ? null : named(result.errorText),
@@ -539,7 +626,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   }
 
   /** The figures of a result: the job's own first (they are what the queue shows), the statistics for the rest. */
-  async function figuresOf(job: JobRecord): Promise<StoredResult> {
+  async function figuresOf(job: JobRecord, filaments: number): Promise<StoredResult> {
     const statistics = await readThreeMfText(
       files.resolvePath(job.filePath),
       `Metadata/plate_${job.plate}.statistics.json`,
@@ -554,15 +641,21 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       support_grams: statistics?.supportGrams ?? null,
       filament_meters: sum(job.filaments.map((entry) => entry.used_meters)) ?? statistics?.meters ?? null,
       layer_count: statistics?.layers ?? null,
+      filaments: Array.from({ length: filaments }, (_, index) => {
+        const said = statistics?.filaments.find((entry) => entry.id === index + 1);
+        const inFile = job.filaments.find((entry) => entry.id === index + 1)?.used_grams;
+        return { grams: inFile ?? said?.grams ?? null, purged_grams: said?.purgedGrams ?? null };
+      }),
+      filament_changes: statistics?.changes ?? null,
     };
   }
 
-  type Plan = {
-    machine: PresetFile;
-    machines: string[];
-    process: PresetFile;
+  /** A filament of a slicing: a spool, a slot or a material, with every colour of the project it was given to. */
+  type PlannedFilament = {
+    /** `null`: everything, whatever the colours. */
+    colours: number[] | null;
     filament: SlotFilament;
-    ids: FilamentIds;
+    target: FilamentTarget | null;
     /** The filament presets to slice with, the first choice first: the next when OrcaSlicer cannot load one. */
     candidates: FilamentChoice[];
     /** The preset the slot asked for; said when the generic one is used in its place. `null`: it asked for none. */
@@ -571,6 +664,38 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
     unverified: string[];
     /** The spool's own preset, left out for it is for another nozzle: said. */
     skipped: string | null;
+  };
+
+  type Plan = {
+    machine: PresetFile;
+    machines: string[];
+    process: PresetFile;
+    ids: FilamentIds;
+    /** The different filaments; at least one. */
+    filaments: PlannedFilament[];
+  };
+
+  /** What is kept and shown of the filaments, with the preset each is sliced with. */
+  const storedFilaments = (filaments: readonly PlannedFilament[], attempt = 0) =>
+    filaments.map(({ filament, target, colours, candidates }) => {
+      const choice = candidates[Math.min(attempt, candidates.length - 1)] as FilamentChoice;
+      return {
+        ...choice,
+        filament_id: filament.filamentId,
+        material: filament.material,
+        color_hex: filament.colorHex,
+        colours: colours ?? [],
+        spool_id: filament.spoolId,
+        target,
+      };
+    });
+
+  /** The first filament, as the fields from before 3MF projects say it. */
+  const firstOf = (filaments: readonly PlannedFilament[], attempt = 0) => {
+    const [first] = storedFilaments(filaments, attempt);
+    if (!first) return { filament: null, spoolId: null, target: null };
+    const { colours: _colours, spool_id: spoolId, target, ...filament } = first;
+    return { filament, spoolId, target };
   };
 
   /** Runs the slicer once and says how it ended; a stop from outside throws. */
@@ -607,9 +732,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       if (!(SLICING_MODEL_FORMATS as readonly string[]).includes(extension))
         throw new Failed('model_not_stl');
       if (file.size > SLICING_MAX_MODEL_BYTES) throw new Failed('model_too_large');
+      const isProject = extension === '3mf';
 
       const folder = await createWorkFolder(slicer.workDir, record.id);
-      const model = join(folder.in, MODEL_FILE);
+      const model = isProject ? join(folder.root, SOURCE_FILE) : join(folder.in, MODEL_FILE);
       let told = 0;
       const { bytes } = await models.downloadRequestFile(record.requestId, record.fileId, model, {
         maxBytes: SLICING_MAX_MODEL_BYTES,
@@ -623,52 +749,113 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       });
       stopped();
       record = save(record, { fetchedBytes: bytes, totalBytes: bytes });
-      if ((await stlKindOfFile(model)) === null) throw new Failed('model_invalid');
+
+      let filaments = plan.filaments;
+      let copy: CopyResult | null = null;
+      if (isProject) {
+        const { rotate, orient } = record.params;
+        copy = await copyProject(
+          {
+            from: model,
+            to: join(folder.in, PROJECT_FILE),
+            plate: record.plate,
+            filaments: filaments.map((entry) => entry.colours ?? null),
+            orient,
+            turn: rotate,
+          },
+          { signal },
+        );
+        filaments = filamentsOfPlate(
+          filaments.map((entry) => entry.colours ?? null),
+          copy.colours,
+        ).map(({ index, colours }) => ({ ...(filaments[index] as PlannedFilament), colours }));
+        await rm(model, { force: true });
+        record = save(record, {
+          plate: copy.plate,
+          params: { ...record.params, filaments: storedFilaments(filaments), ...firstOf(filaments) },
+        });
+      } else {
+        if (record.plate !== null && record.plate !== 1) throw new Failed('plate_unknown_in_project');
+        if (filaments.length > 1) throw new Failed('project_unsupported', 'an STL has one colour');
+        if ((await stlKindOfFile(model)) === null) throw new Failed('model_invalid');
+        if (record.plate !== null) record = save(record, { plate: null });
+      }
+      stopped();
 
       // --- what to slice with -----------------------------------------------------------------------------------
       const version = typeof plan.machine.values.version === 'string' ? plan.machine.values.version : null;
-      const writeFilament = (inherits: string) => {
+      const writeFilament = (entry: PlannedFilament, number: number | undefined, attempt: number) => {
+        const inherits = (entry.candidates[Math.min(attempt, entry.candidates.length - 1)] as FilamentChoice)
+          .preset;
         // A slot that names no filament ID takes the one of the preset, so that the file's filament has one.
-        const filamentId = plan.filament.filamentId ?? filamentIdOfPreset(inherits, plan.ids);
-        const filament = { ...plan.filament, filamentId };
+        const filamentId = entry.filament.filamentId ?? filamentIdOfPreset(inherits, plan.ids);
+        const filament = { ...entry.filament, filamentId };
         return writeInput(
           folder,
-          FILAMENT_FILE,
-          spoolPreset({ inherits, filament, machines: plan.machines, version }),
+          number === undefined ? FILAMENT_FILE : filamentFile(number),
+          spoolPreset({ inherits, filament, machines: plan.machines, version, number }),
         );
       };
+      const only = filaments[0] as PlannedFilament;
       const job: SlicerJob = {
-        model: MODEL_FILE,
+        model: isProject ? PROJECT_FILE : MODEL_FILE,
         machine: plan.machine.file,
         process: plan.process.file,
-        filament: FILAMENT_FILE,
-        rotate: record.params.rotate,
+        ...(copy
+          ? {
+              filaments: filaments.map((_, index) => filamentFile(index + 1)),
+              filament_colours: filaments.map((entry) => entry.filament.colorHex ?? NO_COLOUR),
+              arrange: copy.arrange,
+            }
+          : { filament: FILAMENT_FILE }),
+        // The copy of a project is turned already.
+        rotate: copy ? { x: 0, y: 0, z: 0 } : record.params.rotate,
         orient: record.params.orient,
         bed_type: ORCA_BED_TYPES[record.params.plateType],
         thumbnails: true,
-        ...(plan.filament.colorHex ? { filament_colour: plan.filament.colorHex } : {}),
+        ...(!copy && only.filament.colorHex ? { filament_colour: only.filament.colorHex } : {}),
       };
       await writeInput(folder, JOB_FILE, job);
 
       // --- slicing ----------------------------------------------------------------------------------------------
       // With the first filament preset of the plan; with the next one while OrcaSlicer cannot load a preset (a name
       // it does not have ends its run with -5 in under a second). The plan is short – a preset per rule where the
-      // bridge knows OrcaSlicer's presets, two names per rule where it does not – and ends at a generic one.
+      // bridge knows OrcaSlicer's presets, two names per rule where it does not – and ends at a generic one. With
+      // several filaments all go on together: OrcaSlicer does not say which one it could not load.
       const warnings: StoredWarning[] = [];
       let failure: SlicingFailure | null = null;
       let result: SlicerResult | null = null;
-      let used: FilamentChoice | null = null;
-      for (const [index, candidate] of plan.candidates.entries()) {
-        await writeFilament(candidate.preset);
-        if (index > 0) await clearOutput(folder);
+      let used = -1;
+      // Whether OrcaSlicer placed the objects of the run that counts.
+      let arranged = copy?.arrange ?? false;
+      const attempts = Math.max(...filaments.map((entry) => entry.candidates.length));
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        for (const [index, entry] of filaments.entries())
+          await writeFilament(entry, copy ? index + 1 : undefined, attempt);
+        if (attempt > 0) await clearOutput(folder);
         // A cancel may have come while the folder was made ready: the slicer is not started for nothing.
         stopped();
-        if (index === 0) record = save(record, moved('slicing'));
-        const run = await slice(record, folder, signal);
+        if (attempt === 0) record = save(record, moved('slicing'));
+        arranged = copy?.arrange ?? false;
+        let run = await slice(record, folder, signal);
+        if (
+          copy &&
+          (copy.arrange
+            ? copy.single && filaments.length > 1 && !job.orient && run.failure?.exitCode === NO_ROOM
+            : run.failure?.exitCode === PATH_CONFLICT)
+        ) {
+          // The author's arrangement leaves the prime tower no room: OrcaSlicer arranges with it. Or it finds none for
+          // both, beside a wide object: in the middle of the bed the tower may still fit into a corner.
+          await clearOutput(folder);
+          await writeInput(folder, JOB_FILE, { ...job, arrange: !copy.arrange });
+          stopped();
+          run = await slice(record, folder, signal);
+          arranged = !copy.arrange;
+        }
         if (run.failure === null) {
           failure = null;
           result = run.result;
-          used = candidate;
+          used = attempt;
           break;
         }
         // What the first run said stands when no other preset can be loaded either: it is no better known. A run
@@ -678,35 +865,43 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           failure = run.failure;
           break;
         }
-        if (index + 1 < plan.candidates.length) {
+        if (attempt + 1 < attempts) {
+          const presets = (at: number) => storedFilaments(filaments, at).map((entry) => entry.preset);
           log.info('OrcaSlicer could not load a preset; slicing again with the next filament preset', {
             slicing: record.id,
             exit_code: run.failure.exitCode,
-            filament_preset: candidate.preset,
-            next: plan.candidates[index + 1]?.preset,
+            filament_preset: presets(attempt).join(', '),
+            next: presets(attempt + 1).join(', '),
           });
         }
       }
-      if (used !== null && used !== plan.candidates[0]) {
-        const filament = record.params.filament;
+      if (used > 0) {
+        const stored = storedFilaments(filaments, used);
         record = save(record, {
-          params: { ...record.params, filament: filament ? { ...filament, ...used } : null },
+          params: { ...record.params, filaments: stored, ...firstOf(filaments, used) },
         });
       }
       // Told when a generic preset stands in for the one the slot asked for – whether OrcaSlicer has none for this
       // nozzle or could not load it –, when the spool's own preset was left out for being another nozzle's, and
-      // whenever the preset used may be another nozzle's.
-      if (
-        used !== null &&
-        plan.wanted !== null &&
-        (used.preset_source === 'material' || (plan.skipped !== null && used.preset_source !== 'spool'))
-      ) {
-        warnings.push({ code: 'filament_preset_fallback', detail: `${plan.wanted} → ${used.preset}` });
-      }
-      if (used !== null && plan.unverified.includes(used.preset)) {
-        warnings.push({ code: 'filament_preset_unverified', detail: used.preset });
+      // whenever the preset used may be another nozzle's. Once per preset, however many filaments share it.
+      for (const plannedFilament of used < 0 ? [] : filaments) {
+        const { candidates, wanted, skipped, unverified } = plannedFilament;
+        const choice = candidates[Math.min(used, candidates.length - 1)] as FilamentChoice;
+        const tell = (warning: StoredWarning) => {
+          if (!warnings.some((said) => said.code === warning.code && said.detail === warning.detail))
+            warnings.push(warning);
+        };
+        if (
+          wanted !== null &&
+          (choice.preset_source === 'material' || (skipped !== null && choice.preset_source !== 'spool'))
+        )
+          tell({ code: 'filament_preset_fallback', detail: `${wanted} → ${choice.preset}` });
+        if (unverified.includes(choice.preset))
+          tell({ code: 'filament_preset_unverified', detail: choice.preset });
       }
       if (failure) throw new Failed(failure);
+      if (copy?.setDown) warnings.push({ code: 'objects_set_down', detail: null });
+      if (copy && arranged && !copy.single) warnings.push({ code: 'objects_arranged', detail: null });
       for (const text of result?.warnings ?? []) warnings.push({ code: 'slicer_warning', detail: text });
 
       // --- importing: from here on there is a job, and no way back ----------------------------------------------
@@ -722,7 +917,11 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       let queued: JobRecord;
       let outcomes: Replacement[] = [];
       try {
-        const saved = await files.saveNodeUpload(source, slicedName(record.filename));
+        const severalPlates = copy !== null && copy.plates > 1;
+        const saved = await files.saveNodeUpload(
+          source,
+          slicedName(record.filename, severalPlates ? record.plate : null),
+        );
         const replacesJobId = record.params.replacesJobId ?? null;
         queued = await queueSavedThreeMf({
           queue,
@@ -735,10 +934,33 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           add: (job) => {
             // Discarded while the file was read and saved: no job, and the earlier result stays.
             if (stop.unwanted) throw new Unwanted();
+            if (copy) {
+              // Nor does it say that it left out an object it could not arrange.
+              const objects = job.metadata?.objects?.length ?? 0;
+              if (objects < copy.printed)
+                throw new Failed('does_not_fit', `${objects} of ${copy.printed} objects sliced`);
+              // OrcaSlicer prints a colour it has no filament for in the first one, without a word: a result that
+              // does not use exactly the filaments given to the plate's colours is no job.
+              const inFile = new Set(
+                (job.metadata?.filaments ?? []).filter(isFilamentUsed).map((entry) => entry.id),
+              );
+              const lost = copy.shown.filter((id) => !inFile.has(id));
+              const strange = [...inFile].filter((id) => !copy!.used.includes(id));
+              if (lost.length > 0 || strange.length > 0) {
+                // By the project's own numbers, which the person chose the filaments for.
+                const colours = lost.flatMap((id) => filaments[id - 1]?.colours ?? []).sort((a, b) => a - b);
+                throw new Failed(
+                  'colours_lost',
+                  lost.length > 0 ? colours.join(', ') : `filaments not asked for: ${strange.join(', ')}`,
+                );
+              }
+            }
             const app = record.origin === 'app';
             const byAdmin = !app || record.params.byAdmin === true;
             const replaces = app
-              ? replaceableByApp(record.requestId, record.fileId, byAdmin).map((open) => open.id)
+              ? replaceableByApp(record.requestId, record.fileId, record.plate, byAdmin).map(
+                  (open) => open.id,
+                )
               : replacesJobId === null
                 ? []
                 : [replacesJobId];
@@ -752,7 +974,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
               };
             };
             const added = queue.addReplacing(
-              { ...job, sliced: { fileId: record.fileId, by: byAdmin ? 'admin' : 'app' } },
+              {
+                ...job,
+                sliced: { fileId: record.fileId, plate: record.plate, by: byAdmin ? 'admin' : 'app' },
+              },
               replaces,
               {
                 onKept: () => {
@@ -769,6 +994,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           },
         });
       } catch (error) {
+        if (error instanceof Failed) throw error;
         const refused = refusalCodeOf(error);
         if (refused === 'already_released' || refused === 'sliced_by_admin') throw new Failed(refused);
         // A file the bridge's own parser refuses, or one over the upload limit: the result is no job.
@@ -804,22 +1030,35 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           });
         }
       }
-      const filament = queued.filaments.filter(isFilamentUsed)[0] ?? queued.filaments[0];
-      // A slicing through the app names no slot: the release pre-flight maps one by material and colour.
-      const target = record.params.target;
-      if (filament && target) {
+      // The slots a person chose, and for a project the slot a chosen spool is in now: with several filaments of one
+      // material the colours alone need not lead there. Any other – a material, a spool that is in no slot, the spool
+      // of an STL sliced through the app – the release pre-flight maps by material and colour.
+      const slotList = copy ? (options.slots()?.slots ?? []) : [];
+      const targets = filaments.map((entry) => entry.target ?? slotOfSpool(slotList, entry.filament.spoolId));
+      const inFile = queued.filaments.filter(isFilamentUsed);
+      const overrides = targets.flatMap((target, index) => {
+        const id = copy
+          ? inFile.find((entry) => entry.id === index + 1)?.id
+          : (inFile[0] ?? queued.filaments[0])?.id;
+        return target && id !== undefined ? [{ filament_id: id, target }] : [];
+      });
+      if (overrides.length > 0) {
         try {
-          const overrides = [{ filament_id: filament.id, target }];
           queued = queue.edit(queued.id, { filamentOverrides: overrides }, check);
+          if (copy) {
+            const stored = storedFilaments(filaments, Math.max(used, 0));
+            const given = stored.map((entry, index) => ({ ...entry, target: targets[index] ?? null }));
+            record = { ...record, params: { ...record.params, filaments: given } };
+          }
         } catch (err) {
           // The job exists: it keeps its pre-flight pending, and a person or the re-check runs it.
-          log.warn('The filament of a sliced job could not be given its slot', {
+          log.warn('The filaments of a sliced job could not be given their slots', {
             slicing: record.id,
             job_id: queued.id,
             err,
           });
         }
-      } else if (!target) {
+      } else {
         try {
           queued = queue.checkPreflight(queued.id, check);
         } catch (err) {
@@ -832,7 +1071,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       }
 
       const path = files.resolvePath(queued.filePath);
-      const figures = await figuresOf(queued);
+      const figures = await figuresOf(queued, filaments.length);
 
       // The job is in the queue: a bridge that is stopping does not wait for the preview, and the slicing still
       // ends `done` with its job (a row left `importing` would fail as interrupted at the next start).
@@ -885,11 +1124,13 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
             ? new Failed('interrupted')
             : error instanceof Failed
               ? error
-              : error instanceof AppRequestError
-                ? appFailure(error)
-                : error instanceof AppDownloadTooLargeError
-                  ? new Failed('model_too_large')
-                  : null;
+              : error instanceof ProjectError
+                ? new Failed(error.code, error.detail)
+                : error instanceof AppRequestError
+                  ? appFailure(error)
+                  : error instanceof AppDownloadTooLargeError
+                    ? new Failed('model_too_large')
+                    : null;
         const failure = failed?.failure ?? { code: 'internal' as const, detail: null, exitCode: null };
         if (failed) {
           log.warn('A slicing failed', {
@@ -897,6 +1138,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
             code: failure.code,
             exit_code: failure.exitCode,
             detail: failure.detail,
+            ...(error instanceof ProjectError && error.cause ? { err: error.cause } : {}),
           });
         } else {
           log.error('A slicing failed unexpectedly', { slicing: record.id, err: error });
@@ -923,7 +1165,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         save(record, {
           ...moved('done'),
           jobId: job.id,
-          result: await figuresOf(job),
+          result: await figuresOf(job, record.params.filaments?.length ?? 1),
           warnings: [...record.warnings, { code: 'no_preview', detail: null }],
         });
         log.info('A slicing cut off by a restart had its job already', {
@@ -952,6 +1194,82 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
     await prune();
   }
 
+  /** As many as the AMS has slots; the external holder takes part in a print of one filament only. */
+  function maxFilaments(): number {
+    const slots = options.slots()?.slots ?? [];
+    if (slots.length === 0) return SLICING_DEFAULT_FILAMENTS;
+    return Math.max(1, slots.filter((slot) => !slot.external).length);
+  }
+
+  /** The filament in a source: what is in the slot, the spool of the inventory, or a material by its name. */
+  function filamentOf(source: SlicingFilamentSource): SlotFilament {
+    if (source.kind === 'slot') {
+      const slot = options.slots()?.slots.find((entry) => sameTarget(entry, source.target));
+      if (!slot) throw conflict((m) => m.slicing.slotUnknown);
+      const filament = slotFilament(slot);
+      if (filament === 'empty') throw conflict((m) => m.slicing.slotEmpty);
+      if (filament === 'material_unknown') throw conflict((m) => m.slicing.slotMaterialUnknown);
+      return filament;
+    }
+    const spool = source.kind === 'spool' ? options.spool(source.spoolId) : null;
+    const filament =
+      source.kind === 'material'
+        ? materialFilament(source.material, source.colorHex)
+        : spool
+          ? spoolFilament(spool)
+          : 'material_unknown';
+    if (filament === 'material_unknown')
+      throw tagged(
+        notFound((m) => m.slicing.notFound),
+        'spool_unknown',
+      );
+    return filament;
+  }
+
+  /**
+   * The different filaments of a start, each with all the colours it was given to: the same slot, the same spool, or
+   * the same material in the same colour is one filament, so that nothing is purged between them. Refuses what no
+   * print can be.
+   */
+  function groupFilaments(input: BeginSlicing) {
+    const groups = new Map<
+      string,
+      { colours: number[] | null; filament: SlotFilament; target: FilamentTarget | null }
+    >();
+    for (const { colour, source } of input.filaments) {
+      const filament = filamentOf(source);
+      const target = source.kind === 'slot' ? source.target : null;
+      const key =
+        filament.spoolId !== null
+          ? `spool ${filament.spoolId}`
+          : target
+            ? JSON.stringify(target)
+            : `${filament.material} ${filament.colorHex}`;
+      const known = groups.get(key);
+      if (known) {
+        known.target ??= target;
+        if (colour !== null) known.colours?.push(colour);
+      } else groups.set(key, { colours: colour === null ? null : [colour], filament, target });
+    }
+    // In the order of the project's colours, so that its first colour is the first filament.
+    const found = [...groups.values()].sort(
+      (a, b) => Math.min(...(a.colours ?? [])) - Math.min(...(b.colours ?? [])),
+    );
+    if (new Set(found.map((entry) => entry.filament.material)).size > 1)
+      throw tagged(
+        refusal('materials_mixed', (m) => m.slicing.failures.materials_mixed),
+        'materials_mixed',
+      );
+    if (found.length > 1 && found.length > maxFilaments())
+      throw tagged(
+        refusal('too_many_filaments', (m) => m.slicing.failures.too_many_filaments),
+        'too_many_filaments',
+      );
+    if (found.length > 1 && found.some((entry) => entry.target?.kind === 'external'))
+      throw refusal('external_one_colour', (m) => m.slicing.externalOneColour);
+    return found;
+  }
+
   async function profiles(): Promise<SlicingProfileList> {
     const nozzle = options.nozzle();
     const known = nozzleOf(nozzle);
@@ -962,7 +1280,9 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       nozzle,
       machine: machine?.name ?? null,
       max_model_bytes: SLICING_MAX_MODEL_BYTES,
-      formats: [...SLICING_MODEL_FORMATS],
+      formats: ['stl'],
+      model_formats: [...SLICING_MODEL_FORMATS],
+      max_filaments: maxFilaments(),
       mock: slicer.kind === 'mock',
     };
   }
@@ -1041,34 +1361,12 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           'plate_unknown',
         );
       await options.freshSpools?.();
-      let filament: SlotFilament | 'empty' | 'material_unknown';
-      const source = input.filament;
-      if (source.kind === 'slot') {
-        const slot = options.slots()?.slots.find((entry) => sameTarget(entry, source.target));
-        if (!slot) throw conflict((m) => m.slicing.slotUnknown);
-        filament = slotFilament(slot);
-        if (filament === 'empty') throw conflict((m) => m.slicing.slotEmpty);
-        if (filament === 'material_unknown') throw conflict((m) => m.slicing.slotMaterialUnknown);
-      } else if (source.kind === 'spool') {
-        const spool = options.spool(source.spoolId);
-        filament = spool ? spoolFilament(spool) : 'material_unknown';
-        if (filament === 'material_unknown')
-          throw tagged(
-            notFound((m) => m.slicing.notFound),
-            'spool_unknown',
-          );
-      } else {
-        filament = materialFilament(source.material, source.colorHex);
-        if (filament === 'material_unknown')
-          throw tagged(
-            notFound((m) => m.slicing.notFound),
-            'spool_unknown',
-          );
-      }
+      const groups = groupFilaments(input);
+      const plate = input.plate ?? null;
       let replacesJobId: number | null;
       if (app) {
         // Looked at again when the job is added.
-        const open = replaceableByApp(input.requestId, input.fileId, input.byAdmin === true);
+        const open = replaceableByApp(input.requestId, input.fileId, plate, input.byAdmin === true);
         replacesJobId = open.at(-1)?.id ?? null;
       } else {
         // Only the job an earlier slicing of this very model became may be replaced – never a file somebody
@@ -1077,7 +1375,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         replacesJobId =
           input.replacesJobId != null &&
           jobExists(input.replacesJobId) &&
-          becameJob(input.replacesJobId, input.requestId, input.fileId)
+          becameJob(input.replacesJobId, input.requestId, input.fileId, plate)
             ? input.replacesJobId
             : null;
       }
@@ -1089,9 +1387,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           file: slicer.systemPresetsFile,
         });
       }
-      const filaments = planFilamentPresets({ filament, ids, library, nozzle, known });
-      // Never empty: the plan ends at a generic preset.
-      const choice = filaments.candidates[0] as FilamentChoice;
+      const filaments: PlannedFilament[] = groups.map((group) => ({
+        ...group,
+        ...planFilamentPresets({ filament: group.filament, ids, library, nozzle, known }),
+      }));
       // The checks above waited for files and the app: another start or the stop may have come meanwhile.
       if (closing)
         throw tagged(
@@ -1107,6 +1406,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         requestId: input.requestId,
         fileId: input.fileId,
         filename: null,
+        plate,
         status: 'fetching',
         statusSince: at,
         createdAt: at,
@@ -1114,14 +1414,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         params: {
           profile: { id: input.profileId, name: process.name },
           nozzle: { diameter_mm: nozzle.diameter, flow: nozzle.flow },
-          target: source.kind === 'slot' ? source.target : null,
-          spoolId: filament.spoolId,
-          filament: {
-            ...choice,
-            filament_id: filament.filamentId,
-            material: filament.material,
-            color_hex: filament.colorHex,
-          },
+          filaments: storedFilaments(filaments),
+          ...firstOf(filaments),
           // OrcaSlicer's own orientation takes the place of a turn.
           rotate: input.orient ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0, z: 0, ...input.rotate },
           orient: input.orient,
@@ -1153,8 +1447,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         nozzle: nozzle.diameter,
         nozzle_flow: nozzle.flow,
         machine_preset: machine.name,
-        filament_preset: choice.preset,
-        preset_source: choice.preset_source,
+        plate: record.plate,
+        filaments: filaments.length,
+        filament_preset: record.params.filament?.preset,
+        preset_source: record.params.filament?.preset_source,
         filament_presets_known: known.size,
       });
       const stop: Stop = { abort: new AbortController(), unwanted: false };
@@ -1162,12 +1458,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         machine,
         machines: machineNames(library, machine),
         process,
-        filament,
         ids,
-        candidates: filaments.candidates,
-        wanted: filaments.wanted,
-        unverified: filaments.unverified,
-        skipped: filaments.skipped,
+        filaments,
       };
       const done = run(record, plan, stop).finally(() => {
         if (current?.id === record.id) current = null;
@@ -1205,7 +1497,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         requestId: input.request_id,
         fileId: input.file_id,
         profileId: input.profile_id,
-        filament: { kind: 'slot', target: input.target },
+        plate: input.plate ?? null,
+        filaments: input.filaments
+          ? input.filaments.map(({ colour, filament }) => ({ colour, source: sourceOf(filament) }))
+          : [{ colour: null, source: { kind: 'slot', target: input.target! } }],
         rotate: input.rotate,
         orient: input.orient,
         replacesJobId: input.replaces_job_id ?? null,
@@ -1246,6 +1541,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         nozzle: nozzle ? { diameter_mm: nozzle.diameter, flow: nozzle.flow } : null,
         plate_type: plateType ?? null,
         max_model_bytes: list.max_model_bytes,
+        model_formats: list.model_formats,
+        max_filaments: list.max_filaments,
         mock: list.mock,
         profiles:
           reason === null

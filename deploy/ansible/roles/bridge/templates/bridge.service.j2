@@ -26,6 +26,9 @@ RestartMaxDelaySec=60
 SyslogIdentifier={{ bridge_service }}
 UMask=0027
 MemoryMax={{ bridge_memory_max }}
+# A stranger's project is read in a process of its own (src/services/slicing/project/process.ts), which offers itself
+# to the kernel first when the memory runs out: only it goes then. The default, stop, would end the bridge with it.
+OOMPolicy=continue
 TasksMax=256
 
 # Hardening. Read-only everywhere except the data folder; no privileges, no devices, no kernel knobs.

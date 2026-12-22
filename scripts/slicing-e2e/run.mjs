@@ -47,13 +47,14 @@ const check = (what, ok, seen) => {
   if (!ok) problems.push(`${what}${seen === undefined ? '' : ` – saw ${JSON.stringify(seen)}`}`);
 };
 /** The admin slices the same model in the bridge's own slicing view, in place of the job it showed there. */
-const adminSlices = (person, replaces) =>
+const adminSlices = (person, replaces, plate) =>
   bridge.call('POST', '/api/slicings', {
     request_id: person.request,
     file_id: person.file,
     profile_id: w.profile,
     target: { kind: 'ams', unit: 0, slot: 1 },
     ...(replaces === undefined ? {} : { replaces_job_id: replaces }),
+    ...(plate === undefined ? {} : { plate }),
   });
 const scenarios = [];
 const met = (gate) =>
@@ -697,6 +698,77 @@ scenario(
   },
   { onlyNewBridge: true },
 );
+
+const BLACK = { kind: 'spool', spool_id: 7 };
+const RED = { kind: 'material', material: 'PETG', color_hex: '#FF0000' };
+
+scenario('9a', 'a project in two colours: a filament for each, the preview and the job', async () => {
+  const a = await w.friend();
+  await w.project(a, 'two-colours.3mf');
+  const filaments = [
+    { colour: 1, filament: BLACK },
+    { colour: 2, filament: RED },
+  ];
+  const id = await w.slice(a, { filaments });
+  const row = await w.reach(a, id, 'done', 'failed');
+  check('done with a job', row.status === 'done' && row.job_id !== null, row);
+  const used = row.filaments ?? row.result?.filaments ?? [];
+  check('both filaments by their colours', used.map((f) => f.colours?.join()).join('|') === '1|2', used);
+  check('the spool and the material', used[0]?.spool_id === 7 && used[1]?.color_hex === '#FF0000', used);
+  check(
+    'grams, some of them purged',
+    used.every((f) => f.grams > 0 && f.purged_grams > 0),
+    used,
+  );
+  const preview = await a.call('GET', `/api/slicing/${id}/preview`);
+  const head = preview.status === 200 ? gunzipSync(preview.body).subarray(0, 3).toString() : preview.status;
+  check('the preview opens', head === 'BLP', head);
+  const job = await bridge.ok('GET', `/api/jobs/${row.job_id}`);
+  check('two filaments in the job', job.filaments?.length === 2, job.filaments);
+});
+
+scenario('9b', 'two plates of a project beside each other; one sliced again, one discarded', async () => {
+  const a = await w.friend();
+  await w.project(a, 'plates.3mf');
+  const missing = await w.ask(a);
+  if (missing.status === 202) {
+    const row = await w.reach(a, missing.body.id, 'done', 'failed');
+    check('no plate named: plate_missing', row.error?.code === 'plate_missing', row);
+  } else w.note = `no plate named: ${missing.status}`;
+  const one = await w.reach(a, await w.slice(a, { plate: 1 }), 'done', 'failed');
+  const firstTwo = await w.slice(a, { plate: 2 });
+  const two = await w.reach(a, firstTwo, 'done', 'failed');
+  const ids = () =>
+    w
+      .openJobs(a.request)
+      .map((j) => j.id)
+      .sort((x, y) => x - y)
+      .join();
+  check('a job for each plate', ids() === `${one.job_id},${two.job_id}`, [ids(), one.error, two.error]);
+  const again = await w.reach(a, await w.slice(a, { plate: 2 }), 'done', 'failed');
+  check('only plate 2 is replaced', ids() === `${one.job_id},${again.job_id}`, [ids(), again.error]);
+  check('its first result is superseded', w.row(firstTwo).superseded === 1);
+  check('the one of plate 1 is not', w.row(one.id).superseded === 0);
+  check('200', (await w.discard(a, one.id)).status === 200);
+  await until('the job of plate 1 goes', () => ids() === String(again.job_id), { ms: 40_000 });
+});
+
+scenario('9c', 'an admin’s job of plate 1: the friend gets plate 2, and plate 1 is refused', async () => {
+  const a = await w.friend();
+  await w.project(a, 'plates.3mf');
+  const res = await adminSlices(a, undefined, 1);
+  check('the admin slices', res.status < 300, res);
+  const his = await until('the admin’s job', () => w.openJobs(a.request)[0], { ms: 40_000 });
+  await until('ended', () => bridge.rows('SELECT id FROM slicings WHERE ended_at IS NULL').length === 0);
+  const two = await w.reach(a, await w.slice(a, { plate: 2 }), 'done', 'failed');
+  check('plate 2 is done', two.status === 'done', two.error);
+  const asked = await w.ask(a, { plate: 1 });
+  const row = asked.status === 202 ? await w.reach(a, asked.body.id, 'done', 'failed') : null;
+  w.note = row ? `202, then ${row.status} ${row.error?.code}` : `refused by the app: ${asked.status}`;
+  check('plate 1 is refused', asked.status === 409 || row?.error?.code === 'sliced_by_admin', [asked, row]);
+  const open = w.openJobs(a.request).map((j) => j.id);
+  check('both jobs stay', open.length === 2 && open.includes(his.id) && open.includes(two.job_id), open);
+});
 
 const wanted = args.only?.split(',');
 const list = scenarios.filter((s) =>

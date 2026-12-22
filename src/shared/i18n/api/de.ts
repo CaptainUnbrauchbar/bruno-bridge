@@ -418,13 +418,14 @@ export const de = {
     importing:
       'Das Modell ist schon geslict, der Auftrag wird gerade angelegt. Abbrechen geht nicht mehr: Lösche stattdessen den Auftrag.',
     stopping: 'Die Bridge wird beendet.',
+    externalOneColour: 'Der externe Spulenhalter geht nur für einen Druck in einer Farbe.',
     failures: {
       app_unreachable:
         'Die Bridge konnte das Modell nicht aus der App holen: Die App ist nicht erreichbar oder nimmt das Token der Bridge nicht an.',
       model_not_found:
         'Die App hat zu dieser Druckanfrage keine solche Modelldatei – oder sie ist zu alt, um der Bridge Modelldateien zu geben.',
       model_not_stl:
-        'Auf dem Server lassen sich nur STL-Dateien slicen. Slice andere Dateien in OrcaSlicer am Desktop.',
+        'Auf dem Server lassen sich nur STL-Dateien und 3MF-Projekte aus Bambu Studio oder OrcaSlicer slicen. Slice andere Dateien in OrcaSlicer am Desktop.',
       model_too_large: (maxMb: string) =>
         `Die Modelldatei ist größer als ${maxMb} MB. Slice sie in OrcaSlicer am Desktop.`,
       model_invalid: 'Die Modelldatei ist keine lesbare STL-Datei.',
@@ -465,6 +466,25 @@ export const de = {
       plate_unknown:
         'Am Drucker ist keine Druckplatte eingestellt, deshalb kann gerade nichts gesliced werden. Frag den Admin.',
       queue_full: 'Zu viele Modelle warten auf den Slicer. Versuch es in ein paar Minuten noch einmal.',
+      project_invalid: 'Diese Datei ist kein lesbares 3MF-Projekt aus Bambu Studio oder OrcaSlicer.',
+      project_unsupported:
+        'Dieses 3MF-Projekt enthält etwas, das der Server so nicht slicen kann. Slice es in OrcaSlicer am Desktop.',
+      project_sliced:
+        'Diese Datei ist schon geslict, für einen bestimmten Drucker und ein bestimmtes Filament. Bitte den Admin, sie in die Warteschlange hochzuladen, oder wähl das ungeslicte Projekt.',
+      project_too_large:
+        'Dieses 3MF-Projekt ist ausgepackt zu groß für den Server. Slice es in OrcaSlicer am Desktop.',
+      plate_missing: 'Dieses Projekt hat mehrere Platten. Wähl die, die geslict werden soll.',
+      plate_unknown_in_project:
+        'Diese Platte gibt es in dem Projekt nicht, oder es liegt nichts darauf. Wähl eine andere.',
+      colours_missing:
+        'Nicht jede Farbe dieser Platte hat ein Filament. Wähl für jede eines oder druck alles in einer Farbe.',
+      materials_mixed: 'Alle Filamente eines Drucks müssen aus demselben Material sein.',
+      too_many_filaments:
+        'Dieser Druck hat mehr Filamente, als das AMS Fächer hat. Gib mehreren Farben dasselbe Filament.',
+      colours_lost: (colours: string | null) =>
+        colours === null
+          ? 'Das geslicte Ergebnis benutzt nicht genau die gewählten Filamente, deshalb kam es nicht in die Warteschlange: Eine Farbe wäre in einer anderen gedruckt worden. Wähl die Farben neu oder druck alles in einer Farbe.'
+          : `Von Farbe ${colours} des Projekts ist im geslicten Ergebnis nichts übrig, deshalb kam es nicht in die Warteschlange. Die bemalte Stelle ist zu klein zum Drucken, oder das Teil steckt in einem anderen. Wähl dafür dasselbe Filament wie für die Farbe daneben.`,
     },
     warnings: {
       filament_preset_fallback: (preset: string, used: string) =>
@@ -474,6 +494,10 @@ export const de = {
       slicer_warning: (text: string) => `OrcaSlicer warnt: ${text}`,
       no_preview:
         'Die Vorschau des Ergebnisses ließ sich nicht erzeugen. Der Auftrag selbst ist davon nicht betroffen.',
+      objects_set_down:
+        'Ein Objekt dieses Projekts stand nicht auf der Platte: Es schwebte darüber oder ragte nach unten hinaus. Es wurde auf die Platte gesetzt. Prüf die Vorschau vor dem Druck.',
+      objects_arranged:
+        'Die Objekte liegen anders als im Projekt: Die Anordnung passt nicht auf die Platte oder ließ dem Reinigungsturm keinen Platz.',
       replaced_job_kept: {
         released:
           'Das frühere Ergebnis wurde nicht ersetzt: Sein Auftrag wurde inzwischen zum Druck freigegeben. Der neue Auftrag steht daneben in der Warteschlange.',

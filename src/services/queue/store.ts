@@ -52,8 +52,11 @@ export const EMPTY_JOB_METADATA: JobMetadata = {
   objects: [],
 };
 
-/** The model a job was sliced from on the server: the app's model file, and whose slicing it was (migration 0026). */
-export type SlicedFrom = { fileId: number; by: SlicingOrigin };
+/**
+ * The model a job was sliced from on the server: the app's model file, the plate of a 3MF project (`null`: an STL, or a
+ * job from before the plates), and whose slicing it was (migrations 0026 and 0028).
+ */
+export type SlicedFrom = { fileId: number; plate: number | null; by: SlicingOrigin };
 
 export type JobRecord = QueueJob &
   JobMetadata & {
@@ -130,6 +133,7 @@ type JobRow = {
   outcome: PrintOutcome | null;
   requeued_from: number | null;
   sliced_file_id: number | null;
+  sliced_plate: number | null;
   sliced_by: SlicingOrigin | null;
   thumbnail_path: string | null;
   estimated_time_s: number | null;
@@ -265,7 +269,7 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
     sliced:
       row.sliced_file_id === null || row.sliced_by === null
         ? null
-        : { fileId: row.sliced_file_id, by: row.sliced_by },
+        : { fileId: row.sliced_file_id, plate: row.sliced_plate, by: row.sliced_by },
     thumbnailPath: row.thumbnail_path,
     estimatedTimeSeconds: row.estimated_time_s,
     weightGrams: row.weight_grams,
@@ -316,9 +320,9 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
     `INSERT INTO jobs (request_id, filename, file_path, plate, status, queue_position, requeued_from,
                        thumbnail_path, estimated_time_s, weight_grams, plate_type, nozzle_diameter, nozzle_flow,
                        printer_model_id, printer_model, md5, filaments_json, objects_json,
-                       sliced_file_id, sliced_by, created_at, updated_at)
+                       sliced_file_id, sliced_plate, sliced_by, created_at, updated_at)
      VALUES (?, ?, ?, ?, 'QUEUED', (SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs), ?,
-             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     fields.requestId,
     fields.filename,
     fields.filePath,
@@ -336,6 +340,7 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
     meta.filaments.length > 0 ? JSON.stringify(meta.filaments) : null,
     meta.objects.length > 0 ? JSON.stringify(meta.objects) : null,
     fields.sliced?.fileId ?? null,
+    fields.sliced?.plate ?? null,
     fields.sliced?.by ?? null,
     now,
     now,

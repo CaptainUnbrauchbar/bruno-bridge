@@ -527,16 +527,19 @@ when they need it. Read the section of the area you change; keep it current in t
     `.gitattributes` or `README.md` silently). Changed files through a temporary file and a rename, deleted ones
     removed, empty folders too. Nothing else writes there.
   - **`/var/lib/bruno-slicer/work/<id>/`** (`<id>` matches `^[a-z0-9-]{8,64}$`): one folder per slicing; the work
-    folder is `bruno`'s, group `bruno-slicer`, setgid. The bridge writes `in/` (`model.stl`, at most 256 MiB –
-    STL only, a 3MF is refused because it could carry project settings such as `post_process` –, `job.json`,
-    optionally `filament.json`) and deletes the folder when it is done; the slicing writes `out/` and
+    folder is `bruno`'s, group `bruno-slicer`, setgid. The bridge writes `in/` (`model.stl`, or
+    `model.3mf`, the clean copy of a project that the bridge writes itself, at most 256 MiB; `job.json`; optionally
+    `filament.json`, for a project `filament-1.json`, …) and deletes the folder when it is done; the slicing writes `out/` and
     hands it to the folder's owner at the end: `model.gcode.3mf`, `plate_1.gcode`, `plate_1.statistics.json`,
     `result.json` (OrcaSlicer's), `run.log` (OrcaSlicer's output, systemd-run's summary with the time and the memory
     peak, and the wrapper's own lines, marked `[slice]`) and `exit_code`.
   - **`job.json`**: `{"model": "model.stl", "machine": "<preset>", "process": "<preset>", "filament": "<preset>",
     "rotate": {"x": 0, "y": 0, "z": 0}, "orient": false, "bed_type": "Textured PEI Plate", "thumbnails": true,
     "filament_colour": "#RRGGBB"}`; the first four are required, the others have these defaults (no colour: the 3MF
-    says the filament preset's own). A `<preset>` is a path below the type folder, `[<folder>/…]<name>.json`: a plain
+    says the filament preset's own). **For several filaments** `filaments` (1 to 16 presets, each once; a place is the
+    filament number of the project) with `filament_colours` (`#RRGGBB` for each) stand in place of `filament` and
+    `filament_colour`; `"arrange": false` leaves the objects where the project has them. A wrapper from before
+    2026-12-22 refuses these keys: roll the role out before the bridge. An STL's `job.json` is as it was. A `<preset>` is a path below the type folder, `[<folder>/…]<name>.json`: a plain
     name is looked up in `in/`, then `base/<type>/`, then `profiles/<type>/`; one with a folder (such as
     `base/My PLA.json`, a filament made with "Create filament") in `base/` and `profiles/` only. The preset must be a
     JSON object with `name`, `version` (without it OrcaSlicer skips the preset silently) and `from` (`"User"` for a
@@ -565,7 +568,7 @@ when they need it. Read the section of the area you change; keep it current in t
   - **The wrapper** `/usr/local/lib/bruno-slicer/slice <id>` (Python, root's; `roles/orcaslicer/files/slice`, tests
     in `roles/orcaslicer/tests/`) is the unit's only command. It composes the data folder `work/<id>/datadir`: the
     system bundles (`BBL.opc`, `OrcaFilamentLibrary.opc`, `Custom.opc`) in `system/`, and in `user/default/<type>/`
-    the profiles (subfolders kept), then the base presets, then the job's three presets (a later one wins over an
+    the profiles (subfolders kept), then the base presets, then the job's presets (a later one wins over an
     earlier one of the same path; files that are no JSON object are left out). **`post_process` is emptied in every
     copy** (the desktop's presets may name local scripts; 2.5.4 runs none when it slices to a 3MF, but the path
     would land in the 3MF; the originals stay as they are). It copies the model to `datadir/input/` in the kernel (descriptor to descriptor, never into its memory; the
@@ -576,7 +579,8 @@ when they need it. Read the section of the area you change; keep it current in t
     limit only pushes OrcaSlicer into the server's swap – with 48M it ran nine times as long instead of ending; with
     it systemd ends the run as `oom-kill`, which the bridge reads as `too_complex`), `CPUWeight` 20, `IOWeight` 20, `Nice`
     10, `RuntimeMaxSec` 900, inside `xvfb-run` when `thumbnails` is true (Mesa's software OpenGL), with the flags of
-    spike D: `--orient 0|1 --arrange 1 --ensure-on-bed --rotate-x X --rotate-y Y --rotate Z [--filament-colour C]
+    spike D (`model.3mf`: `--slice 1 --allow-newer-file`, `--arrange 0` when told so, and the filament presets and
+    colours joined with `;`): `--orient 0|1 --arrange 1 --ensure-on-bed --rotate-x X --rotate-y Y --rotate Z [--filament-colour C]
     --curr-bed-type <bed> --slice 0 --export-statistics --export-3mf model.gcode.3mf`. It reads nothing outside
     `base/`, `profiles/`, the OrcaSlicer install and `work/<id>/`, and opens what lies in `work/<id>` (the bridge's)
     through directory descriptors without following links. At the end it removes `datadir/`.
@@ -3438,7 +3442,7 @@ when they need it. Read the section of the area you change; keep it current in t
   preview a BLP file of 109 KB, the work folder empty afterwards; see "Open" for what that run found): the bridge
   turns one STL of a print request in the app into an
   ordinary job of the queue, for the slicing view of the app (AP-61). The limits are the owner's
-  (`../docs/DECISIONS.md`, "Slicing on the server"): one STL, one filament, one plate, the existing profiles, turning
+  (`../docs/DECISIONS.md`, "Slicing on the server"): one model, the existing profiles, turning
   only. Three things hold whatever is added: **the result goes the way of every upload** (`queueSavedThreeMf`: on
   hold, pre-flight pending; then `queue.edit` gives the one filament its slot and runs the release pre-flight) and
   nothing here releases or starts a job or touches the plate; **one slicing at a time**; and the bridge **writes only
@@ -3731,6 +3735,85 @@ when they need it. Read the section of the area you change; keep it current in t
     key: the job may be deleted, and the API then shows `job_id: null`) and the preview's path; a partial unique
     index holds it to one slicing under way. The bridge keeps the **20 latest ended** slicings; older rows go with
     their previews, the jobs stay.
+  - **3MF projects** (to-do `slicing-3mf-projects`; the design is `docs/SLICING_3MF.md` of the main repository;
+    `src/services/slicing/project/`): an unsliced project of Bambu Studio or OrcaSlicer, one plate per slicing. **The
+    stranger's file never reaches OrcaSlicer.** The bridge fetches it as `project.3mf` beside `in/`, reads it twice as
+    a stream (`archive.ts` on `yauzl`, `xml.ts`, `read.ts`) and writes a clean copy `in/model.3mf` (`copy.ts`): the
+    meshes of the plate, the kinds of their parts (normal, cut-out, modifier, support blocker and enforcer), their
+    places and their filaments, every element and number written anew – no name, setting, script or picture. The
+    original is deleted before the slicer starts. A modifier's own settings are not taken over.
+    - **A process of its own** (`process.ts`, its entry `main.ts`) does the reading and writing, so that no file can
+      hold up or end the bridge: one at a time, a heap of 192 MB, three minutes, none of the bridge's environment, a
+      lower priority (nice 10), and the first the kernel ends when the unit's memory runs out (`oom_score_adj`, and
+      `OOMPolicy=continue` in the unit). Too much time or memory is `project_too_large`, any other crash
+      `project_invalid` with its cause in the log; a cancel or the bridge's stop kills it at once, and it ends by itself
+      when the bridge is gone. No worker thread: Node ends the whole process for some ways of running out of memory in
+      one (4 of 10 tried).
+    - **Limits** (`PROJECT_LIMITS`, checked on the archive's directory before anything is unpacked): 2000 entries, names
+      of 255 characters, 400 MB unpacked, 4 MB per config; no encrypted entry, no path outside, no name twice, no
+      DOCTYPE or CDATA; an XML element of 256 KiB with 64 attributes, a painted value of 64 Ki digits; over the whole
+      project 5000 parts, 20,000 objects and components, 8 levels of them, and 50,000 parts times their places on the
+      plates; at most twice the unpacked limit read for the copy, 256 MiB written. Only what a plate uses is looked up.
+      `test/slicing/project/hostile.test.ts` has a file for each, and `test/slicing/entry.test.ts` asks the running
+      bridge while it reads the worst.
+    - **What is said against the settings:** a part entry of `model_settings.config` that matches no part of the model
+      is `project_invalid` (a cut-out would be printed filled); the file is found in any case, and two of it are
+      refused. An object without a triangle is left out; a plate with nothing left is refused.
+    - **Objects one on the other:** in a plain 3MF (no `model_settings.config`), when one item floats above the lowest
+      or a tilted one's height cannot be told, all items become one object with several parts, as the desktop slicers
+      offer; items that all stand at one height stay objects of their own. In a project with settings each object stays
+      its own. OrcaSlicer 2.5.4 prints none in the air (it sets it down, or ends with -100), so an object above or
+      below the bed is set onto it and the slicing says so (`objects_set_down`).
+    - **Turning:** the copy of a single object holds the whole turn, its author's and then the person's (about x, y, z),
+      in its vertices; `job.json` has no angles. OrcaSlicer 2.5.4 applies `--rotate-x/-y/--rotate` before the item's
+      own transform and adds them to the angles a part already has, and `--orient` lays such an object down askew. Only
+      a mirroring stays as the part's transform, so that triangles, painting and painted supports keep their sides.
+    - **PrusaSlicer** keeps its volumes as ranges of one mesh and says in its own settings what they are. A project
+      without a special one is read as a plain 3MF; with a cut-out, a modifier, a support part, painting or several
+      extruders it is refused (`project_unsupported`): it would be printed wrong without a word.
+    - **Painting** (`paint.ts`): `paint_color` is a tree of hex digits read from its end – the lower two bits of a
+      digit are the divided sides (0: a whole piece), the upper two then its colour, 3 meaning "3 plus the next
+      digit". It is written anew with the slicing's filament numbers. A value the bridge cannot read makes the plate
+      use every colour of the project, and it can be printed in one filament only. Painting counts on normal parts.
+      Painted supports and seams go along unchanged.
+    - **Several filaments:** a filament per colour of the plate (`filaments` of the start); the same slot, spool or
+      material and colour for two colours is one filament. All of one material, at most as many as the AMS has slots,
+      never the external holder beside another. Each has its own preset (`in/filament-1.json`, …), and all go on to
+      their next candidate together when OrcaSlicer cannot load one, as it does not say which. A chosen slot, or the
+      slot a chosen spool is in when the result is imported, becomes the job's override; the rest is mapped by the
+      release pre-flight.
+    - **What OrcaSlicer 2.5.4 does without a word, found in trials on 2026-12-22, and what the bridge does about it:**
+      a colour without a filament is printed in the first one, so after every run each colour that must be visible has
+      to be among the result's filaments and nothing else may be (`colours_lost`; a colour only a modifier or a part
+      painted all over has may be missing). A speck of paint
+      or a hidden part gives this too: the detail names the project's colours, and the text the way out, the same
+      filament as the colour beside it. An object beside the bed is left out, so the result must have as many
+      objects as the plate (`does_not_fit`). An object with a single part takes the colour of the object, not of the
+      part: the copy says it on both. A project that names no printer is taken as made for a bed of 200 mm and moved to
+      the middle of the P2S's: the copy is centred at 100 mm. A mesh far from its origin is lost from the lists: meshes
+      and objects are written around their middles.
+    - **Arrangement:** the author's stays when it fits the bed (with several filaments: 200 mm, so that OrcaSlicer can
+      still arrange), a single object goes to the middle. When the prime tower collides with the author's arrangement
+      (-101) the bridge slices once more and OrcaSlicer arranges; when it finds no room for a single wide object beside
+      the tower (-21), once more with the object in the middle and the tower in a corner. Several objects that OrcaSlicer
+      arranged are said as a warning (`objects_arranged`).
+    - **Figures** per filament from `plate_1.statistics.json`: `grams`, and `purged_grams` of them (purging and prime
+      tower), and `filament_changes`. The preview shows the filament of every path.
+    - **Purging:** a job with several filaments is sliced with `--flush-multiplier 1` (`FLUSH_MULTIPLIER` in the wrapper
+      `slice`), because OrcaSlicer's command line takes only 0.3 of the volumes it works out of the colours. Grams and
+      time are those of that run.
+    - **Example projects** (`src/shared/example-projects.ts`): made up, the same file in the app's repository; a test
+      in each compares the SHA-256 over all of them. `node scripts/write-example-projects.mjs <folder>` writes them.
+      The mock slicer slices them with plates, colours, changes and purged grams.
+    - **Trial on the server** (`node --no-warnings scripts/slicer-trial/run.mjs <ssh target>`, by hand, not while the
+      printer prints): the checkout's clean copy and wrapper in a folder of their own beside the installed ones, removed
+      afterwards. On the N150 (2026-12-22) a made-up column of 1,502,394 triangles (19 MB, two colours, a cut-out) took
+      9 s and 114 MB for the clean copy, 21 s and 1.3 GB for OrcaSlicer; a small part in two colours 1.3 s and 0.3 GB.
+      With `--read <folder>` it also reads the projects there in a unit with the limits and the hardening of the
+      bridge's own (this checkout's template), and once in one too small. 14 files made to hold the bridge up
+      (2026-12-22): the reading process took at most 146 MB, the unit 171 MB of its 768, and the process in the bridge's
+      place stood still for at most 10 ms; the largest allowed file (390 MB unpacked) took 27 s. In a unit of 68 MB the
+      kernel ended the reading process only.
   - **Slicing for users** (to-do `slicing-for-users`; `docs/SLICING_CHANNEL.md` of the main repository, the contract;
     `src/services/slicing/app.ts`, shapes in `src/shared/slicing-channel.ts`; migration `0025_slicing_origin.sql`):
     a person with the app's permission `slicing.own` slices their own request through the app, which asks over the
@@ -3741,12 +3824,14 @@ when they need it. Read the section of the area you change; keep it current in t
     filament of a spool of the app** (`spoolFilament`, read fresh from the copy) or of a material
     (`materialFilament`), **no slot** (`target: null`: the job's release pre-flight runs at once and maps a slot by
     material and colour; a spool not loaded keeps it blocked until it is), **only the server's presets**
-    (`server:…`), and **never a second job** of the same request and file: the bridge looks for the open jobs of
+    (`server:…`), and **never a second job** of the same request, file and plate: the bridge looks for the open jobs of
     the model itself (`openJobsOf`, by what the jobs were sliced from, whoever sliced them and whatever
     `replaces_job_id` says), at the start and again when it adds the new job (`replaceableByApp`) – a person's on hold
     are replaced, released or printing they refuse the slicing (`already_released`), and **one that came from an
     admin's slicing always refuses it** (`sliced_by_admin`), however far that job is; an admin's slicing may replace
     either, also one an admin started through the app (`by_admin` of `slicing.start`). **A job knows what it was sliced from** (`jobs.sliced_file_id`, `jobs.sliced_by`, migration 0026;
+    for a 3MF project also the plate, `jobs.sliced_plate`, migration 0028, so that every rule here counts per plate – a
+    job without one is the only one of its file;
     `JobRecord.sliced`), and one queued again keeps it: neither the ended job (`requeued_from` is empty once that is
     deleted) nor the slicing's row need be there any more. An admin's start never waits behind the line, only behind
     the one that runs: it is still refused then (409), but behind a slicing through the app the line holds back for it

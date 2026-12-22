@@ -11,11 +11,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { zipArchive } from '../../src/adapters/slicer/zip.ts';
 import { SPOOL_FRESH_MAX_AGE_MS } from '../../src/services/spools/service.ts';
 import { boxStl } from '../../src/services/slicing/stl.ts';
+import { exampleProject } from '../../src/shared/example-projects.ts';
 
 const REQUEST = 17;
 const FILE = 3;
+const PROJECT_FILE = 4;
+const PROJECT = Buffer.from(exampleProject('two-colours.3mf'));
 const SPOOL = 7;
 const MODEL = boxStl([20, 20, 10]);
 const APP_TOKEN = `pq_${'a'.repeat(43)}`;
@@ -30,6 +34,60 @@ const SPOOL_ITEM = {
   updated_at: '2026-12-20T10:00:00Z',
   slicer_preset: null,
 };
+
+/** Projects that once held the bridge up for seconds to a minute, or took hundreds of megabytes. */
+const HOSTILE = (() => {
+  const rels =
+    '<Relationships><Relationship Target="/m.model" ' +
+    'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
+  const mesh = (id: number, paint = '') =>
+    `<object id="${id}"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="9" y="0" z="0"/><vertex x="0" y="9" z="0"/>` +
+    `<vertex x="0" y="0" z="9"/></vertices><triangles><triangle v1="0" v2="2" v3="1"${paint}/></triangles></mesh></object>`;
+  const project = (objects: string, items: string, names: string[] = []) =>
+    zipArchive([
+      { name: '_rels/.rels', data: rels },
+      {
+        name: 'm.model',
+        data: `<model><resources>${objects}</resources><build>${items}</build></model>`,
+      },
+      ...names.map((name) => ({ name, data: '' })),
+    ]);
+  const ids = Array.from({ length: 2400 }, (_, index) => index + 1);
+  const parts = ids.map((id) => `<component objectid="${id}"/>`).join('');
+  const divided = (levels: number): string => (levels === 0 ? '4' : `${divided(levels - 1).repeat(4)}3`);
+  return [
+    [
+      'project_invalid',
+      project(
+        mesh(1),
+        '<item objectid="1"/>',
+        ids.slice(0, 20).map((id) => `Metadata/${id}${'slic'.repeat(15_000)}`),
+      ),
+    ],
+    [
+      'project_unsupported',
+      project(
+        `${ids.map((id) => mesh(id)).join('')}<object id="9000"><components>${parts}</components></object>`,
+        '<item objectid="9000"/>'.repeat(5000),
+      ),
+    ],
+    [
+      'project_unsupported',
+      project(
+        mesh(1) +
+          ids
+            .slice(1)
+            .map(
+              (id) =>
+                `<object id="${id}"><components>${'<component objectid="1"/>'.repeat(2000)}</components></object>`,
+            )
+            .join(''),
+        '<item objectid="1"/>',
+      ),
+    ],
+    ['project_invalid', project(mesh(1, ` paint_color="${divided(10)}"`), '<item objectid="1"/>')],
+  ].map(([code, data], index) => ({ id: 90 + index, code: code as string, data: data as Buffer }));
+})();
 
 let server: Server;
 let wss: WebSocketServer;
@@ -96,7 +154,22 @@ beforeEach(async () => {
       }
       if (url.pathname === `/api/admin/inventory/items/${SPOOL}`) return answer(200, SPOOL_ITEM);
       if (url.pathname === files)
-        return answer(200, { files: [{ id: FILE, filename: 'clip.stl', size: MODEL.length }] });
+        return answer(200, {
+          files: [
+            { id: FILE, filename: 'clip.stl', size: MODEL.length },
+            { id: PROJECT_FILE, filename: 'clip.3mf', size: PROJECT.length },
+            ...HOSTILE.map(({ id, data }) => ({ id, filename: 'evil.3mf', size: data.length })),
+          ],
+        });
+      if (url.pathname === `${files}/${PROJECT_FILE}`) {
+        res.writeHead(200, { 'Content-Type': 'model/3mf', 'Content-Length': PROJECT.length });
+        return res.end(PROJECT);
+      }
+      const hostile = HOSTILE.find(({ id }) => url.pathname === `${files}/${id}`);
+      if (hostile) {
+        res.writeHead(200, { 'Content-Type': 'model/3mf', 'Content-Length': hostile.data.length });
+        return res.end(hostile.data);
+      }
       if (url.pathname === `${files}/${FILE}`) {
         asked.model += 1;
         await hold.model;
@@ -170,7 +243,7 @@ const ID_B = '6c1f0a9e-6c1d-4b8e-9a51-0f2c3d4e5f61';
 const headers = { Authorization: `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' };
 
 const tell = (message: Record<string, unknown>) => socket!.send(JSON.stringify(message));
-const start = (id: string, profile: string) =>
+const start = (id: string, profile: string, more: Record<string, unknown> = {}) =>
   tell({
     type: 'slicing.start',
     slicing_id: id,
@@ -182,6 +255,7 @@ const start = (id: string, profile: string) =>
     orient: false,
     replaces_job_id: null,
     user_id: 2,
+    ...more,
   });
 const endOf = (id: string) =>
   events.find((event) => event.type === 'slicing_ended' && event.data.app_slicing_id === id)?.data;
@@ -236,6 +310,68 @@ describe('the bridge as it starts', () => {
     expect(ended.job_id).toEqual(expect.any(Number));
     expect(previews).toEqual([{ path: `/api/bridge/slicings/${ID_A}/preview`, bytes: expect.any(Number) }]);
   }, 45_000);
+
+  it('slices a 3MF project in two colours into one job, beside the job of the STL', async () => {
+    const profile = await ready();
+    const catalog = messages.find((m) => m.type === 'slicing.catalog' && m.available === true);
+    expect(catalog).toMatchObject({ model_formats: ['stl', '3mf'], max_filaments: expect.any(Number) });
+    start(ID_A, profile);
+    const stl = await until(() => endOf(ID_A), 'the end of the STL');
+    start(ID_B, profile, {
+      file_id: PROJECT_FILE,
+      plate: 1,
+      filament: null,
+      filaments: [
+        { colour: 1, filament: { kind: 'spool', spool_id: SPOOL } },
+        { colour: 2, filament: { kind: 'material', material: 'PETG', color_hex: '#0000FF' } },
+      ],
+    });
+
+    const ended = await until(() => endOf(ID_B), 'the end of the project');
+    expect(ended).toMatchObject({
+      status: 'done',
+      error: null,
+      plate: 1,
+      filaments: [
+        { colours: [1], material: 'PETG', color_hex: '#FF8800', spool_id: SPOOL },
+        { colours: [2], material: 'PETG', color_hex: '#0000FF', spool_id: null },
+      ],
+      filament_changes: expect.any(Number),
+    });
+    expect((await requestJobs()).sort()).toEqual([stl.job_id, ended.job_id].sort());
+    const { jobs } = (await (await fetch(`${bridgeUrl}/api/queue`, { headers })).json()) as {
+      jobs: { id: number; filename: string; filaments: { color_hex: string }[] }[];
+    };
+    const job = jobs.find((entry) => entry.id === ended.job_id)!;
+    expect(job.filename).toBe('clip.gcode.3mf');
+    expect(job.filaments.map((entry) => entry.color_hex)).toEqual(['#FF8800', '#0000FF']);
+  }, 45_000);
+
+  it('goes on answering while it reads projects made to hold it up', async () => {
+    const profile = await ready();
+    let longest = 0;
+    let asking = true;
+    const asked = (async () => {
+      while (asking) {
+        const at = performance.now();
+        expect((await fetch(`${bridgeUrl}/api/health`, { headers })).status).toBe(200);
+        longest = Math.max(longest, performance.now() - at);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    })();
+    for (const { id, code } of HOSTILE) {
+      const slicing = `${id}0f0a9e-6c1d-4b8e-9a51-0f2c3d4e5f60`;
+      start(slicing, profile, { file_id: id });
+      const ended = await until(() => endOf(slicing), `the end of ${id}`);
+      expect(ended).toMatchObject({ status: 'failed', error: { code } });
+    }
+    asking = false;
+    await asked;
+    console.info(`The longest answer while hostile projects were read: ${Math.round(longest)} ms`);
+    // On an idle machine below 50 ms; the limit leaves room for a busy one. It was 30 s.
+    expect(longest).toBeLessThan(1000);
+    expect(bridge.exitCode).toBeNull();
+  }, 60_000);
 
   it('sends the catalog at once after the start and a change of the plate type, not after 30 s', async () => {
     const since = Date.now();

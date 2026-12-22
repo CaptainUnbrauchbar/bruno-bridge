@@ -197,7 +197,8 @@ describe('the mock slicer', () => {
   it.each([
     ['a key it does not know', { ...JOB, speed: 'fast' }, 'unknown key: speed'],
     ['a model in a folder', { ...JOB, model: '../model.stl' }, 'model must be model.stl'],
-    ['a model that is no STL by its name', { ...JOB, model: 'model.3mf' }, 'model must be model.stl'],
+    ['a model of another name', { ...JOB, model: 'model.step' }, 'model must be model.stl or model.3mf'],
+    ['one filament and a list of them', { ...JOB, filaments: ['a.json'] }, 'exactly one of filament'],
     ['a preset with a separator in its name', { ...JOB, process: 'a;b.json' }, 'names no process preset'],
     ['a hidden preset', { ...JOB, process: '.hidden.json' }, 'names no process preset'],
     ['a preset that climbs out', { ...JOB, process: '../../etc/passwd.json' }, 'names no process preset'],

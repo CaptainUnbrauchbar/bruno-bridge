@@ -45,8 +45,8 @@ export type SlicingRouteDeps = {
 /** Who may slice; the live feed's `slicing` messages go to the same kinds. */
 export const SLICING_ROLES = ['admin'] as const;
 
-/** The body of a start is a few hundred bytes. */
-const MAX_BODY_BYTES = 4096;
+/** The body of a start is a few hundred bytes, with a filament per colour a few thousand. */
+const MAX_BODY_BYTES = 16 * 1024;
 /** A preview is a few megabytes unpacked; more than this is no file the bridge wrote. */
 const MAX_PREVIEW_BYTES = 256 * 1024 * 1024;
 const gunzipAsync = promisify(gunzip);

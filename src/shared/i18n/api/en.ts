@@ -399,6 +399,7 @@ export const en = {
     importing:
       'The model is sliced already and the job is being created. It cannot be cancelled any more: delete the job instead.',
     stopping: 'The bridge is stopping.',
+    externalOneColour: 'The external spool holder can only be used for a print in one colour.',
     /** Why a slicing failed, by the code the API names (`error.code`). */
     failures: {
       app_unreachable:
@@ -406,7 +407,7 @@ export const en = {
       model_not_found:
         'The app has no such model file for this request – or it is too old to hand model files to the bridge.',
       model_not_stl:
-        'Only STL files can be sliced on the server. Slice other files in OrcaSlicer on the desktop.',
+        'Only STL files and 3MF projects of Bambu Studio or OrcaSlicer can be sliced on the server. Slice other files in OrcaSlicer on the desktop.',
       model_too_large: (maxMb: string) =>
         `The model file is larger than ${maxMb} MB. Slice it in OrcaSlicer on the desktop.`,
       model_invalid: 'The model file is not a readable STL.',
@@ -444,6 +445,25 @@ export const en = {
       no_machine_preset: 'The server has no printer preset for the nozzle in the printer. Ask the admin.',
       plate_unknown: 'No plate type is set at the printer, so nothing can be sliced now. Ask the admin.',
       queue_full: 'Too many models are waiting for the slicer. Try again in a few minutes.',
+      project_invalid: 'This file is not a readable 3MF project of Bambu Studio or OrcaSlicer.',
+      project_unsupported:
+        'This 3MF project holds something the server cannot slice as you asked. Slice it in OrcaSlicer on the desktop.',
+      project_sliced:
+        'This file is sliced already, for one printer and one filament. Ask the admin to upload it to the queue, or choose the unsliced project.',
+      project_too_large:
+        'This 3MF project is too large for the server once unpacked. Slice it in OrcaSlicer on the desktop.',
+      plate_missing: 'This project has several plates. Choose the one to slice.',
+      plate_unknown_in_project: 'This project has no such plate, or nothing lies on it. Choose another one.',
+      colours_missing:
+        'Not every colour of this plate has a filament. Choose one for each, or print it in one colour.',
+      materials_mixed: 'All filaments of a print have to be of the same material.',
+      too_many_filaments:
+        'This print has more filaments than the AMS has slots. Give several colours the same filament.',
+      /** `colours`: the project's numbers of those that left nothing in the result, when it is that. */
+      colours_lost: (colours: string | null) =>
+        colours === null
+          ? 'The sliced result does not use exactly the filaments you chose, so it was not queued: a colour would have been printed in another one. Choose the colours again, or print it in one colour.'
+          : `Colour ${colours} of the project left nothing in the sliced result, so it was not queued. The painted spot is too small to print, or the part is hidden inside another one. Choose the same filament for it as for the colour next to it.`,
     },
     /** What a finished slicing has to say, by the code the API names (`warnings[].code`). */
     warnings: {
@@ -453,6 +473,10 @@ export const en = {
         `The filament preset “${preset}” does not say which nozzle it is for, so it may be meant for another one. Check the result before printing, or name a preset for this nozzle on the filament type in the app.`,
       slicer_warning: (text: string) => `OrcaSlicer warns: ${text}`,
       no_preview: 'The preview of the result could not be built. The job itself is not affected.',
+      objects_set_down:
+        'An object of this project did not stand on the bed: it floated above it or reached below it. It was set onto the bed. Check the preview before printing.',
+      objects_arranged:
+        'The objects lie differently than in the project: the arrangement of its author does not fit the bed, or left no room for the prime tower.',
       replaced_job_kept: {
         released:
           'The earlier result was not replaced: its job has been released for printing meanwhile. The new job is in the queue beside it.',

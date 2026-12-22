@@ -44,11 +44,11 @@ A queued job also has:
 - **on hold or released.** A job on hold stays in the queue and is passed over. **Every new job is on hold** –
   also one that the slicer uploads asking for "print now", and one the bridge sliced itself for the app's slicing
   view (AP-60). Releasing it is a person's decision.
-  - **A newly sliced job may replace the earlier result of the same model** (`replaces_job_id` of
+  - **A newly sliced job may replace the earlier result of the same model** (of a 3MF project: of the same plate) (`replaces_job_id` of
     `POST /api/slicings`, `queue.addReplacing`): the earlier job is deleted in the transaction that adds the new
     one, and only while it is `QUEUED`, on hold and of the same request; the new job, on hold like every new job,
     takes its place. The slicing service names only a job that an earlier slicing of the same model made (or that
-    was queued again from one: a job keeps what it was sliced from, `jobs.sliced_file_id` and `jobs.sliced_by`), never
+    was queued again from one: a job keeps what it was sliced from, `jobs.sliced_file_id`, `jobs.sliced_plate` and `jobs.sliced_by`), never
     one that was uploaded, and for a slicing a person started through the app never one that came from an admin's. A job that was released, is on its way or printing, has ended, or belongs to another request
     is never deleted this way – the new job then simply joins the queue. The state machine's rules are unchanged:
     this only narrows what a delete is allowed for (`canDelete` refuses an active job and nothing else, which is

@@ -6,15 +6,38 @@ import {
   SLICING_MAX_MODEL_BYTES,
   SLICING_REPLACED_KEPT_REASONS,
   type Slicing,
+  type SlicingResult,
+  type SlicingUsedFilament,
 } from '../../shared/slicing.ts';
 import type { LiveSlicingSource } from '../printer/live.ts';
 import type { SlicingService } from './service.ts';
-import type { SlicingRecord, StoredError, StoredWarning } from './store.ts';
+import type { SlicingRecord, StoredError, StoredResult, StoredWarning } from './store.ts';
+
+/**
+ * Every filament of a slicing with its figures. A row from before 3MF projects has the one it was sliced with, and all
+ * of the grams are its own.
+ */
+export function filamentsOf(record: SlicingRecord): SlicingUsedFilament[] {
+  const { params, result } = record;
+  const filaments =
+    params.filaments ??
+    (params.filament
+      ? [{ ...params.filament, colours: [], spool_id: params.spoolId, target: params.target }]
+      : []);
+  return filaments.map((filament, index) => ({
+    ...filament,
+    grams:
+      result?.filaments?.[index]?.grams ?? (filaments.length === 1 ? (result?.filament_grams ?? null) : null),
+    purged_grams: result?.filaments?.[index]?.purged_grams ?? null,
+  }));
+}
 
 /** The limit for a model as the text names it: whole megabytes. */
 const MAX_MODEL_MB = String(Math.floor(SLICING_MAX_MODEL_BYTES / (1024 * 1024)));
 
 export function errorText(error: StoredError, m: ApiMessages): string {
+  if (error.code === 'colours_lost')
+    return m.slicing.failures.colours_lost(/^[\d, ]+$/.test(error.detail ?? '') ? error.detail : null);
   const text = m.slicing.failures[error.code];
   return typeof text === 'function' ? text(MAX_MODEL_MB) : text;
 }
@@ -33,7 +56,13 @@ export function warningText(warning: StoredWarning, m: ApiMessages): string {
     const reason = SLICING_REPLACED_KEPT_REASONS.find((known) => known === warning.detail);
     return texts.replaced_job_kept[reason ?? ('unknown' satisfies keyof typeof texts.replaced_job_kept)];
   }
-  return texts.no_preview;
+  return texts[warning.code];
+}
+
+/** The figures of the whole print, without those per filament. */
+export function figuresOf(result: StoredResult): Omit<SlicingResult, 'preview'> {
+  const { filaments: _filaments, filament_changes: _changes, ...figures } = result;
+  return figures;
 }
 
 /**
@@ -51,6 +80,7 @@ export function serializeSlicing(
     request_id: record.requestId,
     file_id: record.fileId,
     filename: record.filename,
+    plate: record.plate,
     status: record.status,
     status_since: record.statusSince,
     created_at: record.createdAt,
@@ -62,6 +92,8 @@ export function serializeSlicing(
     spool_id: params.spoolId,
     origin: record.origin,
     filament: params.filament,
+    filaments: filamentsOf(record),
+    filament_changes: record.result?.filament_changes ?? null,
     rotate: params.rotate,
     orient: params.orient,
     plate_type: params.plateType,
@@ -82,7 +114,7 @@ export function serializeSlicing(
       detail: warning.detail,
     })),
     job_id: record.jobId !== null && jobExists(record.jobId) ? record.jobId : null,
-    result: record.result ? { ...record.result, preview: record.previewPath !== null } : null,
+    result: record.result ? { ...figuresOf(record.result), preview: record.previewPath !== null } : null,
   };
 }
 
