@@ -100,8 +100,10 @@ const ROOT_RELATIONSHIPS = '_rels/.rels';
 const MODEL_RELATIONSHIP = 'http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel';
 const MODEL_SETTINGS = 'Metadata/model_settings.config';
 const PROJECT_SETTINGS = 'Metadata/project_settings.config';
-/** PrusaSlicer keeps cut-outs and painting in a way of its own: read as a plain 3MF, a cut-out would be filled. */
-const PRUSA_SETTINGS = ['Metadata/Slic3r_PE_model.config', 'Metadata/Slic3r_PE.config'];
+/** The settings of the parts as PrusaSlicer and its relatives write them (`Slic3r_PE_model.config`, …). */
+const PRUSA_SETTINGS = /^Metadata\/[^/]*slic[^/]*_model\.config$/i;
+/** Their painting on a triangle: colours and supports. A painted seam is only looks, and is left out. */
+const PRUSA_PAINTING = ['mmu_segmentation', 'custom_supports'];
 const SLICED = /^Metadata\/plate_\d+\.gcode$/i;
 /** Components of components, and all the parts of a project together. */
 const MAX_NESTING = 8;
@@ -168,6 +170,8 @@ async function readModel(archive: Archive, file: string, isRoot: boolean): Promi
         mesh.triangles += 1;
         // The vertices of a mesh stand before its triangles.
         for (const corner of ['v1', 'v2', 'v3']) whole(at.get(corner), 0, mesh.vertices - 1);
+        if (at.size > 3 && PRUSA_PAINTING.some((painting) => local(at, painting)))
+          throw unsupported('a painted project of PrusaSlicer, whose painting the bridge does not read');
         const paint = at.get('paint_color');
         if (paint === undefined || paint === '') {
           mesh.ownColourShows = true;
@@ -318,6 +322,46 @@ async function readSettings(archive: Archive): Promise<Settings> {
   return settings;
 }
 
+/**
+ * PrusaSlicer keeps the parts of an object as ranges of the triangles of one mesh, and says only in its own settings
+ * what each is. Without a special one the project is a plain 3MF; read as that, a cut-out would be filled and a second
+ * colour lost without a word, so a project with one is refused.
+ */
+async function refuseSpecialVolumes(archive: Archive): Promise<void> {
+  const colours = new Set<number>();
+  for (const file of archive.names().filter((name) => PRUSA_SETTINGS.test(name))) {
+    const inside: { object: number; volume: number | null } = { object: 1, volume: null };
+    await readXml(textOf(archive, file), {
+      open(name, raw) {
+        if (name === 'object') inside.object = 1;
+        else if (name === 'volume') inside.volume = inside.object;
+        else if (name === 'metadata') {
+          const at = attributes(raw);
+          const key = at.get('key');
+          const value = at.get('value');
+          const special =
+            (key === 'volume_type' && value !== 'ModelPart') || (key === 'modifier' && value !== '0');
+          if (special)
+            throw unsupported(
+              'a cut-out, a modifier or a support part of PrusaSlicer, which the bridge does not read',
+            );
+          if (key !== 'extruder') return;
+          const colour = colourOf(value) ?? 1;
+          if (inside.volume === null) inside.object = colour;
+          else inside.volume = colour;
+        }
+      },
+      close(name) {
+        if (name !== 'volume' || inside.volume === null) return;
+        colours.add(inside.volume);
+        inside.volume = null;
+      },
+    });
+  }
+  if (colours.size > 1)
+    throw unsupported('a project of PrusaSlicer in several colours, which the bridge does not read');
+}
+
 /** How many filaments the project itself knows. */
 async function projectFilaments(archive: Archive): Promise<number> {
   if (!archive.has(PROJECT_SETTINGS)) return 1;
@@ -336,8 +380,7 @@ async function projectFilaments(archive: Archive): Promise<number> {
 export async function readProjectFrom(archive: Archive): Promise<Project> {
   if (archive.names().some((name) => SLICED.test(name))) throw new ProjectError('project_sliced');
   const root = await rootModel(archive);
-  if (PRUSA_SETTINGS.some((name) => archive.has(name)))
-    throw unsupported('a project of PrusaSlicer, whose cut-outs and colours the bridge does not read');
+  await refuseSpecialVolumes(archive);
   const settings = await readSettings(archive);
   const filaments = await projectFilaments(archive);
   const main = await readModel(archive, root, true);
