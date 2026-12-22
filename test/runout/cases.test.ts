@@ -201,6 +201,79 @@ describe('a new spool pushed into the emptied slot while the rest in the tube st
     expect(world.runout()).toMatchObject({ waiting: true, spool: { id: NEW.id }, percent: 82 });
   });
 
+  // A file of 400 g over 200 layers: 2 g a layer by the average, though a thin top may take next to nothing.
+  const heavy = { filaments: [{ grams: 400, slot: 1 }] };
+
+  it('more printed since than the tube holds, by the average: still the old spool', async () => {
+    const world = await early(heavy);
+    world.say({ state: 'PAUSE', error: RUNOUT_CODE, percent: 64, layer: 128 }, 3);
+    expect(world.runout()).toMatchObject({
+      waiting: true,
+      resume_blocked: false,
+      spool: { id: OLD.id },
+      percent: 64,
+      next: { by_itself: false, spool: { id: NEW.id } },
+    });
+    world.answer(true);
+    // Taking the new spool out in that pause proves nothing about it.
+    world.say({ trays: [null, null, null, null] }, 3);
+    expect(world.runout()).toMatchObject({ waiting: true, spool: { id: OLD.id }, empty: true });
+    world.stop();
+    expect(world.booked()).toEqual([[OLD.id, 256, true]]);
+  });
+
+  it('and as well after the wrong spool was chosen first and put right that late', async () => {
+    const world = await early(heavy);
+    world.say({ percent: 64, layer: 128 });
+    await world.assign(1, STANDBY);
+    world.say({ state: 'PAUSE', error: RUNOUT_CODE, percent: 65, layer: 130 }, 3);
+    expect(world.runout()).toMatchObject({
+      waiting: true,
+      spool: { id: OLD.id },
+      next: { spool: { id: STANDBY.id } },
+    });
+    world.stop();
+    expect(world.booked()).toEqual([[OLD.id, 260, null]]);
+  });
+
+  it('and as well when the printer goes on from an equal slot', async () => {
+    const world = await early({
+      ...heavy,
+      spools: { 1: OLD, 3: STANDBY },
+      trays: [null, pla(), null, pla()],
+    });
+    world.say({ feed: 3, percent: 64, layer: 128 }, 3);
+    expect(world.runout()).toMatchObject({
+      waiting: false,
+      spool: { id: OLD.id },
+      next: { by_itself: true, spool: { id: STANDBY.id } },
+    });
+    world.finish();
+    expect(world.booked()).toEqual([
+      [OLD.id, 256, null],
+      [STANDBY.id, 144, 'no run-out'],
+    ]);
+  });
+
+  it.each(ORDERS)(
+    'the printer never stopped for the old one, and the new one runs out long after, reported empty %s the pause',
+    async (order) => {
+      const world = await early();
+      world.say({ percent: 84, layer: 168 });
+      if (order === 'before') world.say({ trays: [null, null, null, null] }, 2);
+      const pause = { state: 'PAUSE', error: RUNOUT_CODE, percent: 85, layer: 170 } as const;
+      if (order === 'after') world.say(pause);
+      world.say({ ...pause, trays: [null, null, null, null] }, 3);
+      expect(world.runout()).toMatchObject({ waiting: true, percent: 85, spool: { id: NEW.id } });
+      world.answer(true);
+      world.stop();
+      expect(world.booked()).toEqual([
+        [OLD.id, 61, null],
+        [NEW.id, 24, true],
+      ]);
+    },
+  );
+
   it('the old spool put into another slot was not empty: no run-out', async () => {
     const world = await fromA2();
     world.say({ trays: [null, null, null, null] });
@@ -412,6 +485,85 @@ describe('a pause after a run-out', () => {
       slot: { tray_id: 3 },
       spool: { id: STANDBY.id },
       percent: 64,
+    });
+  });
+
+  /** The old spool ran out at 63 % and was not empty, the new one is in A2 and prints. */
+  async function second(spool: WorldSpool = NEW) {
+    const world = await fromA2({ spools: { 1: OLD, 3: STANDBY }, trays: [null, pla(), null, pla(WHITE)] });
+    runDry(world, 'at');
+    world.answer(false);
+    world.say({ trays: [null, pla(), null, pla(WHITE)] });
+    await world.assign(1, spool);
+    goOn(world, 64, 128);
+    return world;
+  }
+  const empty = { trays: [null, null, null, pla(WHITE)] };
+  const pause = { state: 'PAUSE', error: RUNOUT_CODE } as const;
+
+  it.each(ORDERS)('the next spool runs out long after, reported empty %s the pause', async (order) => {
+    const world = await second();
+    world.say({ percent: 84, layer: 168 });
+    if (order === 'before') world.say(empty, 2);
+    if (order === 'after') world.say({ ...pause, percent: 85, layer: 170 });
+    world.say({ ...pause, ...empty, percent: 85, layer: 170 }, 3);
+    expect(world.runout()).toMatchObject({ waiting: true, percent: 85, spool: { id: NEW.id }, empty: null });
+    world.answer(true);
+    world.stop();
+    expect(world.booked()).toEqual([
+      [OLD.id, 63, false],
+      [NEW.id, 22, true],
+    ]);
+  });
+
+  it('long after, with the next spool still in its slot: that one has not run out', async () => {
+    const world = await second();
+    world.say({ percent: 84, layer: 168 });
+    world.say({ ...pause, percent: 85, layer: 170 }, 5);
+    // Not after somebody has taken it out either.
+    world.say(empty, 3);
+    expect(world.runout()).toMatchObject({ waiting: false, percent: 63, spool: { id: OLD.id } });
+    world.stop();
+    expect(world.booked()).toEqual([
+      [OLD.id, 63, false],
+      [NEW.id, 22, 'no run-out'],
+    ]);
+  });
+
+  it('long after, another slot is named while the next spool is still in its own: no switch', async () => {
+    const world = await fromA2({ spools: { 1: OLD, 3: STANDBY }, trays: [null, pla(), null, pla()] });
+    world.say({
+      state: 'PAUSE',
+      error: RUNOUT_CODE,
+      percent: 63,
+      layer: 126,
+      trays: [null, null, null, pla()],
+    });
+    world.say({ trays: [null, pla(), null, pla()] });
+    await world.assign(1, NEW);
+    goOn(world, 64, 128);
+    world.say({ percent: 85, layer: 170 });
+    world.say({ feed: 3 }, 10);
+    world.say({ feed: 1 });
+    world.finish();
+    expect(world.booked()).toEqual([
+      [OLD.id, 63, null],
+      [NEW.id, 37, 'no run-out'],
+    ]);
+  });
+
+  it.each([
+    ['the same spool', OLD],
+    ['another one', NEW],
+  ])('%s, pushed in after a "no", runs out soon: asked anew', async (_which, spool) => {
+    const world = await second(spool);
+    world.say({ ...pause, ...empty, percent: 65, layer: 130 }, 2);
+    expect(world.runout()).toMatchObject({
+      waiting: true,
+      percent: 65,
+      question: true,
+      spool: { id: spool.id },
+      empty: null,
     });
   });
 

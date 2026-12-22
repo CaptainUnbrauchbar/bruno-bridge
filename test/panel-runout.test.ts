@@ -54,7 +54,7 @@ describe('the print card with a run-out', () => {
       ask: {
         kind: 'question',
         title: 'War PLA Black (F004) leer?',
-        hint: 'Sonst stehen im Inventar noch 44 g.',
+        hint: 'Bei Nein bleiben 44 g im Inventar.',
       },
       choose: null,
       other: null,

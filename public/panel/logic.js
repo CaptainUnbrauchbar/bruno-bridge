@@ -321,7 +321,7 @@ export const TEXTS = {
       goesOn: (slot, next) => `${slot} empty · continuing from ${next}`,
       question: (spool) => `Was ${spool} empty?`,
       questionHint: (left) =>
-        left ? `Otherwise the inventory keeps ${left}.` : 'Yes sets it to 0 g in the inventory.',
+        left ? `No keeps ${left} in the inventory.` : 'Yes sets it to 0 g in the inventory.',
       yes: 'Yes, empty',
       no: 'No',
       change: 'Change',
@@ -863,7 +863,7 @@ export const TEXTS = {
       goesOn: (slot, next) => `${slot} leer · weiter aus ${next}`,
       question: (spool) => `War ${spool} leer?`,
       questionHint: (left) =>
-        left ? `Sonst stehen im Inventar noch ${left}.` : 'Ja setzt sie im Inventar auf 0 g.',
+        left ? `Bei Nein bleiben ${left} im Inventar.` : 'Ja setzt sie im Inventar auf 0 g.',
       yes: 'Ja, leer',
       no: 'Nein',
       change: 'Ändern',

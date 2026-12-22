@@ -33,7 +33,10 @@
 // with the same filament (to-do `ams-auto-refill-bookings`): the watch sees another slot feeding in several reports in
 // a row, and the rest of the print goes to the spool in that one. How often it was named so far, and which run-out
 // codes the printer lists since the last run-out, is kept in memory only: after a restart the count begins again, and
-// the codes listed at the first look are taken for old ones.
+// the codes listed at the first look are taken for old ones. So is what a pause for a run-out was found to be about
+// when the slot still holds the spool that came into it since the last one (`heldSince`): the slot may be reported empty
+// a moment after the pause, so that takes some reports, and what happens to the slot later in that pause is a person's
+// hand.
 
 import type { Database } from '../../db/database.ts';
 import type { Logger } from '../../lib/log.ts';
@@ -53,6 +56,8 @@ import {
   clearResumed,
   feedSlots,
   followAssignment,
+  heldSince,
+  isDraining,
   markRunout,
   noteEmptied,
   latestRunout,
@@ -80,11 +85,16 @@ export type SpoolInSlot = (
   trayId: number,
 ) => { id: number; name: string | null; since?: string } | null;
 
-/** How many reports in a row have to name another slot as feeding (about a second apart in a print). */
-const SWITCH_REPORTS = 3;
+/**
+ * How many reports in a row (about a second apart in a print) have to say what one alone does not prove: that another
+ * slot feeds, or that a slot still holds its spool while the printer waits for filament.
+ */
+const SURE_REPORTS = 3;
 /**
  * What the way from a slot to the nozzle holds at most, in g, generously: 3 g a metre and less than 3 m. The real
- * length is measured at the printer (docs/PRINTER_TESTS.md).
+ * length is measured at the printer (docs/PRINTER_TESTS.md). Only an estimate can be compared with it: the grams of the
+ * file spread evenly over its layers, and a heavy base with a thin top is far from that. So it decides only what the
+ * slot does not tell.
  */
 const TUBE_GRAMS = 10;
 
@@ -257,11 +267,18 @@ export function createPrintHistory({
   /**
    * Whether what was printed since a segment began may have come out of the tube (./segments.ts, `InTube`): by the
    * file's grams for its slot and the share of the print since, in layers where they are known. A file without weights
-   * tells nothing: then it may.
+   * tells nothing: then it may. `held`: the slot still holds the spool that came into it, so whatever was printed since
+   * came out of the tube as long as nothing showed that it is dry.
    */
-  function inTubeOf(record: RecordRow, percent = percentOf(record), layer = layerOf(record)): InTube {
+  function inTubeOf(
+    record: RecordRow,
+    percent = percentOf(record),
+    layer = layerOf(record),
+    held = false,
+  ): InTube {
     const total = record.layer_total;
-    return (segment) => {
+    return (segment, before) => {
+      if (held && isDraining(before)) return true;
       let grams = 0;
       for (const filament of recordOf(record).filaments) {
         const { slot } = filament;
@@ -339,13 +356,26 @@ export function createPrintHistory({
     named: NamedFeed | null;
     /** The run-out codes the printer has listed without a break since the last run-out of the print. */
     told: string[];
+    /** The pause for a run-out with the new spool still in the slot: the reports so far, `null` once it is judged. */
+    held: { reports: number; lastReport: string | null } | 'judged' | null;
   } | null = null;
 
   function memoryOf(record: RecordRow, reading: PrinterReading): NonNullable<typeof memory> {
     if (memory?.recordId === record.id) return memory;
     const told = latestRunout(segmentsOf(record.segments_json)) < 0 ? [] : runoutCodes(reading);
-    memory = { recordId: record.id, named: null, told };
+    memory = { recordId: record.id, named: null, told, held: null };
     return memory;
+  }
+
+  /** Counts the reports of a pause in which the slot still holds the new spool; whether there were enough. */
+  function isSure(kept: NonNullable<typeof memory>, reading: PrinterReading): boolean {
+    const lastReport = reading.connection.last_report_at;
+    const held = kept.held === 'judged' ? null : kept.held;
+    // The watch looks after every change of the queue too, not only after a report.
+    const isNew = held === null || lastReport === null || lastReport !== held.lastReport;
+    const reports = (held?.reports ?? 0) + (isNew ? 1 : 0);
+    kept.held = { reports, lastReport };
+    return reports >= SURE_REPORTS;
   }
 
   /**
@@ -359,6 +389,8 @@ export function createPrintHistory({
     const segments = segmentsOf(record.segments_json);
     if (segments.length === 0) return;
     const kept = memoryOf(record, reading);
+    if (reading.state === 'printing') kept.held = null;
+    if (kept.held === 'judged') return;
     const codes = runoutCodes(reading);
     kept.told = kept.told.filter((code) => codes.includes(code));
     const [feeds, past] = [feedSlots(segments), pastFeeds(segments)];
@@ -372,6 +404,15 @@ export function createPrintHistory({
     }
     const slot = slotFedFrom(segments, feed);
     if (!slot) return;
+    const emptied = emptyIn(reading)(feed);
+    const doubt = emptied
+      ? null
+      : heldSince(segments, slot, percentOf(record), layerOf(record), inTubeOf(record));
+    if (doubt) {
+      if (!isSure(kept, reading)) return;
+      kept.held = 'judged';
+      if (doubt === 'dry') return;
+    }
     kept.told = codes;
     const next = markRunout(
       segments,
@@ -380,7 +421,8 @@ export function createPrintHistory({
       at,
       spoolAt(feed.ams_id, feed.tray_id),
       layerOf(record),
-      inTubeOf(record),
+      inTubeOf(record, percentOf(record), layerOf(record), !emptied),
+      emptied,
     );
     if (!next) {
       // The same one again: the printer refused the resume, or the slot that stood in is empty too.
@@ -422,7 +464,7 @@ export function createPrintHistory({
       kept.named = { feed: other.feed, reports: 1, lastReport, at, percent, layer };
     }
     const now = kept.named as NamedFeed;
-    return now.reports >= SWITCH_REPORTS ? { ...now, setting: other.setting } : null;
+    return now.reports >= SURE_REPORTS ? { ...now, setting: other.setting } : null;
   }
 
   /**
@@ -435,7 +477,8 @@ export function createPrintHistory({
     if (segments.length === 0) return;
     const named = namedFeed(record, reading, segments, at);
     if (reading.state !== 'printing') return;
-    const inTube = named ? inTubeOf(record, named.percent, named.layer) : () => false;
+    // A slot of the print that was emptied since says so itself (`noteEmptied`): else it holds the new spool.
+    const inTube = named ? inTubeOf(record, named.percent, named.layer, true) : () => false;
     const slot = named ? replacedSlot(segments, named.setting, inTube) : null;
     const next =
       named && slot

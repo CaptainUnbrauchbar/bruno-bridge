@@ -37,9 +37,14 @@
 //     the progress of the moment (`spool_change`). What the unknown spool printed stays without a spool.
 //   - A known spool ends there as well (review of 2026-12-22): the slot is empty as soon as the end of the filament has
 //     left it, long before the printer notices, and a new spool pushed in meanwhile must not be taken for the one that
-//     ran out. What the tube still held feeds on: such a segment keeps `emptied_percent`, and a pause for a run-out or
-//     a slot that stands in soon afterwards (`InTube`) is the same run-out – its end moves there (`sameRunout`) –
-//     unless the new spool's slot was reported empty too.
+//     ran out. What the tube still held feeds on: such a segment keeps `emptied_percent` (its end is not settled,
+//     `isDraining`), and a pause for a run-out or a slot that stands in is the same run-out – its end moves there
+//     (`sameRunout`) – unless the new spool's slot was reported empty too. While that slot still holds the new spool,
+//     it cannot have run out, however much was printed since; how much that was (`InTube`) is an estimate by the average
+//     of the print and decides only where the slot says nothing: it is empty at the pause itself, or the holder's.
+//   - Once a pause has settled the end, the tube was dry: a pause soon afterwards with the next spool in its slot is
+//     that run-out again, one long afterwards is no run-out of any spool (`heldSince`), and with the slot reported
+//     empty it is the next spool's own.
 //   - The printer may go on by itself from another slot set to the same filament ID and colour ("AMS auto refill"; to-do
 //     `ams-auto-refill-bookings`): then the slot's segment closes as a run-out and the next one names the slot that
 //     really feeds (`fed_from`), with the spool in that one, and follows that slot's assignment from then on
@@ -61,10 +66,10 @@ export type SegmentSlot = RecordSegment['slot'];
 /** The spool of the app assigned to a slot, and since when where that is known; `null`: none. */
 export type SegmentSpool = { id: number; name: string | null; since?: string } | null;
 /**
- * Whether what was printed since a segment began is so little that all of it may have come out of the tube between the
- * slot and the nozzle: filament of the spool before.
+ * Whether what was printed since a segment began may all have come out of the tube between the slot and the nozzle:
+ * filament of the spool of the segment `before`.
  */
-export type InTube = (segment: RecordSegment) => boolean;
+export type InTube = (segment: RecordSegment, before: RecordSegment) => boolean;
 
 const sameSlot = (a: SegmentSlot, b: SegmentSlot): boolean =>
   a.ams_id === b.ams_id && a.tray_id === b.tray_id;
@@ -186,6 +191,13 @@ const isHolder = (slot: SegmentSlot): boolean => slot.ams_id === EXTERNAL_AMS_ID
 const wasEmptied = (segment: RecordSegment): boolean =>
   segment.emptied_percent !== null && segment.emptied_percent !== undefined;
 
+/**
+ * Whether only the empty slot has told of a segment's run-out so far: what the tube held fed on, and neither a pause
+ * nor another slot has shown yet where that ended.
+ */
+export const isDraining = (segment: RecordSegment): boolean =>
+  segment.ended_by === 'runout' && wasEmptied(segment);
+
 /** A segment without that place: its end is the real one. */
 function settled(segment: RecordSegment): RecordSegment {
   const { emptied_percent: _percent, emptied_layer: _layer, ...rest } = segment;
@@ -200,8 +212,9 @@ function settled(segment: RecordSegment): RecordSegment {
 function sameRunout(segments: readonly RecordSegment[], index: number, inTube: InTube): number {
   const open = segments[index] as RecordSegment;
   const before = previousIndex(segments, index);
-  if (before < 0 || wasEmptied(open) || !inTube(open)) return -1;
+  if (before < 0 || wasEmptied(open)) return -1;
   const previous = segments[before] as RecordSegment;
+  if (!inTube(open, previous)) return -1;
   return previous.ended_by === 'runout' || wasEmptied(previous) ? before : -1;
 }
 
@@ -211,6 +224,29 @@ function sameRunout(segments: readonly RecordSegment[], index: number, inTube: I
  */
 const isSensed = (segments: readonly RecordSegment[], same: number, open: RecordSegment): boolean =>
   !isHolder(feedOf(open)) && sameSlot(feedOf(open), feedOf(segments[same] as RecordSegment));
+
+/**
+ * What a pause for a run-out of an AMS slot can be about while that slot still holds the spool that came into it after an
+ * earlier run-out, and more was printed since than the tube holds (`inTube`): `draining`, the end of the spool before,
+ * which the tube has fed until now; `dry`, neither spool – the one before had ended for good, and the new one is still
+ * there. `null`: no such doubt.
+ */
+export function heldSince(
+  segments: readonly RecordSegment[],
+  slot: SegmentSlot,
+  percent: number,
+  reachedLayer: number | null,
+  inTube: InTube,
+): 'draining' | 'dry' | null {
+  const index = openIndex(segments, slot);
+  const before = index < 0 ? -1 : previousIndex(segments, index);
+  if (before < 0) return null;
+  const [open, previous] = [segments[index] as RecordSegment, segments[before] as RecordSegment];
+  if (!isSensed(segments, before, open) || wasEmptied(open)) return null;
+  if (hasNoSpan(open, clampPercent(percent), layerAt(reachedLayer)) || inTube(open, previous)) return null;
+  if (isDraining(previous)) return 'draining';
+  return previous.ended_by === 'runout' || wasEmptied(previous) ? 'dry' : null;
+}
 
 const clampPercent = (percent: number): number =>
   Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
@@ -316,8 +352,10 @@ export function followAssignment(
       next[index] = { ...open, ...changed, opened_at: at };
       continue;
     }
-    if (spool !== null && open.spool_id !== null && sameRunout(list, index, inTube) >= 0) {
-      // The spool named first cannot have fed yet: a mistake put right.
+    const previous = list[previousIndex(list, index)];
+    const isSameOne = !paused && !wasEmptied(open) && previous !== undefined && isDraining(previous);
+    if (spool !== null && open.spool_id !== null && (isSameOne || sameRunout(list, index, inTube) >= 0)) {
+      // The slot was not empty since, or the spool named first cannot have fed yet: a mistake put right.
       next[index] = { ...open, ...changed };
       continue;
     }
@@ -388,7 +426,8 @@ export function noteEmptied(
  * The segments after the printer paused at `percent` (and `layer`; `null` when not reported) because the filament of
  * `slot` ran out (see the header); `assigned`: the spool assigned to the slot now, which the next segment begins with
  * (never on the external holder). The run-out that the slot has shown already, before a new spool came, ends here.
- * `null` when nothing changed: the slot is not one of the print's, or this run-out is marked already (also when nothing
+ * `emptied`: the slot is reported empty now; when an earlier pause has settled the run-out before, the spool in it since
+ * has run out then, however little it printed. `null` when nothing changed: the slot is not one of the print's, or this run-out is marked already (also when nothing
  * was printed since the open segment began and no segment ended there).
  */
 export function markRunout(
@@ -399,6 +438,7 @@ export function markRunout(
   assigned: SegmentSpool,
   reachedLayer: number | null = null,
   inTube: InTube = () => false,
+  emptied = false,
 ): RecordSegment[] | null {
   const progress = clampPercent(percent);
   const layer = layerAt(reachedLayer);
@@ -408,9 +448,10 @@ export function markRunout(
 
   const spanless = hasNoSpan(open, progress, layer);
   const same = sameRunout(segments, index, inTube);
+  const isNext = emptied && open.spool_id !== null;
   if (
     same >= 0 &&
-    (wasEmptied(segments[same] as RecordSegment) || (!spanless && isSensed(segments, same, open)))
+    (wasEmptied(segments[same] as RecordSegment) || (!spanless && !isNext && isSensed(segments, same, open)))
   ) {
     // The tube is dry now: the spool before fed until here.
     const next = copyOf(segments);

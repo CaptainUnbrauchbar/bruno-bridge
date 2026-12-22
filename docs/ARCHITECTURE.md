@@ -843,7 +843,7 @@ when they need it. Read the section of the area you change; keep it current in t
   **The filament ran out** (owner's variant B, 2026-12-22; `runoutView`, `runoutSlotHint` in `logic.js`, fed by
   `GET /api/runout` and the live `runout` message; "The run-out of a running print"): the print card says
   `[filament leer]` and since when, which slot is empty and what was in it, and asks "War PLA Schwarz (F004) leer?"
-  ("Sonst stehen im Inventar noch 44 g.") with two buttons – always about the spool that ran out, by its name and its
+  ("Bei Nein bleiben 44 g im Inventar.") with two buttons – always about the spool that ran out, by its name and its
   inventory code (from the spool copy), never about the one that feeds since; below it the next step, a spool of the same filament in another slot, or "Welche Spule steckt in A2?" when
   one was pushed in unscanned. **Fortsetzen** is off while the bridge would refuse it and the filled button once a
   spool is in. The slot's row says what it takes, or "weiter aus A4" after a switch by the printer.
@@ -2743,11 +2743,18 @@ when they need it. Read the section of the area you change; keep it current in t
       spool is assigned or the printer pauses for the run-out. That report is kept for a known spool too
       (`emptied_percent`, below), so that **a new spool pushed in while the rest in the tube still feeds is never
       taken for the one that ran out**: its assignment ends the old spool's segment as `runout`, and a pause for a
-      run-out or a switch soon afterwards is the same run-out – its end moves there (`sameRunout`), an answer given
-      meanwhile stays. "Soon" is at most 10 g of the filament printed since (`TUBE_GRAMS`: what the way from the slot
-      to the nozzle holds, generously; to be measured at the printer), and not once the slot was reported empty again:
-      then the new spool ran out itself. Another choice for the new spool within that amount puts a mistake right, in
-      place. The old spool assigned to another slot was not empty: a `spool_change`. Only a spool that was **assigned to another slot**
+      run-out or a switch afterwards is the same run-out – its end moves there (`sameRunout`), an answer given
+      meanwhile stays. **The slot decides, not the grams:** while it still holds the new spool, that one cannot have run
+      out, whatever was printed since; once it was reported empty again, the new spool ran out itself. A pause needs
+      three reports for that when more was printed than the tube holds (`heldSince`), since the slot may be reported
+      empty a moment after the pause; what happens to the slot later in that pause is a person's hand. **Once a pause has
+      settled the end** the tube was dry: with the slot reported empty at a later pause the next spool ran out itself,
+      also soon (after a "no" that is asked anew), and with the spool still in it no spool did – nothing is marked or
+      asked. The amount (`TUBE_GRAMS`, 10 g, what the way from the slot to the nozzle holds, generously) is compared
+      with an estimate, the file's grams spread evenly over the layers, which a heavy base with a thin top makes far
+      too high; it decides only what the slot does not tell: a slot empty at the very pause, a spool pulled out again,
+      and the external holder. Another choice for the new spool while its slot held it all the time puts a mistake
+      right, in place. The old spool assigned to another slot was not empty: a `spool_change`. Only a spool that was **assigned to another slot**
       has left: its segment closes, and one without a spool opens.
     - **A segment without a span is changed in place** (nothing was printed since it opened: neither the progress
       nor the layer moved), also to "no spool":
@@ -2783,7 +2790,7 @@ when they need it. Read the section of the area you change; keep it current in t
     - **The printer goes on from another slot by itself** ("AMS auto refill", wanted by the owner on 2026-12-20; to-do
       `ams-auto-refill-bookings`; **seen in no recording yet**). Which slot feeds (`in_use`) is no proof alone: it
       jumps while the AMS reads a spool (recording `slot-insert`). So another slot stands in only when all of this
-      holds: **three reports in a row** name it while the printer prints (`SWITCH_REPORTS`, `otherFeed`; the boundary
+      holds: **three reports in a row** name it while the printer prints (`SURE_REPORTS`, `otherFeed`; the boundary
       is where the first of them was), no slot is being read, the slot of the print **has run out** – it was reported
       empty, remembered, or the printer paused for it – and the other one is set to **the same filament ID and colour**
       (`replacedSlot`; exactly one slot of the print may fit). Then the open segment closes as `runout` and the next
@@ -3164,6 +3171,11 @@ when they need it. Read the section of the area you change; keep it current in t
   - **The push** (`print_paused` with `cause` `filament_runout`) carries `runout`: slot, spool, percent, layer.
   - **The kiosk display** wakes on the pause as before, and on the run-out itself as a kind of its own (`print_runout`):
     one kind wakes once in 10 minutes, so a run-out soon after a pause somebody made would have stayed in the dark.
+  - **For the release:** the app goes first (`docs/BRIDGE_APP_CHANNEL.md` of the main repository). **Back up the
+    database right before the deploy** (`sudo systemctl start bruno-bridge-backup`): the migration for the spool's code
+    keeps an older bridge from starting on it, so the way back is that backup, and what was printed since is lost with
+    it. **Deploy only while nothing prints:** a print begun before does not say what its slots were set to, so a switch
+    to another slot would not be followed, and the rest booked for the spool that ran out.
   - Tests: `test/runout/` (`rules`, `api`, `cases`: the review's cases with the real history and slots in one process,
     with the slot reported empty before, at and after the pause – `world.ts` –, and `entry`: the real process against
     the fake printer and app, from the run-out to the bookings), `test/panel-runout.test.ts`.

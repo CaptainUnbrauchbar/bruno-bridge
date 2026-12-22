@@ -7,6 +7,7 @@ import {
   clearResumed,
   feedSlots,
   followAssignment,
+  heldSince,
   latestRunout,
   markRunout,
   noteEmptied,
@@ -21,6 +22,7 @@ import {
   switchFeed,
   usageSpans,
   withoutCodes,
+  type InTube,
   type SegmentSlot,
   type SegmentSpool,
   type SlotSetting,
@@ -240,15 +242,33 @@ describe('a slot reported empty before the printer notices', () => {
     });
   });
 
-  it('another choice for the new spool at once was a mistake put right; later it is a change', () => {
-    const right = changed(followAssignment(filled(), only(A2, spool(11)), 62, T1, never, 141, false, near));
-    expect(right).toEqual([
-      expect.objectContaining({ spool_id: 7, to_percent: 60 }),
-      expect.objectContaining({ spool_id: 11, from_percent: 60, to_percent: null }),
-    ]);
-    expect(
-      changed(followAssignment(filled(), only(A2, spool(11)), 80, T1, never, 180, false, far)),
-    ).toHaveLength(3);
+  it('another choice for the new spool was a mistake put right while the slot held it all the time', () => {
+    const choose = (segments: readonly RecordSegment[], inTube: InTube, paused = false): RecordSegment[] =>
+      changed(followAssignment(segments, only(A2, spool(11)), 80, T1, never, 180, paused, inTube));
+    for (const right of [choose(filled(), near), choose(filled(), far)]) {
+      expect(right).toEqual([
+        expect.objectContaining({ spool_id: 7, to_percent: 60 }),
+        expect.objectContaining({ spool_id: 11, from_percent: 60, to_percent: null }),
+      ]);
+    }
+    // A change: in a pause, after the slot was empty, and once a pause has settled the run-out before.
+    expect(choose(filled(), far, true)).toHaveLength(3);
+    const empty = (slot: SegmentSlot) => slot.tray_id === 1;
+    expect(choose(changed(noteEmptied(filled(), empty, 70, 160)), far)).toHaveLength(3);
+    expect(choose(changed(markRunout(filled(), A2, 63, T2, spool(9), 144, near)), far)).toHaveLength(3);
+  });
+
+  it('a pause with the new spool still in the slot, whatever was printed since: what it can be about', () => {
+    const at = (segments: readonly RecordSegment[], inTube: InTube) =>
+      heldSince(segments, A2, 90, 205, inTube);
+    expect(at(filled(), far)).toBe('draining');
+    expect(at(filled(), near)).toBeNull();
+    // The tube was dry at the pause before: neither spool.
+    expect(at(changed(markRunout(filled(), A2, 63, T2, spool(9), 144, near)), far)).toBe('dry');
+    // No spool came since, or the slot was empty again: no doubt.
+    expect(at(emptied(), far)).toBeNull();
+    const empty = (slot: SegmentSlot) => slot.tray_id === 1;
+    expect(at(changed(noteEmptied(filled(), empty, 70, 160)), far)).toBeNull();
   });
 
   it('the new spool pulled out again at once: the old one feeds on', () => {
