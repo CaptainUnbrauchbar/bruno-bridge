@@ -398,3 +398,30 @@ export function cameraIdleWord({ requestFailed, available, printerReachable }) {
   if (available === false || printerReachable === false) return 'off';
   return 'away';
 }
+
+// --- reloading after a deploy ---------------------------------------------------------------------------------
+
+/**
+ * How long after the live feed came back the page asks which build the bridge serves: a deploy restarts the bridge, and
+ * one that has just started may stop again.
+ */
+export const BUILD_CHECK_DELAY_MS = 10_000;
+/** The next try when the bridge did not say. */
+export const BUILD_RETRY_MS = 30_000;
+
+/** The build in a page of the bridge (`<meta name="device-build">`), or `null`. */
+export function buildFromHtml(html) {
+  const match = /<meta\s+name="device-build"\s+content="([0-9a-f]{8,64})"/.exec(
+    typeof html === 'string' ? html : '',
+  );
+  return match ? match[1] : null;
+}
+
+/**
+ * Whether the page, loaded with `loaded`, reloads itself for the build `served` by the bridge now. `attempted`: the
+ * build it reloaded for last. Once per build only: when the old page came back, a cache serves it, and trying again
+ * would never end.
+ */
+export function shouldReload({ loaded, served, attempted }) {
+  return Boolean(loaded && served) && served !== loaded && served !== attempted;
+}

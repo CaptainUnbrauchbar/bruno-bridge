@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildFromHtml,
   CAMERA_STALL_MS,
   CAMERA_START_MS,
   cameraAction,
@@ -20,6 +21,7 @@ import {
   pickTheme,
   printerReachability,
   reconnectDelay,
+  shouldReload,
   SILENCE_MS,
   SNAPSHOT_VERSION,
   slotLabel,
@@ -362,5 +364,26 @@ describe('what the page says of its live picture', () => {
     expect(reports).toHaveLength(3);
     viewing.stopped();
     expect(ended).toEqual([]);
+  });
+});
+
+describe('reloading after a deploy', () => {
+  const [old, fresh] = ['3f9a1c0e5b7d2a64', '0123456789abcdef'];
+
+  it('happens once for another build, and never for the same or an unknown one', () => {
+    expect(shouldReload({ loaded: old, served: fresh, attempted: null })).toBe(true);
+    // For an earlier release: not this one.
+    expect(shouldReload({ loaded: old, served: fresh, attempted: old })).toBe(true);
+    // The old page came back from a cache.
+    expect(shouldReload({ loaded: old, served: fresh, attempted: fresh })).toBe(false);
+    expect(shouldReload({ loaded: old, served: old, attempted: null })).toBe(false);
+    expect(shouldReload({ loaded: null, served: fresh, attempted: null })).toBe(false);
+    expect(shouldReload({ loaded: old, served: null, attempted: null })).toBe(false);
+  });
+
+  it('reads the build from the page and from nothing else', () => {
+    expect(buildFromHtml(`<meta name="device-build" content="${old}" />`)).toBe(old);
+    for (const other of ['<meta name="device-build" content="">', '<h1>502</h1>', undefined])
+      expect(buildFromHtml(other)).toBeNull();
   });
 });

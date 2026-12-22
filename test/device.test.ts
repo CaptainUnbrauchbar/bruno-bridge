@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { ErrorResponse } from '../src/shared/schemas.ts';
+import { buildFromHtml } from '../public/device/logic.js';
+import { deviceBuild } from '../src/routes/device.ts';
 import { as, testApp } from './helpers.ts';
 
 const ASSETS = [
@@ -34,6 +36,14 @@ describe('the device page for OrcaSlicer', () => {
     expect(res.headers.get('Cache-Control')).toBe('no-store');
     expectStrictHeaders(res);
     expect(await res.text()).toContain('<script type="module" src="/device/assets/device.js"></script>');
+  });
+
+  it('carries its build, which the page reads again after the bridge was gone', async () => {
+    const html = await (await testApp().request('/device')).text();
+    expect(deviceBuild()).toMatch(/^[0-9a-f]{16}$/);
+    expect(buildFromHtml(html)).toBe(deviceBuild());
+    const file = readFileSync(new URL('../public/device/index.html', import.meta.url), 'utf8');
+    expect(file).toContain('<meta name="device-build" content="" />');
   });
 
   it('is the same with a token, which it does not need', async () => {

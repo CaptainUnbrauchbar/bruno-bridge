@@ -66,3 +66,12 @@ export function cameraIdleWord(input: {
   available: boolean | null;
   printerReachable: boolean | null;
 }): 'offline' | 'off' | 'away';
+
+export const BUILD_CHECK_DELAY_MS: number;
+export const BUILD_RETRY_MS: number;
+export function buildFromHtml(html: unknown): string | null;
+export function shouldReload(input: {
+  loaded: string | null;
+  served: string | null;
+  attempted: string | null;
+}): boolean;
