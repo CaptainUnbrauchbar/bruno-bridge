@@ -167,6 +167,12 @@ export type Config = {
    */
   endedJobFiles: { keep: number; maxBytes: number };
   /**
+   * The stills of prints (AP-48): a picture of the camera every `everyMs` while a print runs, together at most
+   * `maxBytes`, deleted after 30 days, on this server only. `enabled` is off with `PRINT_STILLS=false` and without a
+   * camera; what is there is still deleted in time then.
+   */
+  printStills: { enabled: boolean; everyMs: number; maxBytes: number };
+  /**
    * `null`: no smart plug (`PLUG_MQTT_URL` not set, without mock hardware). With `MOCK_HARDWARE=true` a simulated
    * plug stands in.
    */
@@ -210,6 +216,8 @@ const APP_URL_FORM =
 // As the app hands them out (More > For scripts and AI agents): pq_ and 43 characters of base64url.
 const APP_API_TOKEN_FORM = 'must be an API token of the app: pq_ followed by 43 letters, digits, - or _';
 const APP_SYNC_FORM = 'must be a whole number of minutes between 1 and 1440';
+const STILLS_SECONDS_FORM = 'must be a whole number of seconds between 5 and 3600';
+const STILLS_GIB_FORM = 'must be a whole number of GiB between 1 and 10000';
 const ENDED_KEEP_FORM = 'must be a whole number of jobs between 0 and 10000';
 const ENDED_GIB_FORM = 'must be a whole number of GiB between 1 and 10000';
 const READER_MATCH_FORM = 'must be 1 to 64 printable characters, part of the name of the reader';
@@ -377,6 +385,19 @@ const EnvSchema = z.object({
     .min(1, { error: ENDED_GIB_FORM })
     .max(10000, { error: ENDED_GIB_FORM })
     .default(20),
+  PRINT_STILLS: z.enum(['true', 'false'], { error: 'must be true or false' }).default('true'),
+  PRINT_STILLS_SECONDS: z.coerce
+    .number({ error: STILLS_SECONDS_FORM })
+    .int({ error: STILLS_SECONDS_FORM })
+    .min(5, { error: STILLS_SECONDS_FORM })
+    .max(3600, { error: STILLS_SECONDS_FORM })
+    .default(30),
+  PRINT_STILLS_MAX_GIB: z.coerce
+    .number({ error: STILLS_GIB_FORM })
+    .int({ error: STILLS_GIB_FORM })
+    .min(1, { error: STILLS_GIB_FORM })
+    .max(10000, { error: STILLS_GIB_FORM })
+    .default(10),
   PLUG_MQTT_URL: z.string().refine(isBrokerUrl, { error: PLUG_URL_FORM }).optional(),
   PLUG_TOPIC_PREFIX: topic().default('sem6000/printer'),
   PLUG_BRIDGE_STATUS_TOPIC: topic().default('sem6000/bridge/status'),
@@ -509,6 +530,11 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       slicerConfig(data, mockHardware) !== null &&
       Boolean(data.APP_URL && data.APP_API_TOKEN),
     endedJobFiles: { keep: data.ENDED_JOB_FILES_KEEP, maxBytes: data.ENDED_JOB_FILES_MAX_GIB * GIB },
+    printStills: {
+      enabled: data.PRINT_STILLS === 'true' && go2rtc !== null,
+      everyMs: data.PRINT_STILLS_SECONDS * 1000,
+      maxBytes: data.PRINT_STILLS_MAX_GIB * GIB,
+    },
     plug: plugConfig(data, mockHardware),
     slicer: slicerConfig(data, mockHardware),
     logLevel: data.LOG_LEVEL,

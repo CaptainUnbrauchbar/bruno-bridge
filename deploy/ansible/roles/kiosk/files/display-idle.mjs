@@ -21,6 +21,10 @@
 //     usual. Transitions only (see `createWakeEventDetector`): a state that stays, the first snapshot after the
 //     start and a reconnect that brings back the same state wake nothing. One wake per kind in 10 minutes, but every
 //     tag held to the reader wakes the display and restarts its timers (`PERSON_EVENT_KINDS`).
+//   - People who watch the printer's camera (the live WebSocket's `camera_viewers`): everybody who starts watching
+//     wakes the display, every time, from every state. While somebody watches who is no admin the display only dims:
+//     no standby image, no `off`, also past the standby limit and with the printer unreachable; once the last of them
+//     has left, the timers run on from there. While the WebSocket is gone the last list counts for 60 s more.
 //   - Holds from /panel: while the page shows the NFC link sheet or an open load window it posts `POST /kiosk/hold`
 //     to the proxy every few seconds, and the proxy passes each on to this daemon over `GET /kiosk/holds` (Server-Sent
 //     Events): the display stays active – no dimming – for the hold's seconds, and wakes if it was not (`hold`).
@@ -51,7 +55,8 @@
 //   KIOSK_STATE_FILE          tmpfs path for JSON state shared with proxy.mjs (default /run/bruno-kiosk-idle/state.json)
 //   KIOSK_WAKE_ON_EVENTS      true | false: the whole wake-on-events feature (default true)
 //   KIOSK_WAKE_ON_PRINT_FINISHED, KIOSK_WAKE_ON_PRINT_FAILED, KIOSK_WAKE_ON_PRINT_PAUSED, KIOSK_WAKE_ON_NFC_TAG,
-//   KIOSK_WAKE_ON_NEW_JOB     true | false: one kind of wake event each (default true)
+//   KIOSK_WAKE_ON_NEW_JOB, KIOSK_WAKE_ON_CAMERA_VIEWER
+//                             true | false: one kind of wake event each (default true)
 //   KIOSK_WAKE_QUEUE_POLL_SECONDS  seconds between two queue checks for a new job (default 15, at least 10)
 //   KIOSK_HDMI_SETTLE_MS      after a switch out of `off`, ms until /panel hears of it (HDMI sync; default 1500)
 
@@ -72,6 +77,7 @@ import {
   parseHoldEvent,
   PERSON_EVENT_KINDS,
   parseWakeSwitches,
+  VIEWERS_KEEP_MS,
 } from './display-idle-lib.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -399,7 +405,9 @@ async function applyHardwareState(target, previous) {
   }
 
   if (target === 'dimmed') {
-    await setVcp('10', brightnessDim);
+    // Out of `standby` or `off` (somebody who is no admin watches the camera) the output has to come on as well.
+    if (previous === 'standby' || previous === 'off') await wakeToBrightness(brightnessDim, previous);
+    else await setVcp('10', brightnessDim);
     console.log(`kiosk-idle: display dimmed (brightness ${brightnessDim})`);
     return;
   }
@@ -461,7 +469,9 @@ const printerFeed = {
   retryTimer: null,
   graceTimer: null,
   watchdogTimer: null,
+  viewersTimer: null,
   lastLoggedReachable: null,
+  lastLoggedGuest: false,
 };
 
 // A wake event (see createWakeEventDetector): the same wake as a touch, so waking from `off` goes the touch's way
@@ -469,7 +479,8 @@ const printerFeed = {
 function wakeOnEvent(kind) {
   const state = controller.state;
   // One wake per kind in 10 minutes: an event inside that time does nothing, and is not logged either. A tag held to
-  // the reader wakes every time; logged only when the display was not active (each tap restarts the timers).
+  // the reader and a new viewer of the camera wake every time; logged only when the display was not active (each one
+  // restarts the timers).
   if (controller.wake(kind) && (state !== 'active' || !PERSON_EVENT_KINDS.includes(kind))) {
     console.log(`kiosk-idle: wake on ${kind} (display was ${state})`);
   }
@@ -482,6 +493,31 @@ function updatePrinterReachable(reachable) {
     console.log(`kiosk-idle: printer ${next ? 'reachable (standby mode)' : 'unreachable (off mode)'}`);
   }
   controller.setPrinterReachable(next);
+}
+
+// Whether somebody who is no admin watches the camera, from the list the live WebSocket sent. No name is logged.
+function updateGuestWatching(watching) {
+  if (printerFeed.viewersTimer !== null) {
+    clearTimeout(printerFeed.viewersTimer);
+    printerFeed.viewersTimer = null;
+  }
+  if (printerFeed.lastLoggedGuest !== watching) {
+    printerFeed.lastLoggedGuest = watching;
+    console.log(
+      `kiosk-idle: ${watching ? 'a viewer who is no admin watches (dims only)' : 'no such viewer any more (timers as usual)'}`,
+    );
+  }
+  controller.setGuestWatching(watching);
+}
+
+// Without the feed the last list counts for a while longer: a restart of the bridge is over by then.
+function armViewersKeep() {
+  if (!printerFeed.lastLoggedGuest || printerFeed.viewersTimer !== null) return;
+  printerFeed.viewersTimer = setTimeout(() => {
+    printerFeed.viewersTimer = null;
+    if (!shuttingDown) updateGuestWatching(false);
+  }, VIEWERS_KEEP_MS);
+  printerFeed.viewersTimer.unref();
 }
 
 function clearOfflineGrace() {
@@ -525,6 +561,7 @@ function printerFeedDown() {
   }
   if (shuttingDown) return;
   armOfflineGrace();
+  armViewersKeep();
   schedulePrinterReconnect();
 }
 
@@ -564,8 +601,12 @@ async function connectPrinterFeed() {
     } catch {
       return;
     }
-    // Wake events first, then the reachability of a snapshot (see dispatchLiveMessage).
-    dispatchLiveMessage(message, wakeEvents, { wake: wakeOnEvent, reachable: updatePrinterReachable });
+    // Wake events first, then the reachability of a snapshot and who watches (see dispatchLiveMessage).
+    dispatchLiveMessage(message, wakeEvents, {
+      wake: wakeOnEvent,
+      reachable: updatePrinterReachable,
+      guest: updateGuestWatching,
+    });
   };
   socket.onerror = () => {};
   socket.onclose = () => printerFeedDown();
@@ -573,6 +614,10 @@ async function connectPrinterFeed() {
 
 function stopPrinterFeed() {
   clearOfflineGrace();
+  if (printerFeed.viewersTimer !== null) {
+    clearTimeout(printerFeed.viewersTimer);
+    printerFeed.viewersTimer = null;
+  }
   if (printerFeed.retryTimer !== null) {
     clearTimeout(printerFeed.retryTimer);
     printerFeed.retryTimer = null;

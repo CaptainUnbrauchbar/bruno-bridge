@@ -5,6 +5,7 @@
 
 import { z } from 'zod';
 import { CAMERA_QUALITIES, type CameraQuality } from './camera.ts';
+import type { CameraViewer } from './camera-viewers.ts';
 
 export const CAMERA_CONTRACT = 1;
 
@@ -57,8 +58,26 @@ const FeedsSchema = z.array(z.enum(CAMERA_QUALITIES)).min(1).max(CAMERA_QUALITIE
 export const AppMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('camera.start'), feeds: FeedsSchema }),
   z.object({ type: z.literal('camera.stop') }),
+  // Who watches through the app: always the whole list, one entry per person (section 2.3).
+  z.object({ type: z.literal('camera.viewers'), viewers: z.array(z.unknown()) }),
 ]);
 export type AppMessage = z.infer<typeof AppMessageSchema>;
+
+const AppViewerSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().nullable().catch(null),
+  // Unreadable counts as no admin: the display then stays dimmed rather than going dark for somebody it should not.
+  admin: z.boolean().catch(false),
+  since: z.string().refine((value) => !Number.isNaN(Date.parse(value))),
+});
+
+/** The readable entries of a `camera.viewers` list; one it cannot read does not cost the others. */
+export function appViewers(viewers: readonly unknown[]): CameraViewer[] {
+  return viewers.flatMap((viewer) => {
+    const parsed = AppViewerSchema.safeParse(viewer);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
 
 /** `PUT /api/bridge/camera/publication`: the publisher's offer. */
 export type PublicationRequest = { sdp: string; tracks: { mid: string; name: CameraQuality }[] };

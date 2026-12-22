@@ -6,6 +6,18 @@ export const CAMERA_STALL_MS: number;
 export const CAMERA_START_MS: number;
 export const TEXTS: Record<'en' | 'de', Record<string, unknown>>;
 
+export const VIEWING_REPORT_MS: number;
+export const VIEWING_RETURN_MS: number;
+export type CameraViewingDetails = { viewer_id: string; watching_seconds: number };
+export function createCameraViewing(options: {
+  report: (details: CameraViewingDetails) => Promise<unknown>;
+  end: (ended: { viewer_id: string }) => void;
+  newId: () => string;
+  now?: () => number;
+  setTimer?: (run: () => void, ms: number) => unknown;
+  clearTimer?: (timer: never) => void;
+}): { details(): CameraViewingDetails; playing(): void; stopped(): void };
+
 export function pickLanguage(search: string, languages: readonly string[] | undefined): 'en' | 'de';
 
 export function pickTheme(

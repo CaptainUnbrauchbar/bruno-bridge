@@ -19,6 +19,7 @@ import {
 import { createCameraService } from '../../src/services/camera-realtime/service.ts';
 import { changedAtOnce, feedingColor, printerStatusOf } from '../../src/services/camera-realtime/status.ts';
 import { emptyReading } from '../../src/services/printer/source.ts';
+import { createCameraViewers, type CameraViewers } from '../../src/services/camera/viewers.ts';
 import type { JobRecord } from '../../src/services/queue/store.ts';
 import type { PublisherInbound, PublisherOutbound } from '../../src/publisher/protocol.ts';
 import type { PrinterReading } from '../../src/shared/printer.ts';
@@ -282,7 +283,7 @@ describe('the service', () => {
   beforeEach(() => vi.useFakeTimers({ now: AT }));
   afterEach(() => vi.useRealTimers());
 
-  function setup() {
+  function setup(viewers: Pick<CameraViewers, 'fromApp' | 'appLost'> | null = null) {
     let handlers!: { onOpen(): void; onClose(): void; onMessage(m: Record<string, unknown>): void };
     let connected = false;
     const sent: Record<string, unknown>[] = [];
@@ -294,6 +295,7 @@ describe('the service', () => {
       log: silentLogger,
       reading: () => reading,
       activeJob: () => job,
+      viewers,
       channel: (h) => {
         handlers = h;
         return {
@@ -356,6 +358,32 @@ describe('the service', () => {
     t.publisherSays({ publishing: true, feeds: ['1080p'], error: null });
     expect(t.sent.at(-1)).toEqual({ type: 'camera.state', publishing: true, feeds: ['1080p'], error: null });
     await t.service.close();
+  });
+
+  it('keeps who watches through the app, which never touches the publisher, until 60 s after losing the channel', async () => {
+    const viewers = createCameraViewers({ log: silentLogger });
+    const t = setup(viewers);
+    t.open();
+    t.message({ type: 'camera.start', feeds: ['720p'] });
+    const guest = { id: 'user:7', name: 'Mara Beispiel', admin: false, since: '2026-12-21T13:59:00Z' };
+    t.message({ type: 'camera.viewers', viewers: [guest] });
+    expect(viewers.list()).toEqual([guest]);
+    expect(t.feeds).toEqual([['720p']]);
+    // Unreadable as a whole: the last list stays.
+    t.message({ type: 'camera.viewers', viewers: 'none' });
+    t.close();
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(viewers.list()).toEqual([guest]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(viewers.list()).toEqual([]);
+
+    // Without a list to keep (an entry that hands in none) the message does nothing.
+    const without = setup();
+    without.open();
+    without.message({ type: 'camera.viewers', viewers: [guest] });
+    expect(without.feeds).toEqual([]);
+    await t.service.close();
+    await without.service.close();
   });
 
   it('starts and stops the publisher as the app asks, ignores other types, and stops 60 s after losing the channel', async () => {
