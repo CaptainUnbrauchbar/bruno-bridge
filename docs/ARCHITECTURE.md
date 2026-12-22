@@ -3628,7 +3628,9 @@ when they need it. Read the section of the area you change; keep it current in t
     knows the presets of the bundle where there is one, else every name built as a P2S preset's, the preset files,
     and – as OrcaSlicer – every `Generic` name), and a binary STL
     whose header says `mock:exit=<code>`, `mock:ended=oom-kill|signal` or `mock:delay=<ms>` ends or waits as told
-    (the fake app's `unsliceable.stl`). Into an empty base folder it writes the server's own presets – the eight
+    (the fake app's `unsliceable.stl`; `scripts/slicing-e2e/run.mjs` uses the delay to run slicing for users between
+    a checkout of the app and this bridge on one machine and compares the two after each scenario – by hand, before a
+    release that changes the channel). Into an empty base folder it writes the server's own presets – the eight
     printer presets and the 28 profiles, the same files as the role installs (a test compares them) – and its
     result names the nozzle of the printer preset it was run with, diameter and flow type, as OrcaSlicer's does.
   - **Found on the server (2026-12-20):** real models of the app slice and queue as built; a restart of the bridge
