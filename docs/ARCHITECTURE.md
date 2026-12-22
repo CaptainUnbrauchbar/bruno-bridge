@@ -67,7 +67,10 @@ when they need it. Read the section of the area you change; keep it current in t
   that is being set up, so that its assignment is kept before the database closes (not for a tag being stored
   in the app: that one is learned at the next scan); the printer connection one after it, and the print records'
   subscription to the queue before the database). An uncaught fault is logged and
-  ends the process; systemd starts a fresh one.
+  ends the process; systemd starts a fresh one. So does an error of the database that nobody caught: an I/O error, or
+  another process holding its write lock for longer than the busy timeout of 5 s (seen within seconds, because the
+  printer's reports are written; one that a request or a check meets first is logged and answered 500). The log's last
+  line is always `The bridge ended` with the exit code; a log without it means a process killed from outside or crashed.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
   clock or database: the transitions of a job as one table, the rules of the plate, and `decide`, which says
   whether the next job may start. `docs/QUEUE.md` explains them with the same tables – **change code, tests and
