@@ -10,7 +10,7 @@
 // and the previews in R2 are compared (`compare` in world.mjs). All of them take about 6 minutes, 8b alone two. Logs
 // and data are in the system's folder for temporary files, below `bruno-slicing-e2e`.
 //
-// `--old-bridge`: a `--bridge` of v0.11.1 or older, which never confirms a discard; what it cannot do is skipped, and
+// `--old-bridge`: a `--bridge` of v0.12.0 or older, which never confirms a discard; what it cannot do is skipped, and
 // some of 3 and 5 fail there, because that is what the later versions repaired.
 //
 //   world.mjs   both sides with helpers, the comparison       proxy.mjs         holds back calls, cuts the channel
@@ -29,7 +29,7 @@ const { values: args } = parseArgs({
     only: { type: 'string' },
     basic: { type: 'boolean', default: false },
     port: { type: 'string', default: '5320' },
-    /** The bridge never confirms a discard (v0.11.1 and older): what waits in `slicing_cleanup` is no difference. */
+    /** The bridge never confirms a discard (v0.12.0 and older): what waits in `slicing_cleanup` is no difference. */
     'old-bridge': { type: 'boolean', default: false },
   },
 });
