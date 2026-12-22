@@ -13,14 +13,14 @@
 //     `standby`) only once the attempt to switch the display has ended. Until then the page stays behind its standby
 //     shield or black, so a touch on a display that is still dark only wakes it and never reaches a control – above
 //     all after a wake event, which no touch of the person announced.
-//   - Wake events (`createWakeEventDetector`): a print that finishes, fails or pauses, a tag a person held to the
-//     NFC reader and a new job in the queue wake the display like a touch. Transitions only, never levels: the
-//     detector compares each message with the last one it knew, so a state that stays wakes nothing, and the first
-//     state it learns (helper start) is only a baseline. One wake per kind in 10 minutes (`wake(kind)`), and an event
-//     never clears the standby limit: a flaky or flapping source cannot keep the display on. A tag held to the reader
-//     is the exception to the 10 minutes (`PERSON_EVENT_KINDS`): someone stands at the panel, so every tap wakes the
-//     display and restarts its timers, as a touch does. The switches come from the environment
-//     (`parseWakeSwitches`).
+//   - Wake events (`createWakeEventDetector`): a print that finishes, fails or pauses, a run-out the printer waits
+//     for (a kind of its own, so it wakes although a pause did just before), a tag a person held to the NFC reader
+//     and a new job in the queue wake the display like a touch. Transitions only, never levels: the detector compares
+//     each message with the last one it knew, so a state that stays wakes nothing, and the first state it learns
+//     (helper start) is only a baseline. One wake per kind in 10 minutes (`wake(kind)`), and an event never clears
+//     the standby limit: a flaky or flapping source cannot keep the display on. A tag held to the reader is the
+//     exception to the 10 minutes (`PERSON_EVENT_KINDS`): someone stands at the panel, so every tap wakes the display
+//     and restarts its timers, as a touch does. The switches come from the environment (`parseWakeSwitches`).
 //   - Holds (`hold(ms)`, `parseHoldEvent`): while /panel shows something a person works with – the NFC link sheet,
 //     a load window that is open – it holds the display awake through the proxy (`POST /kiosk/hold`, passed on at
 //     `GET /kiosk/holds`), and the display does not dim meanwhile.
@@ -441,13 +441,13 @@ export function createIdleController({
       wakeToActive(true);
     },
     /**
-     * Called for a wake event of `kind` (a print finished, failed or paused, a tag held to the NFC reader, a new job,
-     * somebody who starts watching the camera; see `createWakeEventDetector`): wakes like a touch, from every state including `off` after the standby limit,
-     * and restarts the idle timers – but once per kind in `eventWindowMs` (10 min): an event of a kind that woke the
-     * display less long ago does nothing at all. A kind of `personKinds` (a tag, a new viewer) wakes and
-     * restarts the timers every time. It never clears the standby limit: a display that went `off` by it dims and
-     * goes `off` again, and the limit counts on from the first standby after the last touch. Returns whether it
-     * woke the display (or restarted its timers).
+     * Called for a wake event of `kind` (a print finished, failed or paused, a run-out, a tag held to the NFC reader,
+     * a new job, somebody who starts watching the camera; see `createWakeEventDetector`): wakes like a touch, from
+     * every state including `off` after the standby limit, and restarts the idle timers – but once per kind in
+     * `eventWindowMs` (10 min): an event of a kind that woke the display less long ago does nothing at all. A kind of
+     * `personKinds` (a tag, a new viewer) wakes and restarts the timers every time. It never clears the standby
+     * limit: a display that went `off` by it dims and goes `off` again, and the limit counts on from the first
+     * standby after the last touch. Returns whether it woke the display (or restarted its timers).
      */
     wake(kind = 'event') {
       if (stopped) return false;
@@ -560,6 +560,7 @@ export const WAKE_EVENT_SWITCHES = Object.freeze({
   print_finished: 'KIOSK_WAKE_ON_PRINT_FINISHED',
   print_failed: 'KIOSK_WAKE_ON_PRINT_FAILED',
   print_paused: 'KIOSK_WAKE_ON_PRINT_PAUSED',
+  print_runout: 'KIOSK_WAKE_ON_PRINT_RUNOUT',
   nfc_tag: 'KIOSK_WAKE_ON_NFC_TAG',
   new_job: 'KIOSK_WAKE_ON_NEW_JOB',
   camera_viewer: 'KIOSK_WAKE_ON_CAMERA_VIEWER',
@@ -667,6 +668,11 @@ const PRINT_STATE_EVENTS = new Map([
  *     taken away, as the load window counts it. A tag that lay on the reader when it came up, or one the reader lost
  *     for a moment and found again, wakes nothing (the message right after a connection carries the event `null` and
  *     gives nothing).
+ *   - `liveMessage` with a `runout` message gives `print_runout` once for each run-out (its `id`), when the printer
+ *     waits for it (`waiting`) – not when it went on by itself from another slot, which needs nobody. A kind of its
+ *     own beside `print_paused`: the pause of a run-out that follows another pause within 10 minutes would wake
+ *     nothing. One that was there already when the feed opened (`connected`) is no new one, by `ran_out_at`: the
+ *     bridge says nothing on connecting while there is none, so the first message is no baseline.
  *   - `queue(body)` takes an answer of `GET /api/queue`: a job id above the highest one of the previous answer gives
  *     `new_job` (job ids only grow, so a deleted job, a restart or a failed request never looks like a new job; the
  *     first answer is only a baseline).
@@ -683,6 +689,11 @@ export function createWakeEventDetector({ enabled = WAKE_EVENT_KINDS, startedMs 
   let highestJobId = null;
   // The start last known for each viewer's id, the most recently seen last. Ids only, never a name.
   const viewingSince = new Map();
+  // The run-out last known to wait or to have been there on connecting, and when the feed opened, to the second:
+  // `ran_out_at` has no milliseconds.
+  let runoutId = null;
+  const toSecond = (ms) => Math.floor(ms / 1000) * 1000;
+  let feedOpenedMs = toSecond(startedMs);
   const newViewing = (viewers) => {
     let isNew = false;
     for (const viewer of Array.isArray(viewers) ? viewers : []) {
@@ -697,6 +708,13 @@ export function createWakeEventDetector({ enabled = WAKE_EVENT_KINDS, startedMs 
     while (viewingSince.size > 200) viewingSince.delete(viewingSince.keys().next().value);
     return isNew;
   };
+  const newRunout = (runout) => {
+    const ranOutMs = Date.parse(runout?.ran_out_at);
+    if (typeof runout?.id !== 'string' || Number.isNaN(ranOutMs)) return false;
+    if (runout.waiting !== true || runout.id === runoutId) return false;
+    runoutId = runout.id;
+    return ranOutMs >= feedOpenedMs;
+  };
   const pick = (kind) => (kind !== undefined && on.has(kind) ? [kind] : []);
 
   return {
@@ -707,6 +725,10 @@ export function createWakeEventDetector({ enabled = WAKE_EVENT_KINDS, startedMs 
     /** The highest job id of the last readable queue answer (`null` before the first). */
     get highestJobId() {
       return highestJobId;
+    },
+    /** Called when the helper opens the live feed, each time: a run-out from before `atMs` is no new one. */
+    connected(atMs = Date.now()) {
+      feedOpenedMs = toSecond(atMs);
     },
     liveMessage(message) {
       if (message?.type === 'nfc') {
@@ -721,6 +743,7 @@ export function createWakeEventDetector({ enabled = WAKE_EVENT_KINDS, startedMs 
           : [];
       }
       if (message?.type === 'camera_viewers') return newViewing(message.viewers) ? pick('camera_viewer') : [];
+      if (message?.type === 'runout') return newRunout(message.runout) ? pick('print_runout') : [];
       if (message?.type !== 'snapshot') return [];
       const snapshot = message.snapshot;
       const state = typeof snapshot?.state === 'string' ? snapshot.state : 'unknown';

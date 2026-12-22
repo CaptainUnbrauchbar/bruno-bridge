@@ -529,6 +529,11 @@ const nfc = (
         : { kind, at: '2026-12-18T10:00:00Z' },
   state: {},
 });
+/** A `runout` message for a run-out of now. */
+const runoutOf = ({ waiting }: { waiting: boolean }) => ({
+  type: 'runout',
+  runout: { id: '41-0', ran_out_at: new Date().toISOString(), waiting },
+});
 const slots = { type: 'slots', event: null, slots: [] };
 const heartbeat = { type: 'heartbeat', sent_at: '2026-12-18T10:00:00Z' };
 const queueOf = (...ids: number[]) => ({
@@ -748,6 +753,7 @@ describe('kiosk wake events: the detector (transitions, never levels)', () => {
       'print_finished',
       'print_failed',
       'print_paused',
+      'print_runout',
       'nfc_tag',
       'new_job',
       'camera_viewer',
@@ -762,11 +768,14 @@ describe('kiosk wake events: the detector (transitions, never levels)', () => {
         KIOSK_WAKE_ON_NEW_JOB: 'false',
         KIOSK_WAKE_ON_PRINT_PAUSED: '0',
       }),
-    ).toEqual({ enabled: ['print_finished', 'print_failed', 'nfc_tag', 'camera_viewer'], invalid: [] });
+    ).toEqual({
+      enabled: ['print_finished', 'print_failed', 'print_runout', 'nfc_tag', 'camera_viewer'],
+      invalid: [],
+    });
     // Ansible renders True/False; a blank value means the default.
     expect(
       parseWakeSwitches({ KIOSK_WAKE_ON_NFC_TAG: 'False', KIOSK_WAKE_ON_PRINT_FAILED: ' ' }).enabled,
-    ).toEqual(['print_finished', 'print_failed', 'print_paused', 'new_job', 'camera_viewer']);
+    ).toEqual(['print_finished', 'print_failed', 'print_paused', 'print_runout', 'new_job', 'camera_viewer']);
     // A value that is no boolean is reported (the daemon then refuses to start), also while the feature is off.
     expect(parseWakeSwitches({ KIOSK_WAKE_ON_EVENTS: 'off', KIOSK_WAKE_ON_PRINT_FINISHED: 'maybe' })).toEqual(
       {
@@ -1591,6 +1600,7 @@ describe('kiosk wake events: which event wakes from which state', () => {
     'a print that finishes': (t) => t.deliver(snapshot('finished')),
     'a print that fails': (t) => t.deliver(snapshot('failed')),
     'a print that pauses': (t) => t.deliver(snapshot('paused')),
+    'a run-out the printer waits for': (t) => t.deliver(runoutOf({ waiting: true })),
     'a tag placed on the reader': (t) => t.deliver(nfc('tag_placed')),
     'a new job': (t) => t.checkQueue(queueOf(4, 3)),
   };
@@ -1601,6 +1611,10 @@ describe('kiosk wake events: which event wakes from which state', () => {
       t.deliver(snapshot('preparing'));
     },
     'a snapshot whose state is unknown': (t) => t.deliver(snapshot('unknown')),
+    'a run-out the printer went on from by itself, and none any more': (t) => {
+      t.deliver(runoutOf({ waiting: false }));
+      t.deliver({ type: 'runout', runout: null });
+    },
     'a heartbeat and a slots message': (t) => {
       t.deliver(heartbeat);
       t.deliver(slots);

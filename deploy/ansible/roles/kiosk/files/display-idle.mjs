@@ -15,12 +15,13 @@
 //     though the printer is reachable (saves the backlight, avoids image retention of the static lockscreen); from
 //     there only a touch or a wake event wakes it, printer reachability changes keep it off.
 //   - Wake events (each switchable, all on by default): a print that turns `finished`, `failed` or `paused` (from the
-//     live WebSocket's snapshots), a tag held to the NFC reader (its `nfc` messages, `tag_placed`) and a new job in
-//     the queue (`GET /api/queue` through the proxy every KIOSK_WAKE_QUEUE_POLL_SECONDS, only while the printer counts
-//     as reachable) wake the display to active exactly like a touch, from every state; then the idle timers run as
-//     usual. Transitions only (see `createWakeEventDetector`): a state that stays, the first snapshot after the
-//     start and a reconnect that brings back the same state wake nothing. One wake per kind in 10 minutes, but every
-//     tag held to the reader wakes the display and restarts its timers (`PERSON_EVENT_KINDS`).
+//     live WebSocket's snapshots), a run-out the printer waits for (its `runout` messages; a kind of its own beside
+//     the pause), a tag held to the NFC reader (its `nfc` messages, `tag_placed`) and a new job in the queue (`GET
+//     /api/queue` through the proxy every KIOSK_WAKE_QUEUE_POLL_SECONDS, only while the printer counts as reachable)
+//     wake the display to active exactly like a touch, from every state; then the idle timers run as usual.
+//     Transitions only (see `createWakeEventDetector`): a state that stays, the first snapshot after the start and a
+//     reconnect that brings back the same state wake nothing. One wake per kind in 10 minutes, but every tag held to
+//     the reader wakes the display and restarts its timers (`PERSON_EVENT_KINDS`).
 //   - People who watch the printer's camera (the live WebSocket's `camera_viewers`): everybody who starts watching
 //     wakes the display, every time, from every state. While somebody watches who is no admin the display only dims:
 //     no standby image, no `off`, also past the standby limit and with the printer unreachable; once the last of them
@@ -54,8 +55,8 @@
 //   KIOSK_PROXY_URL           loopback proxy URL for printer reachability (default http://127.0.0.1:8788; off disables)
 //   KIOSK_STATE_FILE          tmpfs path for JSON state shared with proxy.mjs (default /run/bruno-kiosk-idle/state.json)
 //   KIOSK_WAKE_ON_EVENTS      true | false: the whole wake-on-events feature (default true)
-//   KIOSK_WAKE_ON_PRINT_FINISHED, KIOSK_WAKE_ON_PRINT_FAILED, KIOSK_WAKE_ON_PRINT_PAUSED, KIOSK_WAKE_ON_NFC_TAG,
-//   KIOSK_WAKE_ON_NEW_JOB, KIOSK_WAKE_ON_CAMERA_VIEWER
+//   KIOSK_WAKE_ON_PRINT_FINISHED, KIOSK_WAKE_ON_PRINT_FAILED, KIOSK_WAKE_ON_PRINT_PAUSED,
+//   KIOSK_WAKE_ON_PRINT_RUNOUT, KIOSK_WAKE_ON_NFC_TAG, KIOSK_WAKE_ON_NEW_JOB, KIOSK_WAKE_ON_CAMERA_VIEWER
 //                             true | false: one kind of wake event each (default true)
 //   KIOSK_WAKE_QUEUE_POLL_SECONDS  seconds between two queue checks for a new job (default 15, at least 10)
 //   KIOSK_HDMI_SETTLE_MS      after a switch out of `off`, ms until /panel hears of it (HDMI sync; default 1500)
@@ -587,6 +588,8 @@ async function connectPrinterFeed() {
   wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:';
   wsUrl.search = new URLSearchParams({ ticket }).toString();
 
+  // Before the socket opens: a run-out from then on counts as new, one the bridge has already does not.
+  wakeEvents.connected();
   const socket = new WebSocket(wsUrl);
   printerFeed.socket = socket;
   printerFeed.lastMessage = Date.now();

@@ -1143,7 +1143,8 @@ when they need it. Read the section of the area you change; keep it current in t
   (`PUT /api/jobs/{id}/power-off-after`), also while the job prints, and the tap guard counts the row and its state.
 - Kiosk display wakes on events (AP-45, to-do `kiosk-wake-on-events`): besides a touch, `bruno-kiosk-idle.service`
   wakes the display to active from every state when a print turns `finished`, `failed` or `paused` (live
-  snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`), somebody starts watching the camera (admin
+  snapshots), the filament runs out and the printer waits (`runout` message, once per `id`, with 10 minutes of its own
+  beside the pause; not one from before the connection, by `ran_out_at`), a tag is placed on the NFC reader (`nfc` message `tag_placed`), somebody starts watching the camera (admin
   or not; an `id` in `camera_viewers` that is new, or back with a `since` more than 30 s later) or a new job arrives (the
   highest id in `GET /api/queue`, asked through the kiosk proxy every 15 s while the printer is reachable) – transitions only, so a
   state that stays, the first snapshot after a start and a reconnect that brings back the same state wake nothing;
@@ -3138,8 +3139,9 @@ when they need it. Read the section of the area you change; keep it current in t
     `stand_in_slots` of the snapshot tells what the printer itself says (`device.extruder.info[].filam_bak`, bit masks
     of slots that back each other up, decoded by `decodeStandInSlots`; `docs/HARDWARE.md` of the main repository). No
     rule decides by it yet.
-  - **The push** (`print_paused` with `cause` `filament_runout`) carries `runout`: slot, spool, percent, layer. The
-    display wakes on the pause as before.
+  - **The push** (`print_paused` with `cause` `filament_runout`) carries `runout`: slot, spool, percent, layer.
+  - **The kiosk display** wakes on the pause as before, and on the run-out itself as a kind of its own (`print_runout`):
+    one kind wakes once in 10 minutes, so a run-out soon after a pause somebody made would have stayed in the dark.
   - Tests: `test/runout/` (`rules`, `api`, and `entry`: the real process against the fake printer and app, from the
     run-out to the bookings), `test/panel-runout.test.ts`.
 - Usage bookings (AP-34, to-do `usage-bookings-ap34`; built 2026-12-18 against the fake app; per segment since

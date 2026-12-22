@@ -244,8 +244,8 @@ is made at the printer's own screen, whose commands the recorder hears as well.
 ### B. Without one (a pause is expected)
 
 3. After five more layers **cut at A4**. Expected: the printer pauses. Leave everything alone for 30 s, then
-   photograph **the printer's message with its buttons**. Check: the panel woke up and names the empty slot with the
-   right spool, *Fortsetzen* is off, A1 is named as the other colour, the push names slot, spool and progress.
+   photograph **the printer's message with its buttons**. Check: the panel woke up (`wake on print_paused` and
+   `wake on print_runout` in the journal of `bruno-kiosk-idle`) and names the empty slot with the right spool, *Fortsetzen* is off, A1 is named as the other colour, the push names slot, spool and progress.
    `curl -s http://127.0.0.1:8788/api/runout > runout-pause.json`.
 
 ### C. The ways on from another slot (at the printer's screen only)
@@ -255,7 +255,8 @@ is made at the printer's own screen, whose commands the recorder hears as well.
 5. **Only if it did not: the screen's own way.** If its message or its filament menu offers another slot or loading
    A1, do that, then resume at the screen. Follow the screen when it asks to pull filament out.
 6. If 4 or 5 went on: let it print five layers (the panel should say "weiter aus A1"), then **cut at A1** for the
-   next pause. If neither did, go on right away.
+   next pause. If neither did, go on right away. Within 10 minutes of the last run-out the panel stays dimmed: each
+   kind wakes it once in that time.
 
 ### D. A new spool
 
