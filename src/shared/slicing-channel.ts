@@ -76,6 +76,8 @@ export const SlicingStartMessageSchema = z
     orient: z.boolean().default(false),
     replaces_job_id: z.number().int().positive().nullable().optional(),
     user_id: z.number().int().positive(),
+    /** The person is an admin; an app from before the field does not say so. */
+    by_admin: z.boolean().default(false),
   })
   .refine((start) => (start.filament == null) !== (start.filaments == null));
 export type SlicingStartMessage = z.infer<typeof SlicingStartMessageSchema>;
@@ -181,4 +183,9 @@ export type SlicingEndedData = {
   nozzle: { diameter_mm: number | null; flow: string | null } | null;
   plate_type: string | null;
   job_id: number | null;
+  /**
+   * The jobs that went from the queue when this slicing's own was added, also when that one was dropped since: what
+   * the app shows as their result is gone.
+   */
+  replaced_job_ids: number[];
 };

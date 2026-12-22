@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from '../../src/lib/log.ts';
+import { createCameraViewers } from '../../src/services/camera/viewers.ts';
 import {
   createPrinterLive,
   LIVE_CLOSE,
@@ -886,5 +887,26 @@ describe('the slicings in the live feed', () => {
     expect(slicing.listeners.size).toBe(1);
     await live.close();
     expect(slicing.listeners.size).toBe(0);
+  });
+});
+
+describe('who watches the camera in the live feed', () => {
+  it('goes to a client of the list when it connects, also an empty one, and at once at every change', () => {
+    const viewers = createCameraViewers({ log: silentLogger });
+    const { live } = setup({ viewers });
+    const panel = fakeClient();
+    const slicer = fakeClient();
+    live.open(panel.client, { viewers: true });
+    live.open(slicer.client);
+    const listsOf = (client: ReturnType<typeof fakeClient>) =>
+      client.sent.flatMap((m) => (m.type === 'camera_viewers' ? [m.viewers.map(({ name }) => name)] : []));
+
+    const guest = { id: 'user:7', name: 'Mara Beispiel', admin: false, since: '2026-12-17T14:00:00Z' };
+    viewers.fromApp([guest]);
+    viewers.fromApp([guest]);
+    viewers.fromApp([]);
+
+    expect(listsOf(panel)).toEqual([[], ['Mara Beispiel'], []]);
+    expect(listsOf(slicer)).toEqual([]);
   });
 });

@@ -1,12 +1,15 @@
 // Slicing for users over the control channel (docs/SLICING_CHANNEL.md of the main repository): the line, the start
 // through the app, the end as `slicing_ended`, the preview upload, the refusals, cancel, discard and sync.
 
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createFakeApp, type FakeAppControls } from '../../src/adapters/app/fake.ts';
 import { createMockSlicer } from '../../src/adapters/slicer/mock.ts';
 import { openDatabase, type Database } from '../../src/db/database.ts';
-import { migrate } from '../../src/db/migrate.ts';
+import { migrate, readMigrations } from '../../src/db/migrate.ts';
+import type { AppError } from '../../src/lib/errors.ts';
 import type { Channel } from '../../src/services/camera-realtime/channel.ts';
 import { createControlHub, type ChannelArea } from '../../src/services/camera-realtime/hub.ts';
 import type { OutboxEntryInput } from '../../src/services/outbox/service.ts';
@@ -20,6 +23,8 @@ import {
   createSlicingService,
   type SlicingService,
 } from '../../src/services/slicing/service.ts';
+import { buildPreview } from '../../src/services/slicing/preview.ts';
+import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import type { SlicingEndedData } from '../../src/shared/slicing-channel.ts';
 import type { SlicingNozzleState } from '../../src/shared/slicing.ts';
 import type { Spool } from '../../src/shared/spools.ts';
@@ -54,9 +59,13 @@ let handlers: ChannelArea;
 let spools: Map<number, Spool>;
 let delayMs: number;
 let nozzle: SlicingNozzleState;
-/** What the service awaits before it has a row (`freshSpools`), and before it adds the job (the file's save). */
+/**
+ * What the service awaits before it has a row (`freshSpools`), before it adds the job (the file's save), and between
+ * the job and the end (the preview).
+ */
 let beforeRow: () => Promise<void>;
 let beforeJob: () => Promise<void>;
+let beforePreview: () => Promise<void>;
 let clock: () => Date;
 
 function setup(): void {
@@ -89,6 +98,10 @@ function setup(): void {
       },
     },
     freshSpools: () => beforeRow(),
+    preview: async (gcode, options) => {
+      await beforePreview();
+      return buildPreview(gcode, options);
+    },
     now: () => clock(),
     dataDir: dirs.dataDir,
     check: releasePreflightCheck(printer),
@@ -145,6 +158,7 @@ beforeEach(() => {
   nozzle = { diameter_mm: 0.4, flow: 'standard', known: true };
   beforeRow = async () => {};
   beforeJob = async () => {};
+  beforePreview = async () => {};
   clock = () => new Date();
   setup();
 });
@@ -420,13 +434,14 @@ function gate() {
 const cancel = (id: string) => handlers.onMessage({ type: 'slicing.cancel', slicing_id: id });
 const discard = (id: string) => handlers.onMessage({ type: 'slicing.discard', slicing_id: id });
 const discarded = (id: string) => sent.some((m) => m.type === 'slicing.discarded' && m.slicing_id === id);
-const admin = () =>
+const admin = (extra: { file_id?: number; plate?: number; replaces_job_id?: number } = {}) =>
   service.start({
     request_id: 12,
     file_id: 1,
     profile_id: PROFILE,
     target: { kind: 'ams', unit: 0, slot: 0 },
     orient: false,
+    ...extra,
   });
 
 describe('a discard, whenever it comes', () => {
@@ -442,19 +457,48 @@ describe('a discard, whenever it comes', () => {
     expect(queue.jobs()).toEqual([]);
   });
 
-  it('deletes the job of one that was importing already, and never tells the app of a result', async () => {
+  it('never adds the job of one that imports, and leaves the earlier result where it is', async () => {
+    start(ID_A);
+    await until(() => endedOf(ID_A) !== undefined, 'the first');
+    const first = endedOf(ID_A)!.job_id!;
     const held = gate();
     beforeJob = held.wait;
-    start(ID_A);
+    start(ID_B);
     await until(held.reached, 'the import');
-    discard(ID_A);
-    expect(discarded(ID_A)).toBe(false);
+    discard(ID_B);
+    expect(discarded(ID_B)).toBe(false);
     held.open();
-    await until(() => discarded(ID_A), 'the confirmation');
-    await until(() => endedOf(ID_A) !== undefined, 'the end');
+    await until(() => discarded(ID_B), 'the confirmation');
+    await until(() => endedOf(ID_B) !== undefined, 'the end');
+    expect(service.findByAppId(ID_B)).toMatchObject({ status: 'cancelled', importedJobId: null });
+    expect(endedOf(ID_B)).toMatchObject({ status: 'cancelled', job_id: null, replaced_job_ids: [] });
+    expect(queue.jobs().map((job) => job.id)).toEqual([first]);
+    // The file of the result nobody wanted is gone as well, the first one's stays.
+    expect(readdirSync(join(dirs.dataDir, 'files'))).toHaveLength(1);
+  });
+
+  it('deletes the job of one that had it already, and tells the app which job that one had replaced', async () => {
+    start(ID_A);
+    await until(() => endedOf(ID_A) !== undefined, 'the first');
+    const first = endedOf(ID_A)!.job_id!;
+    const held = gate();
+    beforePreview = held.wait;
+    start(ID_B);
+    await until(held.reached, 'the preview');
+    expect(queue.jobs()).toHaveLength(1);
+    discard(ID_B);
+    expect(discarded(ID_B)).toBe(false);
+    held.open();
+    await until(() => discarded(ID_B), 'the confirmation');
+    await until(() => endedOf(ID_B) !== undefined, 'the end');
     expect(queue.jobs()).toEqual([]);
-    expect(endedOf(ID_A)).toMatchObject({ status: 'cancelled', job_id: null, result: null });
-    expect(app.previews().size).toBe(0);
+    expect(endedOf(ID_B)).toMatchObject({
+      status: 'cancelled',
+      job_id: null,
+      result: null,
+      replaced_job_ids: [first],
+    });
+    expect([...app.previews().keys()]).toEqual([ID_A]);
   });
 
   it('is confirmed for a waiting one, an ended one and one the bridge does not know', async () => {
@@ -523,18 +567,202 @@ describe('one job per request and file, by the bridge’s own look', () => {
   }
   const release = (id: number) => db.run('UPDATE jobs SET on_hold = 0 WHERE id = ?', id);
 
-  it('replaces a job on hold the app did not name', async () => {
+  const adminDone = async (extra: { replaces_job_id?: number } = {}): Promise<number> => {
+    const record = await admin(extra);
+    await until(() => service.get(record.id).status === 'done', 'the admin’s');
+    return service.get(record.id).jobId!;
+  };
+  const endJob = (id: number) =>
+    db.run("UPDATE jobs SET status = 'COMPLETED', on_hold = 0, queue_position = NULL WHERE id = ?", id);
+  const jobIds = () => queue.jobs().map((job) => job.id);
+
+  it('replaces a job on hold the app did not name, and tells the app', async () => {
     const first = await done(ID_A);
+    expect(endedOf(ID_A)!.replaced_job_ids).toEqual([]);
     const second = await done(ID_B);
-    expect(queue.jobs().map((job) => job.id)).toEqual([second]);
+    expect(jobIds()).toEqual([second]);
     expect(second).not.toBe(first);
+    expect(endedOf(ID_B)!.replaced_job_ids).toEqual([first]);
   });
 
-  it('replaces the job of an admin’s slicing of the same file', async () => {
+  it('never replaces the job of an admin’s slicing: refused before it begins', async () => {
+    const job = await adminDone();
+    start(ID_A);
+    await until(() => endedOf(ID_A) !== undefined, 'the refusal');
+    expect(endedOf(ID_A)).toMatchObject({
+      slicing_id: null,
+      status: 'failed',
+      error: { code: 'sliced_by_admin' },
+      replaced_job_ids: [],
+    });
+    const { message } = endedOf(ID_A)!.error!;
+    expect(message.en).toContain('An admin has already sliced this model');
+    expect(message.de).toContain('Ein Admin hat dieses Modell schon gesliced');
+    expect(`${message.en}${message.de}`).not.toMatch(/\d/);
+    // The same for one the admin released already; another file of the request is sliced as ever.
+    release(job);
+    start(ID_B);
+    await until(() => endedOf(ID_B) !== undefined, 'the refusal');
+    expect(endedOf(ID_B)!.error!.code).toBe('sliced_by_admin');
+    expect(jobIds()).toEqual([job]);
+    await done(ID_C, { file_id: 2 });
+    expect(jobIds()).toHaveLength(2);
+  });
+
+  it('counts a slicing an admin started through the app as the admin’s', async () => {
+    const first = await done(ID_A);
+    const job = await done(ID_B, { user_id: 1, by_admin: true });
+    expect(endedOf(ID_B)!.replaced_job_ids).toEqual([first]);
+    start(ID_C);
+    await until(() => endedOf(ID_C) !== undefined, 'the refusal');
+    expect(endedOf(ID_C)!.error!.code).toBe('sliced_by_admin');
+    expect(jobIds()).toEqual([job]);
+    // The admin may replace it with another one.
+    const again = await done('8d2f0a9e-6c1d-4b8e-9a51-0f2c3d4e5f63', { user_id: 1, by_admin: true });
+    expect(jobIds()).toEqual([again]);
+  });
+
+  it('refuses one that waited in the line behind the admin’s slicing of the same model', async () => {
+    const held = gate();
+    beforeJob = held.wait;
     const record = await admin();
-    await until(() => service.get(record.id).status === 'done', 'the admin’s');
-    const job = await done(ID_A);
-    expect(queue.jobs().map((entry) => entry.id)).toEqual([job]);
+    start(ID_A);
+    expect(appSlicing.line()).toEqual([ID_A]);
+    await until(held.reached, 'the admin’s import');
+    held.open();
+    await until(() => endedOf(ID_A) !== undefined, 'the refusal');
+    expect(endedOf(ID_A)!.error!.code).toBe('sliced_by_admin');
+    expect(jobIds()).toEqual([service.get(record.id).jobId]);
+  });
+
+  it('refuses in the import when an admin’s job of the model came meanwhile', async () => {
+    const ended = await adminDone();
+    endJob(ended);
+    const held = gate();
+    beforeJob = held.wait;
+    start(ID_A);
+    await until(held.reached, 'the import');
+    // The print of the admin's slicing is queued once more while the person's is sliced.
+    const again = queue.requeue(ended);
+    held.open();
+    await until(() => endedOf(ID_A) !== undefined, 'the refusal');
+    expect(endedOf(ID_A)).toMatchObject({
+      status: 'failed',
+      job_id: null,
+      error: { code: 'sliced_by_admin' },
+    });
+    expect(queue.openJobs().map((job) => job.id)).toEqual([again.id]);
+  });
+
+  it('lets an admin’s slicing replace a person’s job, and tells the app', async () => {
+    const first = await done(ID_A);
+    const job = await adminDone({ replaces_job_id: first });
+    expect(jobIds()).toEqual([job]);
+    const told = ended().find((data) => data.origin === 'admin');
+    expect(told).toMatchObject({ status: 'done', job_id: job, replaced_job_ids: [first] });
+  });
+
+  it('finds a job that was queued again after its print, whatever became of the ended one', async () => {
+    const first = await done(ID_A);
+    endJob(first);
+    const again = queue.requeue(first);
+    // The ended job goes with the old files, the slicing's row with the older slicings.
+    queue.remove(first);
+    db.run('DELETE FROM slicings');
+    expect(queue.job(again.id)).toMatchObject({ requeuedFrom: null, sliced: { fileId: 1, by: 'app' } });
+    const second = await done(ID_B);
+    expect(jobIds()).toEqual([second]);
+    expect(endedOf(ID_B)!.replaced_job_ids).toEqual([again.id]);
+
+    endJob(second);
+    release(queue.requeue(second).id);
+    start(ID_C);
+    await until(() => endedOf(ID_C) !== undefined, 'the refusal');
+    expect(endedOf(ID_C)!.error!.code).toBe('already_released');
+  });
+
+  it('lets an admin replace a job that was queued again', async () => {
+    const first = await done(ID_A);
+    endJob(first);
+    const again = queue.requeue(first);
+    const job = await adminDone({ replaces_job_id: again.id });
+    expect(queue.openJobs().map((entry) => entry.id)).toEqual([job]);
+  });
+
+  it('leaves a job that was queued again alone when the slicing is discarded: that was the admin’s doing', async () => {
+    const first = await done(ID_A);
+    endJob(first);
+    const again = queue.requeue(first);
+    discard(ID_A);
+    expect(discarded(ID_A)).toBe(true);
+    expect(queue.openJobs().map((entry) => entry.id)).toEqual([again.id]);
+  });
+
+  // plates.3mf of the example projects: two plates with something on them.
+  const plate = (number: number) => ({ file_id: 12, plate: number });
+  const adminPlate = async (number: number, replaces?: number): Promise<number> => {
+    const record = await admin({ ...plate(number), ...(replaces ? { replaces_job_id: replaces } : {}) });
+    await until(() => service.get(record.id).endedAt !== null, 'the admin’s');
+    expect(service.get(record.id).status).toBe('done');
+    return service.get(record.id).jobId!;
+  };
+
+  it('counts each plate of a project on its own', async () => {
+    const one = await done(ID_A, plate(1));
+    const two = await done(ID_B, plate(2));
+    expect(endedOf(ID_B)!.replaced_job_ids).toEqual([]);
+    expect(queue.job(two).sliced).toEqual({ fileId: 12, plate: 2, by: 'app' });
+
+    // Plate 1 is the admin's by now: that takes nothing from plate 2.
+    release(one);
+    const again = await done(ID_C, plate(2));
+    expect(endedOf(ID_C)!.replaced_job_ids).toEqual([two]);
+    expect(jobIds().sort()).toEqual([one, again].sort());
+  });
+
+  it('lets a person slice plate 2 beside an admin’s job of plate 1, and refuses only plate 1', async () => {
+    const one = await adminPlate(1);
+    const two = await done(ID_A, plate(2));
+    start(ID_B, plate(1));
+    await until(() => endedOf(ID_B) !== undefined, 'the refusal');
+    expect(endedOf(ID_B)!.error!.code).toBe('sliced_by_admin');
+    expect(jobIds().sort()).toEqual([one, two].sort());
+  });
+
+  it('never lets an admin replace the job of another plate, whatever the view names', async () => {
+    const one = await done(ID_A, plate(1));
+    const two = await adminPlate(2, one);
+    expect(jobIds().sort()).toEqual([one, two].sort());
+    const again = await adminPlate(1, one);
+    expect(jobIds().sort()).toEqual([two, again].sort());
+  });
+
+  it('finds a job of plate 1 that was queued again, for plate 1 only', async () => {
+    const one = await done(ID_A, plate(1));
+    endJob(one);
+    const requeued = queue.requeue(one);
+    queue.remove(one);
+    db.run('DELETE FROM slicings');
+    expect(queue.job(requeued.id).sliced).toEqual({ fileId: 12, plate: 1, by: 'app' });
+    const two = await done(ID_B, plate(2));
+    expect(jobIds().sort()).toEqual([requeued.id, two].sort());
+    const again = await done(ID_C, plate(1));
+    expect(endedOf(ID_C)!.replaced_job_ids).toEqual([requeued.id]);
+    expect(jobIds().sort()).toEqual([two, again].sort());
+  });
+
+  it('takes a job without a plate for the only one of its file', async () => {
+    const old = await done(ID_A, plate(1));
+    db.run('UPDATE jobs SET sliced_plate = NULL WHERE id = ?', old);
+    const one = await done(ID_B, plate(1));
+    expect(jobIds()).toEqual([one]);
+  });
+
+  it('leaves alone a job that was linked to another request', async () => {
+    const first = await done(ID_A);
+    queue.linkRequest(first, 99);
+    const second = await done(ID_B);
+    expect(jobIds().sort()).toEqual([first, second].sort());
   });
 
   it('refuses beside a released job the app did not name', async () => {
@@ -576,6 +804,55 @@ describe('one job per request and file, by the bridge’s own look', () => {
   });
 });
 
+describe('the jobs from before migration 0026', () => {
+  it('learn from the slicings what they were sliced from, also when they were queued again', () => {
+    const old = openDatabase(':memory:');
+    const all = readMigrations();
+    migrate(old, all.slice(0, 25));
+    const at = '2026-12-20T10:00:00Z';
+    const job = (id: number, requeuedFrom: number | null, status = 'QUEUED') =>
+      old.run(
+        `INSERT INTO jobs (id, request_id, filename, file_path, plate, status, queue_position, requeued_from,
+                           created_at, updated_at) VALUES (?, 12, 'a', 'files/a', 1, ?, ?, ?, ?, ?)`,
+        id,
+        status,
+        status === 'QUEUED' ? id : null,
+        requeuedFrom,
+        at,
+        at,
+      );
+    job(1, null, 'COMPLETED');
+    job(2, 1, 'COMPLETED');
+    job(3, 2);
+    job(4, null);
+    job(5, null);
+    const slicing = (id: string, fileId: number, jobId: number, origin: string) =>
+      old.run(
+        `INSERT INTO slicings (id, request_id, file_id, status, status_since, created_at, ended_at, params_json,
+                               job_id, origin) VALUES (?, 12, ?, 'done', ?, ?, ?, '{}', ?, ?)`,
+        id,
+        fileId,
+        at,
+        at,
+        at,
+        jobId,
+        origin,
+      );
+    slicing(ID_A, 8, 1, 'admin');
+    slicing(ID_B, 9, 4, 'app');
+
+    migrate(old, all);
+    expect(old.all('SELECT id, sliced_file_id, sliced_by FROM jobs ORDER BY id')).toEqual([
+      { id: 1, sliced_file_id: 8, sliced_by: 'admin' },
+      { id: 2, sliced_file_id: 8, sliced_by: 'admin' },
+      { id: 3, sliced_file_id: 8, sliced_by: 'admin' },
+      { id: 4, sliced_file_id: 9, sliced_by: 'app' },
+      { id: 5, sliced_file_id: null, sliced_by: null },
+    ]);
+    old.close();
+  });
+});
+
 describe('texts for the app', () => {
   it('cuts the final text of long warnings, and the event to what one call may carry', async () => {
     start(ID_A);
@@ -606,9 +883,11 @@ describe('an admin beside the line', () => {
     const held = gate();
     beforeJob = held.wait;
     start(ID_A);
-    start(ID_B);
+    start(ID_B, { file_id: 2 });
     await until(held.reached, 'the first');
-    await expect(admin()).rejects.toMatchObject({ status: 409 });
+    const refused = (await admin().catch((error: unknown) => error)) as AppError;
+    expect(refused.status).toBe(409);
+    expect(refused.text(API_MESSAGES.en)).toContain('yours goes before the slicings that wait');
     beforeJob = async () => {};
     held.open();
     await until(() => endedOf(ID_A) !== undefined && !service.busy(), 'the end of the first');
@@ -622,6 +901,22 @@ describe('an admin beside the line', () => {
     await until(() => endedOf(ID_B) !== undefined, 'the second');
     const order = service.list().slicings.map((entry) => entry.appSlicingId ?? 'admin');
     expect(order).toEqual([ID_B, 'admin', ID_A]);
+  });
+
+  it('is promised nothing behind another admin’s slicing, and the line goes on', async () => {
+    const held = gate();
+    beforeJob = held.wait;
+    await admin();
+    start(ID_B, { file_id: 2 });
+    await until(held.reached, 'the admin’s');
+    const refused = (await admin({ file_id: 3 }).catch((error: unknown) => error)) as AppError;
+    expect(refused.status).toBe(409);
+    expect(refused.text(API_MESSAGES.en)).not.toContain('goes before');
+    expect(refused.text(API_MESSAGES.de)).not.toContain('kommt deins');
+    beforeJob = async () => {};
+    held.open();
+    await until(() => endedOf(ID_B) !== undefined, 'the one of the line');
+    expect(endedOf(ID_B)!.status).toBe('done');
   });
 
   it('holds the line back for a while only', async () => {

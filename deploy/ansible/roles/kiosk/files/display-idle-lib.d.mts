@@ -31,6 +31,8 @@ export interface IdleController {
   /** /panel holds the display `active` for `ms` from now at least; true when it woke the display. */
   hold(ms: number): boolean;
   setPrinterReachable(reachable: boolean): void;
+  /** Somebody who is no admin watches the camera: the display goes no deeper than `dimmed`. */
+  setGuestWatching(watching: boolean): void;
   /** True while a hardware transition (or `reassertOff`'s task) is in flight. */
   readonly busy: boolean;
   /** Runs `task` as a transition of its own while settled `off`; `null` when it does not run. */
@@ -77,11 +79,15 @@ export function createOccurrenceLog(options?: { quietMs?: number; nowMs?: () => 
   cleared(): void;
 };
 
-export type WakeEventKind = 'print_finished' | 'print_failed' | 'print_paused' | 'nfc_tag' | 'new_job';
+export type WakeEventKind =
+  'print_finished' | 'print_failed' | 'print_paused' | 'nfc_tag' | 'new_job' | 'camera_viewer';
 export const WAKE_EVENT_SWITCHES: Readonly<Record<WakeEventKind, string>>;
 export const WAKE_EVENT_KINDS: readonly WakeEventKind[];
 export const WAKE_ON_EVENTS_SWITCH: string;
 export const PERSON_EVENT_KINDS: readonly WakeEventKind[];
+export const SAME_VIEWING_MS: number;
+export const VIEWERS_KEEP_MS: number;
+export function guestWatching(viewers: unknown): boolean;
 export const NFC_RETAP_EMPTY_MS: number;
 export const HOLD_SECONDS_MAX: number;
 export function parseHoldEvent(line: string | null | undefined): number | null;
@@ -97,9 +103,17 @@ export interface WakeEventDetector {
   liveMessage(message: unknown): WakeEventKind[];
   queue(body: unknown): WakeEventKind[];
 }
-export function createWakeEventDetector(options?: { enabled?: readonly WakeEventKind[] }): WakeEventDetector;
+export function createWakeEventDetector(options?: {
+  enabled?: readonly WakeEventKind[];
+  /** When the helper started: a viewing that began before it is no new one (default: now). */
+  startedMs?: number;
+}): WakeEventDetector;
 export function dispatchLiveMessage(
   message: unknown,
   detector: WakeEventDetector,
-  handlers: { wake: (kind: WakeEventKind) => void; reachable: (reachable: boolean) => void },
+  handlers: {
+    wake: (kind: WakeEventKind) => void;
+    reachable: (reachable: boolean) => void;
+    guest?: (watching: boolean) => void;
+  },
 ): void;

@@ -13,6 +13,7 @@ import {
   type StoredPreflightResult,
 } from '../../shared/preflight.ts';
 import type { NozzleFlow } from '../../shared/printer.ts';
+import type { SlicingOrigin } from '../../shared/slicing.ts';
 import type { ParsedFilament, ParsedObject } from '../../shared/threemf.ts';
 import type { FailureReason, HoldReason, JobStatus, PlateState, Preflight, QueueJob } from './machine.ts';
 
@@ -51,6 +52,12 @@ export const EMPTY_JOB_METADATA: JobMetadata = {
   objects: [],
 };
 
+/**
+ * The model a job was sliced from on the server: the app's model file, the plate of a 3MF project (`null`: an STL, or a
+ * job from before the plates), and whose slicing it was (migrations 0026 and 0027).
+ */
+export type SlicedFrom = { fileId: number; plate: number | null; by: SlicingOrigin };
+
 export type JobRecord = QueueJob &
   JobMetadata & {
     id: number;
@@ -63,6 +70,8 @@ export type JobRecord = QueueJob &
     queuePosition: number | null;
     outcome: PrintOutcome | null;
     requeuedFrom: number | null;
+    /** `null` for an uploaded job. A job queued again keeps what the ended one was sliced from. */
+    sliced: SlicedFrom | null;
     /**
      * The filament mapping of the job's release pre-flight (phase `release`), as sent in `project_file`; `null`
      * until a pre-flight produced one. The start compares it with the mapping of the phase `start` (AP-24).
@@ -123,6 +132,9 @@ type JobRow = {
   remote_name: string | null;
   outcome: PrintOutcome | null;
   requeued_from: number | null;
+  sliced_file_id: number | null;
+  sliced_plate: number | null;
+  sliced_by: SlicingOrigin | null;
   thumbnail_path: string | null;
   estimated_time_s: number | null;
   weight_grams: number | null;
@@ -254,6 +266,10 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
     remoteName: row.remote_name,
     outcome: row.outcome,
     requeuedFrom: row.requeued_from,
+    sliced:
+      row.sliced_file_id === null || row.sliced_by === null
+        ? null
+        : { fileId: row.sliced_file_id, plate: row.sliced_plate, by: row.sliced_by },
     thumbnailPath: row.thumbnail_path,
     estimatedTimeSeconds: row.estimated_time_s,
     weightGrams: row.weight_grams,
@@ -292,7 +308,7 @@ const ENDED = "('COMPLETED', 'FAILED', 'CANCELLED')";
 
 export type NewJobFields = Pick<
   JobRecord,
-  'filename' | 'filePath' | 'plate' | 'requestId' | 'requeuedFrom'
+  'filename' | 'filePath' | 'plate' | 'requestId' | 'requeuedFrom' | 'sliced'
 > & {
   metadata?: Partial<JobMetadata>;
 };
@@ -304,9 +320,9 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
     `INSERT INTO jobs (request_id, filename, file_path, plate, status, queue_position, requeued_from,
                        thumbnail_path, estimated_time_s, weight_grams, plate_type, nozzle_diameter, nozzle_flow,
                        printer_model_id, printer_model, md5, filaments_json, objects_json,
-                       created_at, updated_at)
+                       sliced_file_id, sliced_plate, sliced_by, created_at, updated_at)
      VALUES (?, ?, ?, ?, 'QUEUED', (SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs), ?,
-             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     fields.requestId,
     fields.filename,
     fields.filePath,
@@ -323,6 +339,9 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
     meta.md5,
     meta.filaments.length > 0 ? JSON.stringify(meta.filaments) : null,
     meta.objects.length > 0 ? JSON.stringify(meta.objects) : null,
+    fields.sliced?.fileId ?? null,
+    fields.sliced?.plate ?? null,
+    fields.sliced?.by ?? null,
     now,
     now,
   );

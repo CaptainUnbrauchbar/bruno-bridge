@@ -2,17 +2,20 @@
 // repository): the control channel to the app's Durable Object, the printer status on it (after `hello`, every 30 s,
 // and at once when the state, the job, the request or the filament colour changes), and the publisher, which runs
 // while the app asks for feeds (`camera.start` / `camera.stop`). When the channel has been gone for 60 s the
-// publisher stops by itself, so a lost app never leaves the camera running at home. No Hono.
+// publisher stops by itself, so a lost app never leaves the camera running at home. The app's list of who watches
+// (`camera.viewers`) goes to the bridge's own (src/services/camera/viewers.ts). No Hono.
 
 import type { Logger } from '../../lib/log.ts';
 import {
   AppMessageSchema,
+  appViewers,
   type BridgeMessage,
   CAMERA_CONTRACT,
   type PrinterStatus,
 } from '../../shared/camera-channel.ts';
 import type { PrinterReading } from '../../shared/printer.ts';
 import { VERSION } from '../../version.ts';
+import type { CameraViewers } from '../camera/viewers.ts';
 import type { JobRecord } from '../queue/store.ts';
 import type { Channel } from './channel.ts';
 import type { PublisherControl, PublisherState } from './publisher.ts';
@@ -44,6 +47,8 @@ export type CameraServiceDeps = {
    * (`createControlHub`), which says it once for every area.
    */
   hello?: boolean;
+  /** Takes the app's list of who watches; without it the list is ignored. */
+  viewers?: Pick<CameraViewers, 'fromApp' | 'appLost'> | null;
   now?: () => number;
 };
 
@@ -77,6 +82,7 @@ export function createCameraService(deps: CameraServiceDeps): CameraService {
       sendStatus(true);
     },
     onClose() {
+      deps.viewers?.appLost();
       if (orphanTimer) return;
       orphanTimer = setTimeout(() => {
         orphanTimer = null;
@@ -91,8 +97,14 @@ export function createCameraService(deps: CameraServiceDeps): CameraService {
       const parsed = AppMessageSchema.safeParse(message);
       // Other types (a newer app) are not this bridge's business.
       if (!parsed.success) return;
-      if (parsed.data.type === 'camera.start') publisher.setFeeds(parsed.data.feeds);
-      else publisher.setFeeds([]);
+      switch (parsed.data.type) {
+        case 'camera.start':
+          return publisher.setFeeds(parsed.data.feeds);
+        case 'camera.stop':
+          return publisher.setFeeds([]);
+        case 'camera.viewers':
+          deps.viewers?.fromApp(appViewers(parsed.data.viewers));
+      }
     },
   });
 

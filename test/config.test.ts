@@ -50,6 +50,7 @@ describe('loadConfig', () => {
       cameraRealtime: false,
       slicingForUsers: false,
       endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
+      printStills: { enabled: true, everyMs: 30_000, maxBytes: 10 * 1024 ** 3 },
       plug: null,
       slicer: null,
       logLevel: 'info',
@@ -206,6 +207,24 @@ describe('loadConfig', () => {
   it.each(['0', '10001', '0.5', 'lots'])('rejects ENDED_JOB_FILES_MAX_GIB=%s', (value) => {
     expect(problemsOf({ ...PRINTER, ENDED_JOB_FILES_MAX_GIB: value })).toEqual([
       'ENDED_JOB_FILES_MAX_GIB: must be a whole number of GiB between 1 and 10000',
+    ]);
+  });
+
+  it('saves stills of prints every 30 s, up to 10 GiB, with a camera and unless PRINT_STILLS=false', () => {
+    const GIB = 1024 ** 3;
+    expect(loadConfig(PRINTER).printStills).toEqual({ enabled: true, everyMs: 30_000, maxBytes: 10 * GIB });
+    expect(
+      loadConfig({ ...PRINTER, PRINT_STILLS: 'false', PRINT_STILLS_SECONDS: '5', PRINT_STILLS_MAX_GIB: '1' })
+        .printStills,
+    ).toEqual({ enabled: false, everyMs: 5000, maxBytes: GIB });
+    expect(loadConfig({ ...PRINTER, GO2RTC_URL: 'off' }).printStills.enabled).toBe(false);
+    expect(problemsOf({ ...PRINTER, PRINT_STILLS: 'yes' })).toEqual(['PRINT_STILLS: must be true or false']);
+    for (const value of ['4', '3601', '7.5'])
+      expect(problemsOf({ ...PRINTER, PRINT_STILLS_SECONDS: value })).toEqual([
+        'PRINT_STILLS_SECONDS: must be a whole number of seconds between 5 and 3600',
+      ]);
+    expect(problemsOf({ ...PRINTER, PRINT_STILLS_MAX_GIB: '0' })).toEqual([
+      'PRINT_STILLS_MAX_GIB: must be a whole number of GiB between 1 and 10000',
     ]);
   });
 

@@ -6,6 +6,7 @@
 // its own `schema_version`.
 import { z } from 'zod';
 import { PLATE_STATES } from '../services/queue/machine.ts';
+import { CameraViewerListSchema } from './camera-viewers.ts';
 import { NfcEventSchema, NfcStateSchema } from './nfc.ts';
 import { PlugStatusSchema } from './plug.ts';
 import { PrinterSnapshotSchema } from './printer.ts';
@@ -193,6 +194,19 @@ export const PrinterLiveSlicingMessageSchema = z
       '(`job_id`) and the preview',
   });
 
+export const PrinterLiveCameraViewersMessageSchema = z
+  .object({
+    type: z.literal('camera_viewers'),
+    viewers: CameraViewerListSchema.shape.viewers,
+  })
+  .meta({
+    id: 'PrinterLiveCameraViewersMessage',
+    description:
+      "Who watches the printer's camera (admin and panel only), as `GET /api/camera/viewers` answers: the whole " +
+      'list when the connection opens, also when it is empty, then at once at every change. Only on a bridge with a ' +
+      'camera. A viewer whose `id` is new, or whose `since` is later than before, has just started watching',
+  });
+
 export const PrinterLiveMessageSchema = z
   .discriminatedUnion('type', [
     PrinterLiveSnapshotMessageSchema,
@@ -203,6 +217,7 @@ export const PrinterLiveMessageSchema = z
     PrinterLiveSpoolLoadMessageSchema,
     PrinterLivePlugMessageSchema,
     PrinterLiveSlicingMessageSchema,
+    PrinterLiveCameraViewersMessageSchema,
   ])
   .meta({ id: 'PrinterLiveMessage' });
 export type PrinterLiveMessage = z.infer<typeof PrinterLiveMessageSchema>;

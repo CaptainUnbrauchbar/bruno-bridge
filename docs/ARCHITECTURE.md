@@ -67,7 +67,10 @@ when they need it. Read the section of the area you change; keep it current in t
   that is being set up, so that its assignment is kept before the database closes (not for a tag being stored
   in the app: that one is learned at the next scan); the printer connection one after it, and the print records'
   subscription to the queue before the database). An uncaught fault is logged and
-  ends the process; systemd starts a fresh one.
+  ends the process; systemd starts a fresh one. So does an error of the database that nobody caught: an I/O error, or
+  another process holding its write lock for longer than the busy timeout of 5 s (seen within seconds, because the
+  printer's reports are written; one that a request or a check meets first is logged and answered 500). The log's last
+  line is always `The bridge ended` with the exit code; a log without it means a process killed from outside or crashed.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
   clock or database: the transitions of a job as one table, the rules of the plate, and `decide`, which says
   whether the next job may start. `docs/QUEUE.md` explains them with the same tables – **change code, tests and
@@ -214,7 +217,13 @@ when they need it. Read the section of the area you change; keep it current in t
   now always `name: unknown` with the code ("Unknown mode (1)"): the P2S sent 1 in every recorded report, idle and
   printing alike, so the recordings cannot confirm ha-bambulab's names (0 cooling, 1 heating). The names are ready
   in `model.ts` and are switched on once someone has read the mode on the printer's screen while the snapshot shows
-  1 (to-do `snapshot-fans-airduct-recording`). `update` – `{ running, module }`, the **firmware update** of the printer
+  1 (to-do `snapshot-fans-airduct-recording`). `camera_checks` – `{ spaghetti_detector, print_halt,
+  halt_print_sensitivity, printing_monitor, first_layer_inspector, buildplate_marker_detector }`, the switches of the
+  printer's own **camera checks** as `print.xcam` names them (`decodeCameraChecks`, AP-48), each `null` when the report
+  leaves it out and the whole `null` for a printer that reports none; all on and `medium` in every recording. Read
+  only: the bridge never sends `xcam_control_set`, the switches are changed at the printer's screen; the app warns when
+  the spaghetti detector or its pause is off. `xcam.cfg` is not decoded until docs/DETECTION_TESTS.md, test 1, says what
+  its bits mean. `update` – `{ running, module }`, the **firmware update** of the printer
   or an AMS from `print.upgrade_state` (`decodeUpdate` in `model.ts`; added for the plug's safety, below): `running` is
   true while `dis_state` is 2 or `status` is set and none of `IDLE`, `*_SUCCESS` or a name with `FAIL` in it –
   `DOWNLOADING`, `FLASHING`, `UPGRADE_REQUEST`, anything unseen: unsure counts as running –, false when it says so, `null`
@@ -340,7 +349,8 @@ when they need it. Read the section of the area you change; keep it current in t
   `type`; a reader ignores a type it does not know: `{"type":"snapshot","snapshot":{…}}`, the whole snapshot of
   `GET /api/printer` with its own `schema_version`, first right after the connection opens and then whenever it
   changed (`generated_at` alone is no change); `{"type":"heartbeat","sent_at":"…"}` after 30 s without another
-  message; for the admin and the panel (not the slicer) `{"type":"nfc","event":…,"state":{…}}` with the NFC state
+  message; for the admin and the panel (not the slicer) `{"type":"camera_viewers","viewers":[…]}` ("Who watches the
+  camera") and `{"type":"nfc","event":…,"state":{…}}` with the NFC state
   right after the first snapshot and at every NFC event, unthrottled (see "NFC reader"); for the admin and the
   panel also `{"type":"slots","event":…,"slots":[…]}` with the spools in the slots right after that and at every
   change of an assignment or of the spool copy (see "AMS slots and spool assignment"), `{"type":"spool_load","event":…,"state":{…}}`
@@ -674,6 +684,58 @@ when they need it. Read the section of the area you change; keep it current in t
     ffmpeg; nothing while nobody watches.
   - **Configuration:** `CAMERA_REALTIME` (`true`/`false`, default `true`): on when `APP_URL`, `APP_API_TOKEN` and a
     camera are set up. The playbook writes it (`bridge_camera_realtime`).
+- Who watches the camera (to-do `kiosk-viewer-badge`, owner 2026-12-22): one list of people for the badge on the touch
+  panel and for the kiosk display ("Auto-dim, standby lockscreen and screen-off"), in `src/services/camera/viewers.ts`
+  (`createCameraViewers`; shapes in `src/shared/camera-viewers.ts`). In memory only: no history, nothing in the
+  database, and the log says at most how many watch (debug), never who. It joins two sources, one entry per person
+  whatever their devices, tabs and ways:
+  - **Through the app** (Cloudflare Realtime): `camera.viewers` on the control channel, always the whole list
+    (`docs/CAMERA_CHANNEL.md` section 2.3 of the main repository). An app that never sends it changes nothing. A
+    channel that is gone keeps its last list for 60 s, as the publisher does, then it is empty.
+  - **Directly from the bridge:** a viewer is a lease under the `viewer_id` its page makes for each picture. The page
+    says who watches in the optional body of `POST /api/camera/live/ticket` (`CameraViewing`: `viewer_id`, `person`
+    as the app knows it – `user:<id>` and the name –, `watching_seconds`), the ticket carries it to the WebSocket, and
+    the lease begins with go2rtc's first answer (`onAnswer` of the relay), not with the ticket. With MSE it lasts as
+    long as the WebSocket. With WebRTC the player closes the WebSocket once the video plays, so the page reports
+    `POST /api/camera/viewing` every 15 s while it plays (45 s without a report: gone) and
+    `POST /api/camera/viewing/end` when it stops (`keepalive`, so also while the page closes; a late report never
+    revives an ended viewer). Both answer 204, for the admin and the slicer token, and are logged at debug only. A page
+    from before this, or none: "Admin" without a name, until 45 s after its WebSocket closed.
+  - **Who is what:** everybody with the admin token is an admin; the slicer token's page is always `OrcaSlicer`, an
+    admin, whatever the page says; the panel token is never a viewer, nor are the plate check, the publisher and the
+    720p encoder, which never come through the relay. Names are cut at 80 characters.
+  - **Since when:** somebody back within 60 s goes on with the start they had (a reconnect, a reload, another quality);
+    `watching_seconds` and the app's own `since` keep it across a restart of the bridge. So a new start is an `id`
+    that was not there or whose `since` is later.
+  - **Who may read it:** `GET /api/camera/viewers` and the live message
+    `{"type":"camera_viewers","viewers":[{ "id", "name", "admin", "since" }]}` (on connecting, also when empty, and at
+    every change), the admin and the panel only: never the slicer token, never another viewer.
+
+  Tested in `test/camera/viewers.test.ts` and, through the real `src/index.ts` with a fake app, a fake go2rtc, the
+  kiosk proxy and `display-idle.mjs`, in `test/camera/viewers-entry.test.ts`.
+- **Stills of prints** (AP-48; the owner's decision of 2026-12-22): while a print runs the bridge saves pictures of the
+  camera, so that the printer's failure detection, or another one, can be judged on real prints, good and failed ones.
+  `src/services/stills/service.ts` (no Hono, no route), the picture from go2rtc's `/api/frame.jpeg` of the 1080p stream
+  (`src/adapters/camera/still.ts`; go2rtc opens the camera for it when nobody watches).
+  - **On this server only:** `DATA_DIR/stills/`, folder 0700 and files 0600 of the bridge's account. No route serves
+    them, nothing sends them to the app or elsewhere, and the backup role copies the database alone.
+  - **What:** `<start>_print-<record>_<job-<job> | screen>/<time>.jpg` (UTC) every `PRINT_STILLS_SECONDS` (30) while the
+    state is `printing`, one picture when the print pauses (not more: someone may stand at the open printer) and one
+    when it has ended. `events.ndjson` beside them has a line for every change of the state, `print_error` and the HMS
+    codes with the layer, and at the end the record's `result` and `failure_reason`. **Which prints failed** is in the
+    print records, by the number in the folder's name: `result`, `failure_reason` and, for a print that finished badly,
+    the `outcome` `bad` a person gives with the plate confirmation (`GET /api/history`); records outlive the pictures.
+  - **How long:** 30 days from the print's beginning (`STILLS.maxAgeMs`, fixed), above `PRINT_STILLS_MAX_GIB` (10) the
+    oldest prints first, never the running one; the clean-up runs at the start and hourly, also with
+    `PRINT_STILLS=false`, and removes only folders of that form.
+  - **It touches neither a print nor the queue:** it hooks into nothing, but looks every 2 s at the newest print record
+    and the printer's state in memory; one picture at a time, given up after 10 s; every failure ends in one log line
+    until it changes. Below 5 GiB of free disk it writes nothing, because the database lies on the same disk.
+  - **Cost,** measured on the server on 2026-12-22 with the printer at rest and nobody watching: 0.8 s and 0.14 s of
+    processor time per picture in go2rtc, 125 to 155 KB each. Every 30 s that is about 0.5 % of one core and 20 MB per
+    hour of printing, so 10 GiB hold about 500 hours. A stream held open for the whole print, read by an `ffmpeg` of
+    our own, took 4 % of a core in go2rtc alone. Not measured during a print.
+  - The replay of a recording has no print records and so no stills.
 - Device page (`orca-device-tab-page`, done 2026-12-18): `GET /device` serves a read-only page with the camera
   and the print status for OrcaSlicer's Device tab. In OrcaSlicer 2.5.4 a Bambu printer preset with a third-party
   print host turns the Device tab into a web view (WebView2 on Windows) of the host's "Device UI" URL
@@ -893,6 +955,12 @@ when they need it. Read the section of the area you change; keep it current in t
   is gone. The
   top bar names the printer without its state – the queue column shows it (owner, 2026-12-19) – and keeps beside
   the name only an open door or a missing USB stick, another firmware and the feed's word (`[sim]`, `[polling]`).
+  While somebody watches the camera a badge stands left of the buttons (`#btn-viewers`, an eye and the number, in the
+  plug button's form and height; gone when nobody does, and the other buttons never move for it): a touch unfolds the
+  names under it with "seit 14:03" (`viewersView` in `logic.js`; a long name is cut with an ellipsis, a long list
+  scrolls, a viewer without a name is "Admin"). A touch anywhere else only folds it up, never acting on what lies there,
+  and it folds up by itself when nobody watches any more. It is no part of the tap guard's layout, so somebody who starts
+  or stops watching never swallows a tap or breaks a hold.
   At its right it keeps the build plate type picker always visible (`PUT /api/plate/type` plus idle camera scan via
   `POST /api/plate/detect` when `plate.state === 'clear'`, never confirming the plate clear), then the chamber
   light toggle (`POST /api/printer/light`), then, at the very right, the plug button (below). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
@@ -908,8 +976,12 @@ when they need it. Read the section of the area you change; keep it current in t
   the Wayland HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends VCP
   `0xD6 = 4`). After `kiosk_idle_standby_max_seconds` (3600 s, `0` = no limit; env
   `KIOSK_IDLE_STANDBY_MAX_SECONDS`) in `standby` it turns the screen off the same way even while the printer is
-  reachable (backlight, image retention); only a touch wakes it from there, printer reachability changes keep it
-  off. It keeps the output scale: every 15 s and on every wake it reads `wlr-randr` and re-applies
+  reachable (backlight, image retention); only a touch or a wake event wakes it from there, printer reachability
+  changes keep it off. **While somebody watches the camera who is no admin** (`setGuestWatching`, from the live
+  `camera_viewers` list) the display dims as usual and stays `dimmed`: no standby image, never off, also past the standby
+  limit and with the printer unreachable; a display in `standby` or `off` comes up to `dimmed`. After the last of them
+  left, the usual timers run on from `dimmed`. A live feed that is gone (a bridge restart) keeps the rule for 60 s. Only
+  admins watching changes nothing. It keeps the output scale: every 15 s and on every wake it reads `wlr-randr` and re-applies
   `kiosk_output_scale` to an enabled output that lost it (cage recreates the output after an HDMI hotplug); a disabled
   output is never touched. It keeps an `off` display off (to-do `kiosk-backlight-not-dark`, found 2026-12-19): a
   restart of `bruno-kiosk` (a deploy) or an HDMI hotplug brings cage's output back enabled and lights the display
@@ -1069,8 +1141,9 @@ when they need it. Read the section of the area you change; keep it current in t
   (`PUT /api/jobs/{id}/power-off-after`), also while the job prints, and the tap guard counts the row and its state.
 - Kiosk display wakes on events (AP-45, to-do `kiosk-wake-on-events`): besides a touch, `bruno-kiosk-idle.service`
   wakes the display to active from every state when a print turns `finished`, `failed` or `paused` (live
-  snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`) or a new job arrives (the highest id in
-  `GET /api/queue`, asked through the kiosk proxy every 15 s while the printer is reachable) – transitions only, so a
+  snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`), somebody starts watching the camera (admin
+  or not; an `id` in `camera_viewers` that is new, or back with a `since` more than 30 s later) or a new job arrives (the
+  highest id in `GET /api/queue`, asked through the kiosk proxy every 15 s while the printer is reachable) – transitions only, so a
   state that stays, the first snapshot after a start and a reconnect that brings back the same state wake nothing;
   rules, switches and defaults in `deploy/ansible/README.md` (role `kiosk`), the pure logic in `display-idle-lib.mjs`.
   A display that wakes by itself must never turn a resting hand or a blind touch into an action: the helper tells
@@ -1079,7 +1152,7 @@ when they need it. Read the section of the area you change; keep it current in t
   dark (out of `off` 1.5 s longer, for the HDMI sync), and a touch there only wakes it; a finger already down when
   the page appears is swallowed (`createTapGuard`), and the page swallows taps for 1.5 s after it came out of
   standby or off without a touch on its own shield (0.32 s after such a touch). One event wake per kind in 10
-  minutes, only a tag a person placed (not `already_on_reader` or `back_on_reader`), and an event never clears the
+  minutes (a tag and a new viewer are exempt: `PERSON_EVENT_KINDS`), only a tag a person placed (not `already_on_reader` or `back_on_reader`), and an event never clears the
   standby limit. No quiet hours at night (an open question for the owner).
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
@@ -3496,7 +3569,8 @@ when they need it. Read the section of the area you change; keep it current in t
     or `other_request`. A job that is gone by then is nothing to replace, and no warning. A start that is refused
     and a slicing that fails, is cancelled or is cut off never reach that transaction: the earlier result is never
     lost for nothing. **Only the job an earlier slicing of the same request and model file became can be named**
-    (`store.becameJob`, among the slicings the bridge still keeps): any other id – a `.gcode.3mf` somebody uploaded
+    (`becameJob`: by the slicings the bridge still keeps, or by what an open job itself was sliced from, so also one
+    that was queued again after its print): any other id – a `.gcode.3mf` somebody uploaded
     for the request, the result of another model, a job that is not there – is ignored at the start and stored as
     none (`replaces_job_id: null` in the answer), so a wrong id never deletes somebody's upload and never comes to
     name a later job. Files of the replaced job that cannot be removed (in use) are logged and left; the slicing
@@ -3618,27 +3692,38 @@ when they need it. Read the section of the area you change; keep it current in t
     filament of a spool of the app** (`spoolFilament`, read fresh from the copy) or of a material
     (`materialFilament`), **no slot** (`target: null`: the job's release pre-flight runs at once and maps a slot by
     material and colour; a spool not loaded keeps it blocked until it is), **only the server's presets**
-    (`server:…`), and **never a second job** of the same request and file: the bridge looks for the open jobs of
-    the model itself (`openJobsOf`, by its own rows, whoever sliced them and whatever `replaces_job_id` says), at the
-    start and again in the transaction that adds the new job – on hold they are replaced, released or printing they
-    refuse the slicing (`already_released`). An admin's start never waits behind the line, only behind the one that
-    runs: it is still refused then (409), but the line holds back for it until the admin starts again, at most two
-    minutes after that one ended (`adminFirst`). A slicing taken from the line has no row while the spools are read
+    (`server:…`), and **never a second job** of the same request, file and plate: the bridge looks for the open jobs of
+    the model itself (`openJobsOf`, by what the jobs were sliced from, whoever sliced them and whatever
+    `replaces_job_id` says), at the start and again when it adds the new job (`replaceableByApp`) – a person's on hold
+    are replaced, released or printing they refuse the slicing (`already_released`), and **one that came from an
+    admin's slicing always refuses it** (`sliced_by_admin`), however far that job is; an admin's slicing may replace
+    either, also one an admin started through the app (`by_admin` of `slicing.start`). **A job knows what it was sliced from** (`jobs.sliced_file_id`, `jobs.sliced_by`, migration 0026;
+    for a 3MF project also the plate, `jobs.sliced_plate`, migration 0027, so that every rule here counts per plate – a
+    job without one is the only one of its file;
+    `JobRecord.sliced`), and one queued again keeps it: neither the ended job (`requeued_from` is empty once that is
+    deleted) nor the slicing's row need be there any more. An admin's start never waits behind the line, only behind
+    the one that runs: it is still refused then (409), but behind a slicing through the app the line holds back for it
+    until the admin starts again, at most two minutes after that one ended (`adminFirst`; only then does the text of
+    the 409 say so). A slicing taken from the line has no row while the spools are read
     (up to 2.5 s); it is `beginning` until then, and cancel, discard, sync and a repeated start see it. What `begin` refuses goes back on the channel as an ended slicing with its code (`refusalCodeOf`:
     `profile_unknown`, `spool_unknown`, `nozzle_unknown`, …; new failure codes of the API). `slicing.state` tells
     the app every change of its slicings and the places in the line; `slicing.catalog` (after `hello` and when it
     changes: the nozzle and the plate type are looked at every second in memory, the presets every 30 s) the server's presets for the nozzle, the plate type and whether a slicing can
     start. `slicing.cancel` cancels a waiting or running one, `slicing.discard` ends whatever there is: a waiting one
-    leaves the line, a running one is stopped, one that imports loses its job the moment that is there (the app hears
-    `cancelled`), and a result's job goes while it still waits on hold for its request. Each is answered with
+    leaves the line, a running one is stopped, one that imports never becomes a job (`dropImport`: the job it was to
+    replace stays) or, when its job is there already, loses it the moment it ends – the app hears `cancelled` either
+    way –, and a result's job goes while it still waits on hold for its request (one an admin queued again stays).
+    Each is answered with
     `slicing.discarded` once that is so – also for an id the bridge does not know –, and the app repeats a discard
     after every `hello` until then. **Every slicing that ends** – through the app or the admin's – becomes the
     event `slicing_ended` in the outbox (`expires_at` 7 days; texts in English and German; the app pushes it, to-do
-    `slicing-done-push`), after the preview of one through the app was uploaded to the app
+    `slicing-done-push`), with the jobs that went from the queue for its own (`replaced_job_ids`, kept in
+    `params_json` in the transaction that replaced them, and told also when that slicing was dropped since: the app
+    shows no result whose job is gone), after the preview of one through the app was uploaded to the app
     (`PUT /api/bridge/slicings/{app_slicing_id}/preview`, gzipped BLP; one that fails is `result.preview: false`).
     `reported_at` notes it, so that an end a restart cut off before the outbox is written at the next start. Rows
     of app slicings whose end is not reported, and every row whose job has not ended (without its preview), are kept
-    beyond the 20: only by them a later slicing of the same model finds that job. The texts of the event are cut to
+    beyond the 20: only by them a discard finds that job. The texts of the event are cut to
     what the app takes, and it stays below the app's 64 KiB per call (`SLICING_ENDED_MAX`). The API shows `origin` (`admin`, `app`) and `target: null` on
     every slicing.
   - **Start and stop:** at its start the bridge fails what a restart cut off (`interrupted`) – except a slicing whose job
@@ -3661,7 +3746,9 @@ when they need it. Read the section of the area you change; keep it current in t
     knows the presets of the bundle where there is one, else every name built as a P2S preset's, the preset files,
     and – as OrcaSlicer – every `Generic` name), and a binary STL
     whose header says `mock:exit=<code>`, `mock:ended=oom-kill|signal` or `mock:delay=<ms>` ends or waits as told
-    (the fake app's `unsliceable.stl`). Into an empty base folder it writes the server's own presets – the eight
+    (the fake app's `unsliceable.stl`; `scripts/slicing-e2e/run.mjs` uses the delay to run slicing for users between
+    a checkout of the app and this bridge on one machine and compares the two after each scenario – by hand, before a
+    release that changes the channel). Into an empty base folder it writes the server's own presets – the eight
     printer presets and the 28 profiles, the same files as the role installs (a test compares them) – and its
     result names the nozzle of the printer preset it was run with, diameter and flow type, as OrcaSlicer's does.
   - **Found on the server (2026-12-20):** real models of the app slice and queue as built; a restart of the bridge

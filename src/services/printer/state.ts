@@ -253,6 +253,7 @@ export function readingOf(state: PrinterState): PrinterReading {
     fans: status.fans ? { ...status.fans } : null,
     airduct_mode: namedAirductMode(status.airduct_mode),
     update: { running: status.updating, module: status.update_module },
+    camera_checks: status.camera_checks ? { ...status.camera_checks } : null,
   };
 }
 

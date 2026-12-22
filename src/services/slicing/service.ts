@@ -190,6 +190,11 @@ export interface SlicingService {
   active(): SlicingRecord | null;
   /** Cancels a slicing that fetches or slices. Refused (409) for one that is importing or has ended. */
   cancel(id: string): Promise<SlicingRecord>;
+  /**
+   * Nobody wants the result of a slicing that imports: when its job is not there yet it never comes – the slicing
+   * ends `cancelled`, and the job it was to replace stays. One whose job is there ends as it would, without a preview.
+   */
+  dropImport(id: string): void;
   /** The preview of a finished slicing: its BLP file, gzipped. Throws `notFound` without one. */
   preview(id: string): Promise<Buffer>;
   /** Whether a job a slicing became is still in the queue. */
@@ -265,6 +270,8 @@ export type BeginSlicing = {
   /** The app's id of a slicing through the app. */
   appSlicingId?: string | null;
   requestedBy?: number | null;
+  /** An admin asks for it, though through the app. */
+  byAdmin?: boolean;
 };
 
 /** What the app offers a person to slice with (`slicing.catalog` of docs/SLICING_CHANNEL.md). */
@@ -291,6 +298,7 @@ export type SlicingCatalog = {
 export type RefusalCode =
   | 'busy'
   | 'already_released'
+  | 'sliced_by_admin'
   | 'spool_unknown'
   | 'profile_unknown'
   | 'profile_wrong_nozzle'
@@ -328,6 +336,14 @@ class Failed extends Error {
   }
 }
 
+/** Its result was discarded before it became a job: it ends `cancelled`, and nothing of the queue was touched. */
+class Unwanted extends Error {
+  constructor() {
+    super('unwanted');
+    this.name = 'Unwanted';
+  }
+}
+
 /**
  * A refusal a client acts on by its reason: a 409 that names the code as `details[0].path` (`slicing.<code>`), as
  * the plug's and the slots' refusals do.
@@ -342,10 +358,20 @@ const millimetres = (diameter: number) => String(Number(diameter.toFixed(2)));
 /** Why a slicing under way is stopped from outside. */
 type StopReason = 'cancel' | 'closing';
 
+/** How a slicing under way is stopped from outside; `unwanted`: its result is not to become a job any more. */
+type Stop = { abort: AbortController; unwanted: boolean };
+
 const sameTarget = (slot: Slot, target: FilamentTarget) =>
   target.kind === 'external'
     ? slot.ams_id === EXTERNAL_AMS_ID && slot.tray_id === EXTERNAL_TRAY_ID
     : slot.ams_id === target.unit && slot.tray_id === target.slot;
+
+/**
+ * Whether a job was sliced from this plate of this model file. No plate on either side is any: an STL has none, nor a
+ * job from before the plates, and a start that names none is of a project with one plate only.
+ */
+const slicedFrom = ({ sliced }: JobRecord, fileId: number, plate: number | null): boolean =>
+  sliced?.fileId === fileId && (plate === null || sliced.plate === null || sliced.plate === plate);
 
 /** The slot of the AMS a spool of the app is in. */
 const slotOfSpool = (slots: readonly Slot[], spoolId: number | null): FilamentTarget | null => {
@@ -452,7 +478,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   const previewFile = (relative: string) => join(dataDir, relative);
 
   /** The slicing that runs in this process: its row is the truth, this is how to stop it and wait for it. */
-  let current: { id: string; abort: AbortController; done: Promise<void> } | null = null;
+  let current: { id: string; stop: Stop; done: Promise<void> } | null = null;
   /** Every run that has not finished tidying up: a slicing has ended before its folder is gone. */
   const unfinished = new Set<Promise<void>>();
   /** Between the checks of `start` and the row it inserts, so that two starts cannot both pass. */
@@ -507,14 +533,12 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   }
 
   /**
-   * The jobs of this request, model file and plate that have not ended, whoever sliced them: by the bridge's own rows, not
-   * by what the app believes. A job linked to another request meanwhile is no longer one of them.
+   * The jobs of this request, model file and plate that have not ended, whoever sliced them: by what the jobs
+   * themselves say, not by what the app believes. One queued again after its print is still one of them; one linked to
+   * another request meanwhile is not.
    */
   const openJobsOf = (requestId: number, fileId: number, plate: number | null): JobRecord[] =>
-    store
-      .jobsOf(requestId, fileId, plate)
-      .map(openJob)
-      .filter((job): job is JobRecord => job !== null && job.requestId === requestId);
+    queue.openJobs().filter((job) => job.requestId === requestId && slicedFrom(job, fileId, plate));
 
   const alreadyReleased = () =>
     tagged(
@@ -522,12 +546,41 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       'already_released',
     );
 
+  /**
+   * The jobs a slicing through the app takes the place of. A person never adds a second job of a plate of a model, whatever the
+   * app believes, and never takes one away that is an admin's: a job from an admin's slicing refuses it, however far
+   * that job is, and so does one of a person that was released or prints.
+   */
+  function replaceableByApp(
+    requestId: number,
+    fileId: number,
+    plate: number | null,
+    byAdmin: boolean,
+  ): JobRecord[] {
+    const open = openJobsOf(requestId, fileId, plate);
+    if (!byAdmin && open.some((job) => job.sliced?.by === 'admin')) {
+      throw tagged(
+        conflict((m) => m.slicing.failures.sliced_by_admin),
+        'sliced_by_admin',
+      );
+    }
+    if (open.some((job) => job.status !== 'QUEUED' || !job.onHold)) throw alreadyReleased();
+    return open;
+  }
+
+  /** Whether slicing this model again may replace a job: one an earlier slicing of the very model became. */
+  function becameJob(jobId: number, requestId: number, fileId: number, plate: number | null): boolean {
+    if (store.becameJob(jobId, requestId, fileId, plate)) return true;
+    const job = openJob(jobId);
+    return job?.requestId === requestId && slicedFrom(job, fileId, plate);
+  }
+
   /** Removes the rows and previews of the ended slicings beyond the newest few. */
   async function prune(): Promise<void> {
     for (const old of store.endedBeyond(SLICINGS_KEPT)) {
       if (old.origin === 'app' && old.reportedAt === null) continue;
       if (old.previewPath) await rm(previewFile(old.previewPath), { force: true }).catch(() => undefined);
-      // The row stays while its job waits or prints: only by it does a later slicing of the model find that job.
+      // The row stays while its job waits or prints: only by it does a discard of the slicing find that job.
       const kept = old.jobId ?? old.importedJobId;
       if (kept !== null && openJob(kept)) {
         if (old.previewPath) store.save({ ...old, previewPath: null });
@@ -659,8 +712,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   }
 
   /** The whole of a slicing after its row exists; never rejects. */
-  async function run(first: SlicingRecord, plan: Plan, abort: AbortController): Promise<void> {
-    const { signal } = abort;
+  async function run(first: SlicingRecord, plan: Plan, stop: Stop): Promise<void> {
+    const { signal } = stop.abort;
     let record = first;
     const stopped = () => {
       if (signal.aborted) throw new Failed('interrupted');
@@ -872,9 +925,11 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           saved,
           requestId: record.requestId,
           // An earlier result this one replaces goes in the transaction that adds the new job, and only while it
-          // still waits on hold for the same request. A slicing through the app never adds a second job: what the
-          // bridge itself finds of the model is replaced, or – released or printing by now – refuses this one.
+          // still waits on hold for the same request. For a slicing through the app the bridge looks for itself
+          // once more (`replaceableByApp`), in the same breath as the transaction.
           add: (job) => {
+            // Discarded while the file was read and saved: no job, and the earlier result stays.
+            if (stop.unwanted) throw new Unwanted();
             if (copy) {
               // Nor does it say that it left out an object it could not arrange.
               const objects = job.metadata?.objects?.length ?? 0;
@@ -896,33 +951,51 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
               }
             }
             const app = record.origin === 'app';
+            const byAdmin = !app || record.params.byAdmin === true;
+            const replaces = app
+              ? replaceableByApp(record.requestId, record.fileId, record.plate, byAdmin).map(
+                  (open) => open.id,
+                )
+              : replacesJobId === null
+                ? []
+                : [replacesJobId];
+            const imported = (id: number, replacements: readonly Replacement[]): SlicingRecord => {
+              const replacedJobIds = replacements.flatMap((one) => (one.replaced ? [one.job.id] : []));
+              return {
+                ...record,
+                importedJobId: id,
+                params:
+                  replacedJobIds.length > 0 ? { ...record.params, replacedJobIds } : { ...record.params },
+              };
+            };
             const added = queue.addReplacing(
-              job,
-              app
-                ? openJobsOf(record.requestId, record.fileId, record.plate).map((open) => open.id)
-                : replacesJobId === null
-                  ? []
-                  : [replacesJobId],
+              {
+                ...job,
+                sliced: { fileId: record.fileId, plate: record.plate, by: byAdmin ? 'admin' : 'app' },
+              },
+              replaces,
               {
                 onKept: () => {
                   if (app) throw alreadyReleased();
                 },
-                // Together with the job: a power cut from here on leaves no job without its slicing (`recover`).
-                onAdded: ({ id }) => store.save({ ...record, importedJobId: id }),
+                // Together with the job: a power cut from here on leaves no job without its slicing (`recover`),
+                // and no job replaced that the app never hears of.
+                onAdded: ({ id }, replacements) => store.save(imported(id, replacements)),
               },
             );
             outcomes = added.replacements;
+            record = imported(added.job.id, outcomes);
             return added.job;
           },
         });
       } catch (error) {
         if (error instanceof Failed) throw error;
-        if (refusalCodeOf(error) === 'already_released') throw new Failed('already_released');
+        const refused = refusalCodeOf(error);
+        if (refused === 'already_released' || refused === 'sliced_by_admin') throw new Failed(refused);
         // A file the bridge's own parser refuses, or one over the upload limit: the result is no job.
         if (error instanceof AppError) throw new Failed('result_invalid', error.message);
         throw error;
       }
-      record = { ...record, importedJobId: queued.id };
       for (const outcome of outcomes) {
         if (outcome.replaced) {
           try {
@@ -1017,7 +1090,10 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         }
       } catch (err) {
         if (err instanceof PreviewAbortedError || signal.aborted) {
-          log.info('The preview of a slicing was left out: the bridge is stopping', { slicing: record.id });
+          log.info('The preview of a slicing was left out', {
+            slicing: record.id,
+            reason: stop.unwanted ? 'the result was discarded' : 'the bridge is stopping',
+          });
         } else {
           log.warn('The preview of a slicing could not be built', { slicing: record.id, err });
         }
@@ -1034,7 +1110,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
     } catch (error) {
       // Once the result is being imported nothing stops it any more: what fails then failed for its own reason.
       const reason = signal.aborted && record.status !== 'importing' ? (signal.reason as StopReason) : null;
-      if (reason === 'cancel') {
+      if (reason === 'cancel' || error instanceof Unwanted) {
         record = save(record, moved('cancelled'));
         log.info('A slicing was cancelled', { slicing: record.id });
       } else {
@@ -1207,16 +1283,22 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
 
   async function begin(input: BeginSlicing): Promise<SlicingRecord> {
     const app = input.origin === 'app';
+    // An admin refused because of a slicing through the app is promised to go before the line, and `adminFirst`
+    // keeps it; behind another admin's slicing there is nothing to promise.
+    const busyWith = (origin: SlicingOrigin | undefined) => {
+      const ahead = !app && origin === 'app';
+      if (ahead) adminWaits = { since: null };
+      return tagged(
+        conflict((m) => (ahead ? m.slicing.busyAhead : m.slicing.busy)),
+        'busy',
+      );
+    };
     if (closing)
       throw tagged(
         unavailable((m) => m.slicing.stopping),
         'busy',
       );
-    if (starting || store.active())
-      throw tagged(
-        conflict((m) => m.slicing.busy),
-        'busy',
-      );
+    if (starting || store.active()) throw busyWith(startingOrigin ?? store.active()?.origin);
     starting = true;
     startingOrigin = input.origin;
     try {
@@ -1277,10 +1359,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       const plate = input.plate ?? null;
       let replacesJobId: number | null;
       if (app) {
-        // A person never adds a second job, whatever the app believes: a job of the model that still waits on hold is
-        // replaced, one that was released or prints is the admin's. Looked at again when the job is added.
-        const open = openJobsOf(input.requestId, input.fileId, plate);
-        if (open.some((job) => job.status !== 'QUEUED' || !job.onHold)) throw alreadyReleased();
+        // Looked at again when the job is added.
+        const open = replaceableByApp(input.requestId, input.fileId, plate, input.byAdmin === true);
         replacesJobId = open.at(-1)?.id ?? null;
       } else {
         // Only the job an earlier slicing of this very model became may be replaced – never a file somebody
@@ -1289,7 +1369,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         replacesJobId =
           input.replacesJobId != null &&
           jobExists(input.replacesJobId) &&
-          store.becameJob(input.replacesJobId, input.requestId, input.fileId, plate)
+          becameJob(input.replacesJobId, input.requestId, input.fileId, plate)
             ? input.replacesJobId
             : null;
       }
@@ -1311,11 +1391,8 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           unavailable((m) => m.slicing.stopping),
           'busy',
         );
-      if (store.active())
-        throw tagged(
-          conflict((m) => m.slicing.busy),
-          'busy',
-        );
+      const active = store.active();
+      if (active) throw busyWith(active.origin);
 
       const at = isoNow(now());
       const record: SlicingRecord = {
@@ -1338,6 +1415,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           orient: input.orient,
           plateType,
           replacesJobId,
+          ...(input.byAdmin ? { byAdmin: true } : {}),
         },
         fetchedBytes: null,
         totalBytes: null,
@@ -1369,7 +1447,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         preset_source: record.params.filament?.preset_source,
         filament_presets_known: known.size,
       });
-      const abort = new AbortController();
+      const stop: Stop = { abort: new AbortController(), unwanted: false };
       const plan: Plan = {
         machine,
         machines: machineNames(library, machine),
@@ -1377,12 +1455,12 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         ids,
         filaments,
       };
-      const done = run(record, plan, abort).finally(() => {
+      const done = run(record, plan, stop).finally(() => {
         if (current?.id === record.id) current = null;
         unfinished.delete(done);
       });
       unfinished.add(done);
-      current = { id: record.id, abort, done };
+      current = { id: record.id, stop, done };
       // A slicing without access to the app has failed by now.
       return store.find(record.id) ?? record;
     } finally {
@@ -1393,14 +1471,12 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
 
   /** An admin's start. One that a slicing through the app refused goes before the next of the app's line. */
   async function start(input: BeginSlicing): Promise<SlicingRecord> {
-    const blockedBy = startingOrigin ?? store.active()?.origin ?? null;
     try {
       const record = await begin(input);
       adminWaits = null;
       return record;
     } catch (error) {
       if (refusalCodeOf(error) !== 'busy') adminWaits = null;
-      else if (blockedBy === 'app') adminWaits = { since: null };
       throw error;
     }
   }
@@ -1539,9 +1615,16 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         // A row without a run behind it: only a restart leaves one, and `recover` has not ended it yet.
         return save(record, moved('cancelled'));
       }
-      running.abort.abort('cancel' satisfies StopReason);
+      running.stop.abort.abort('cancel' satisfies StopReason);
       await running.done;
       return store.find(id) ?? record;
+    },
+
+    dropImport(id) {
+      if (current?.id !== id) return;
+      current.stop.unwanted = true;
+      // What is left to stop is the preview; the import itself looks at `unwanted`.
+      current.stop.abort.abort('cancel' satisfies StopReason);
     },
 
     async preview(id) {
@@ -1572,7 +1655,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
     async close() {
       closing = true;
       await recovered;
-      current?.abort.abort('closing' satisfies StopReason);
+      current?.stop.abort.abort('closing' satisfies StopReason);
       await Promise.all(unfinished);
     },
   };

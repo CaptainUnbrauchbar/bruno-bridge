@@ -377,6 +377,7 @@ export const SLICING_ERROR_CODES = [
   // Only for a slicing a person started through the app (docs/SLICING_CHANNEL.md of the main repository): what the
   // bridge refuses before it begins, answered on the channel instead of as an HTTP error.
   'already_released',
+  'sliced_by_admin',
   'spool_unknown',
   'profile_unknown',
   'profile_wrong_nozzle',
@@ -428,7 +429,8 @@ export const SlicingErrorSchema = z
         'error of OrcaSlicer; `result_invalid`: the result is missing or cannot be read; `interrupted`: the ' +
         'bridge was restarted, or the slicer was stopped on the server; `internal`. Only for a slicing started ' +
         'through the app, refused before it began: `already_released` (the earlier result to replace was released ' +
-        'meanwhile), `spool_unknown`, `profile_unknown`, `profile_wrong_nozzle`, `nozzle_unknown`, ' +
+        'meanwhile), `sliced_by_admin` (an admin sliced this model, and that job has not ended), `spool_unknown`, ' +
+        '`profile_unknown`, `profile_wrong_nozzle`, `nozzle_unknown`, ' +
         '`no_machine_preset`, `plate_unknown`, `queue_full`. For a 3MF project: `project_invalid` (no readable ' +
         'project), `project_unsupported` (it holds something the bridge does not know or cannot slice as asked; ' +
         '`detail` says what), `project_sliced` (sliced already: made for one printer, it belongs in the queue’s ' +
