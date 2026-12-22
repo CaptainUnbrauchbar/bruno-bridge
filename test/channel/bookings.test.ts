@@ -28,7 +28,13 @@ import {
   type Booking,
   type BookingsBody,
 } from '../../src/shared/channel.ts';
-import { followAssignment, markRunout, segmentsAtStart } from '../../src/services/history/segments.ts';
+import {
+  answerRunout,
+  followAssignment,
+  markRunout,
+  noteResumed,
+  segmentsAtStart,
+} from '../../src/services/history/segments.ts';
 import type { PrintRecord, RecordFilament, RecordSegment } from '../../src/shared/history.ts';
 import type { PrinterJob, PrinterReading } from '../../src/shared/printer.ts';
 import { capturingLogger } from '../helpers.ts';
@@ -471,7 +477,46 @@ describe('what a print books', () => {
         [12, 14.51, 0.8, 'cancelled', 1],
         [15, 4.21, 0.8, 'cancelled', 1],
       ]);
-      expect(Object.keys(sentBookings[0] ?? {}).sort()).toEqual(Object.keys(example()).sort());
+      // The app hears which part of the print each one is, and of the run-out that ended the first.
+      expect(sentBookings[0]).toMatchObject({
+        span: { from_percent: 0, to_percent: 62, from_layer: null, to_layer: null },
+        runout: {
+          occurred_at: T,
+          percent: 62,
+          layer: null,
+          waited_seconds: null,
+          went_on_from: null,
+          empty: null,
+        },
+      });
+      expect(sentBookings[1]).toMatchObject({ span: { from_percent: 62, to_percent: 80 } });
+      expect(sentBookings[1]).not.toHaveProperty('runout');
+    });
+
+    it('a print from one spool is sent as ever, whatever its share', () => {
+      for (const percent of [7, 29, 33, 57, 100]) {
+        const values = record({ result: 'cancelled', progress_percent: percent, segments: segments() });
+        const plan = planUsage(values);
+        const booking = bookingOf(values, plan!, plan!.bookings[0]!, example().id);
+        expect(Object.keys(booking).sort(), `${percent} %`).toEqual(Object.keys(example()).sort());
+      }
+    });
+
+    it('tells how long the print waited, and that the spool was empty', () => {
+      const ranOut = answerRunout(segments([62, 'runout', 186], [62, 15, 186]), 0, true, T) ?? [];
+      const values = record({ segments: noteResumed(ranOut, '2026-12-18T13:55:00Z') ?? [] });
+      const plan = planUsage(values);
+      const booking = bookingOf(values, plan!, plan!.bookings[0]!, example().id);
+      expect(BookingsBodySchema.parse({ bookings: [booking] })).toBeTruthy();
+      expect(booking.runout).toEqual({
+        occurred_at: T,
+        percent: 62,
+        layer: 186,
+        waited_seconds: 3300,
+        went_on_from: null,
+        empty: true,
+      });
+      expect(booking.span).toEqual({ from_percent: 0, to_percent: 62, from_layer: 0, to_layer: 186 });
     });
   });
 

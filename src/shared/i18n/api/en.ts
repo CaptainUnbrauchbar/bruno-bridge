@@ -596,6 +596,10 @@ export const en = {
   history: {
     off: 'The print history is not available on this bridge.',
   },
+  runout: {
+    over: 'This question is not open here any more. After the print, the app asks about the spool.',
+    slotEmpty: (slot: string) => `Slot ${slot} is empty. Push in a spool first, then resume.`,
+  },
   outbox: {
     off: 'The outbox to the app is not available on this bridge.',
     unknownEntry: (id: string) => `There is no outbox entry ${id}.`,

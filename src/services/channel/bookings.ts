@@ -33,8 +33,14 @@
 // run-out) books without one, and the parts always add up to the total to the hundredth of a gram (the last one
 // takes the rest of the rounding). A slot that merely loses its assignment splits nothing: its spool feeds on from
 // the path (../history/segments.ts). Either way the split is an estimate, like the amount of a cancelled print. A
-// booking whose span ended in a run-out is marked (`segment.runout`) on the record; the question whether that spool
-// was empty is not asked yet.
+// booking whose span ended in a run-out is marked (`segment.runout`) on the record.
+//
+// Such a booking tells the app of it (`runout`, with the span; the bridge's addition of 2026-12-22): when, how long the
+// print waited, whether another slot stood in (then the next booking names that slot and its spool: to-do
+// `ams-auto-refill-bookings`), and what a person answered to "was the spool empty?" while the print ran
+// (../runout/service.ts). The app books the grams as ever and sets the spool to 0 g afterwards when it was: one
+// movement each, so the bridge never corrects a weight itself. Without an answer it books normally and asks on. The
+// same spool pushed in again is one span, and the question falls away.
 //
 // The printed share is the printer's progress (`mc_percent`, the highest seen), the same share the job events send
 // as `printed_share`. It follows the slicer's time estimate, not the filament: the start (heating, levelling, the
@@ -153,6 +159,44 @@ export function planUsage(record: PrintRecord): UsagePlan | null {
   return { cause, share, bookings };
 }
 
+/** How long the print stood still at a run-out, in seconds; `null` when it did not go on. */
+function waitedSeconds(at: string, resumedAt: string | null): number | null {
+  if (resumedAt === null) return null;
+  const ms = Date.parse(resumedAt) - Date.parse(at);
+  return Number.isFinite(ms) ? Math.max(0, Math.round(ms / 1000)) : null;
+}
+
+/**
+ * The part of the print a booking covers and the run-out that ended it, for the app; nothing for a booking of a whole
+ * print from one spool.
+ */
+function changeOf(entry: UsagePlan['bookings'][number], printed: number): Pick<Booking, 'span' | 'runout'> {
+  const { segment } = entry;
+  if (!segment) return {};
+  const ranOut = segment.ran_out;
+  if (!ranOut && segment.from_percent <= 0 && segment.to_percent >= printed - 0.001) return {};
+  return {
+    span: {
+      from_percent: segment.from_percent,
+      to_percent: segment.to_percent,
+      from_layer: segment.from_layer ?? null,
+      to_layer: segment.to_layer ?? null,
+    },
+    ...(ranOut
+      ? {
+          runout: {
+            occurred_at: ranOut.at,
+            percent: ranOut.percent,
+            layer: ranOut.layer,
+            waited_seconds: waitedSeconds(ranOut.at, ranOut.resumed_at),
+            went_on_from: ranOut.went_on_from ? { ...ranOut.went_on_from } : null,
+            empty: ranOut.empty,
+          },
+        }
+      : {}),
+  };
+}
+
 /** The booking of the contract for one entry of a plan. */
 export function bookingOf(
   record: PrintRecord,
@@ -171,6 +215,7 @@ export function bookingOf(
     share: plan.share,
     filament: { index: entry.filament_id, material: entry.material, color_hex: entry.color_hex },
     slot: entry.slot,
+    ...changeOf(entry, plan.share * 100),
   };
 }
 

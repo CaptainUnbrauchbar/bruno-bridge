@@ -607,6 +607,10 @@ export const de = {
   history: {
     off: 'Der Druckverlauf ist auf dieser Bridge nicht verfügbar.',
   },
+  runout: {
+    over: 'Diese Frage ist hier nicht mehr offen. Nach dem Druck fragt die App nach der Spule.',
+    slotEmpty: (slot) => `Slot ${slot} ist leer. Schieb zuerst eine Spule ein, dann fortsetzen.`,
+  },
   outbox: {
     off: 'Der Ausgang zur App ist auf dieser Bridge nicht verfügbar.',
     unknownEntry: (id) => `Im Ausgang gibt es keinen Eintrag ${id}.`,

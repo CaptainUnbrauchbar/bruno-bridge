@@ -16,6 +16,9 @@ import type { PrinterService } from '../../src/services/printer/snapshot.ts';
 import { emptyReading } from '../../src/services/printer/source.ts';
 import { PrinterLiveMessageSchema, type PrinterLiveMessage } from '../../src/shared/live.ts';
 import { offPlugStatus } from '../../src/shared/plug.ts';
+import { runoutOf } from '../../src/services/runout/rules.ts';
+import type { Runout } from '../../src/shared/runout.ts';
+import { ranOut, record } from '../runout/fixtures.ts';
 import { PRINTER_SNAPSHOT_VERSION, type PrinterSnapshot } from '../../src/shared/printer.ts';
 import type { Slicing } from '../../src/shared/slicing.ts';
 import type { SlotEvent, SlotFreshness, SlotList } from '../../src/shared/slots.ts';
@@ -672,6 +675,47 @@ describe('the queue in the live feed', () => {
 
     expect(slow.events).toContain('terminate');
     expect(live.size).toBe(0);
+  });
+});
+
+describe('the run-out in the live feed', () => {
+  const runoutsOf = (client: ReturnType<typeof fakeClient>) =>
+    client.sent.flatMap((m) => (m.type === 'runout' ? [m.runout?.empty] : []));
+  const RUNOUT = runoutOf({
+    record: record(ranOut()),
+    reading: { state: 'paused' },
+    slots: { fresh: true, slots: [] },
+    spool: () => null,
+    taken: () => 0,
+    booked: true,
+  }) as Runout;
+
+  it('goes to a client of it at once when there is one, on every change, and once more when it is over', () => {
+    let runout: Runout | null = RUNOUT;
+    const { live } = setup({ runout: { state: () => ({ runout }) } });
+    const panel = fakeClient();
+    const slicer = fakeClient();
+    live.open(panel.client, { runout: true });
+    live.open(slicer.client);
+    expect(runoutsOf(panel)).toEqual([null]);
+
+    vi.advanceTimersByTime(5_000);
+    expect(runoutsOf(panel)).toEqual([null]);
+    runout = { ...RUNOUT, empty: true };
+    vi.advanceTimersByTime(LIVE_DEFAULTS.minIntervalMs);
+    expect(runoutsOf(panel)).toEqual([null, true]);
+    runout = null;
+    vi.advanceTimersByTime(LIVE_DEFAULTS.minIntervalMs);
+    expect(runoutsOf(panel)).toEqual([null, true, undefined]);
+    expect(runoutsOf(slicer)).toEqual([]);
+  });
+
+  it('says nothing to a client while there is none', () => {
+    const { live } = setup({ runout: { state: () => ({ runout: null }) } });
+    const panel = fakeClient();
+    live.open(panel.client, { runout: true });
+    vi.advanceTimersByTime(10_000);
+    expect(panel.sent.map((m) => m.type)).toEqual(['snapshot']);
   });
 });
 

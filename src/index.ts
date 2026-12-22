@@ -62,6 +62,7 @@ import {
 } from './services/printer/control.ts';
 import { createHeatHoldFile, HEAT_HOLDS_FILE } from './services/printer/heat-holds.ts';
 import { createPrinterLive } from './services/printer/live.ts';
+import { createRunoutService } from './services/runout/service.ts';
 import { createQueueRevision } from './services/queue/revision.ts';
 import { watchSlotValues } from './services/printer/slot-resync.ts';
 import { TRAY_READ_STATES } from './services/printer/model.ts';
@@ -462,6 +463,15 @@ const stopHistory = history.watch({
   reading: () => printerSource.current(),
   foreignPrints: !slotsReadOnly,
 });
+// The run-out of the print that runs, for the panel, the app and the push of its pause (to-do
+// `print-multi-spool-runout`): after the records' watch, which marks it first at every report.
+const runout = createRunoutService({
+  history,
+  reading: () => printerSource.current(),
+  slots,
+  spools,
+  booked: config.appSendBookings && appAccess.delivery !== null,
+});
 // The progress of a request's running job for the app (AP-47): direct calls, never queued; off without app access.
 const progress = appAccess.delivery
   ? createProgressReporter({
@@ -493,6 +503,7 @@ const notices =
         reading: () => printerSource.current(),
         hms,
         hints: noticeHints ?? undefined,
+        runout: () => runout.notice(),
       })
     : null;
 notices?.start();
@@ -679,6 +690,7 @@ const live = createPrinterLive({
   spoolLoad,
   queue: queueRevision,
   plug,
+  runout,
   slicing: slicing ? slicingLiveSource(slicing, config.defaultLanguage) : null,
 });
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
@@ -746,6 +758,7 @@ const app = createApp(config, {
   slotMock,
   spoolLoad,
   history,
+  runout,
   outbox,
   plug,
   hms,

@@ -37,6 +37,10 @@
 // compared with what each was told, so that a change no event names (a value that went stale, a printer that cooled
 // down, which changes what an `off` would do) arrives too.
 //
+// Run-out (to-do `print-multi-spool-runout`): for admin and panel, a `runout` message with the run-out of the print
+// that runs whenever it changed, compared and at most once per `minIntervalMs` like the plug's status; when the
+// connection opens only if there is one.
+//
 // Slicing (AP-60): for the admin, a `slicing` message at every change of a slicing on the server, and one right after
 // the plug's status when the connection opens while a slicing is under way. A slicing carries texts (why it failed),
 // so it is serialised once per language of the clients it goes to. Its changes are few: a handful per slicing, and
@@ -55,6 +59,7 @@ import type { PrinterLiveMessage } from '../../shared/live.ts';
 import type { NfcEvent, NfcState } from '../../shared/nfc.ts';
 import type { PlugStatus } from '../../shared/plug.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
+import type { RunoutState } from '../../shared/runout.ts';
 import type { Slicing } from '../../shared/slicing.ts';
 import type { SlotEvent, SlotFreshness, SlotList } from '../../shared/slots.ts';
 import type { SpoolLoadEvent, SpoolLoadState } from '../../shared/spool-load.ts';
@@ -136,6 +141,11 @@ export interface LivePlugSource {
   status(): PlugStatus;
 }
 
+/** What the feed needs of the run-out of the print that runs, read when the feed looks. */
+export interface LiveRunoutSource {
+  state(): RunoutState;
+}
+
 /** What the feed needs of the queue: its revision, read when the feed looks (to-do `live-queue-message`). */
 export interface LiveQueueSource {
   current(): QueueMark;
@@ -160,6 +170,8 @@ export type LiveOpenOptions = {
   queue?: boolean;
   /** Whether this client gets the `plug` messages (admin and panel). */
   plug?: boolean;
+  /** Whether this client gets the `runout` messages (admin and panel). */
+  runout?: boolean;
   /** Whether this client gets the `slicing` messages (admin). */
   slicing?: boolean;
   /** The language of the snapshot's texts for this client; the snapshot service's default unless given. */
@@ -192,6 +204,8 @@ export type PrinterLiveOptions = Partial<typeof LIVE_DEFAULTS> & {
   queue?: LiveQueueSource | null;
   /** The smart plug; without one no client gets `plug` messages. */
   plug?: LivePlugSource | null;
+  /** The run-out of the print that runs; without it no client gets `runout` messages. */
+  runout?: LiveRunoutSource | null;
   /** The slicings; without them no client gets `slicing` messages. */
   slicing?: LiveSlicingSource | null;
   log: Logger;
@@ -222,6 +236,10 @@ type Entry = {
   plug: boolean;
   /** The `plug` message this client got last; `null` before the first one. */
   plugText: string | null;
+  /** Gets the `runout` messages. */
+  runout: boolean;
+  /** The last `runout` message this client got; `null` before the first one: it knows of none. */
+  runoutText: string | null;
   /** Gets the `slicing` messages. */
   slicing: boolean;
   /** The language of its snapshots; `undefined` the snapshot service's default. */
@@ -248,6 +266,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     spoolLoad = null,
     queue = null,
     plug = null,
+    runout = null,
     slicing = null,
   } = options;
   // A limit given as `undefined` keeps its default.
@@ -339,6 +358,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     checkSlots();
     checkQueue();
     checkPlug();
+    checkRunout();
   }
 
   function nfcText(event: NfcEvent | null, state: NfcState): string {
@@ -510,6 +530,45 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     }
   }
 
+  // --- The run-out ---------------------------------------------------------------------------------------------------
+
+  /** When the run-out was last read for the clients; at most once per `minIntervalMs`. */
+  let runoutLookAt = Number.NEGATIVE_INFINITY;
+  /** Reading it failed last time: the next failure is not logged again. */
+  let runoutFailing = false;
+  const NO_RUNOUT = JSON.stringify({ type: 'runout', runout: null } satisfies PrinterLiveMessage);
+
+  /** The `runout` message now, or `null` when it cannot be read (logged once for a run of failures). */
+  function runoutText(): string | null {
+    if (!runout) return null;
+    try {
+      const text = JSON.stringify({ type: 'runout', ...runout.state() } satisfies PrinterLiveMessage);
+      runoutFailing = false;
+      return text;
+    } catch (err) {
+      if (!runoutFailing) log.error('The live feed could not read the run-out', { err });
+      runoutFailing = true;
+      return null;
+    }
+  }
+
+  /** The run-out to one client whose last `runout` message said something else; a client told of none knows of none. */
+  function sendRunout(entry: Entry, text: string) {
+    if ((entry.runoutText ?? NO_RUNOUT) === text) return;
+    if (deliver(entry, text)) entry.runoutText = text;
+  }
+
+  function checkRunout() {
+    if (!runout) return;
+    const at = now();
+    if (at - runoutLookAt < o.minIntervalMs) return;
+    if (![...entries].some((entry) => entry.runout)) return;
+    runoutLookAt = at;
+    const text = runoutText();
+    if (text === null) return;
+    for (const entry of entries) if (entry.runout) sendRunout(entry, text);
+  }
+
   // --- The slicings ------------------------------------------------------------------------------------------------
 
   function slicingText(slicingNow: Slicing): string {
@@ -567,6 +626,8 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         queueRevision: null,
         plug: plug !== null && openOptions.plug === true,
         plugText: null,
+        runout: runout !== null && openOptions.runout === true,
+        runoutText: null,
         slicing: slicing !== null && openOptions.slicing === true,
         language: openOptions.language,
       };
@@ -603,6 +664,10 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       if (entry.plug && entries.has(entry)) {
         const text = plugText();
         if (text !== null) sendPlug(entry, text);
+      }
+      if (entry.runout && entries.has(entry)) {
+        const text = runoutText();
+        if (text !== null) sendRunout(entry, text);
       }
       if (entry.slicing && slicing && entries.has(entry)) {
         // Only one under way is worth a message to a client that just connected.

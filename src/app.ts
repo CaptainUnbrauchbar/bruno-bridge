@@ -14,6 +14,7 @@ import { cameraRoutes } from './routes/camera.ts';
 import { deviceRoutes } from './routes/device.ts';
 import { healthRoutes } from './routes/health.ts';
 import { historyRoutes } from './routes/history.ts';
+import { runoutRoutes } from './routes/runout.ts';
 import { jobRoutes } from './routes/jobs.ts';
 import { nfcRoutes } from './routes/nfc.ts';
 import { outboxRoutes } from './routes/outbox.ts';
@@ -31,6 +32,7 @@ import type { MockNfcControls } from './adapters/nfc/mock.ts';
 import type { MockSlotControls } from './adapters/printer/control-mock.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
 import type { PrintHistory } from './services/history/service.ts';
+import type { RunoutService } from './services/runout/service.ts';
 import type { NfcService } from './services/nfc/service.ts';
 import type { Outbox } from './services/outbox/service.ts';
 import type { PlugService } from './services/plug/types.ts';
@@ -93,6 +95,8 @@ export type AppDeps = {
   spoolLoad?: SpoolLoadService | null;
   /** The print records (AP-27); `null` or not given: `GET /api/history` answers 503. */
   history?: PrintHistory | null;
+  /** The run-out of the print that runs; `null` or not given: its routes answer 503, and no resume is refused. */
+  runout?: RunoutService | null;
   /** The outbox to the app (AP-27); `null` or not given: `GET /api/outbox` answers 503. */
   outbox?: Outbox | null;
   /** The printer's smart plug (AP-44); `null` or not given: no plug. `src/index.ts` closes it at the stop. */
@@ -123,6 +127,7 @@ export function createApp(
     slotMock = null,
     spoolLoad = null,
     history = null,
+    runout = null,
     outbox = null,
     plug = null,
     hms = createHmsCatalogue(),
@@ -150,6 +155,7 @@ export function createApp(
       tickets,
       log,
       stop: runner ? () => runner.stopPrinter() : undefined,
+      requireResumable: () => runout?.requireResumable(),
       defaultLanguage: config.defaultLanguage,
     }),
   );
@@ -178,6 +184,7 @@ export function createApp(
   app.route('/', slotRoutes({ slots, mock: slotMock }));
   app.route('/', spoolLoadRoutes({ spoolLoad }));
   app.route('/', historyRoutes({ history }));
+  app.route('/', runoutRoutes({ runout }));
   app.route('/', outboxRoutes({ outbox, defaultLanguage: config.defaultLanguage }));
   app.route('/', plugRoutes({ plug }));
   app.route('/', slicingRoutes({ slicing, defaultLanguage: config.defaultLanguage }));
