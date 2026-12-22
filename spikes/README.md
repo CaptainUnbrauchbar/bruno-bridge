@@ -40,6 +40,9 @@ is wrong (`SPIKE_DEBUG=1` shows the stack trace).
 | `printer/send.ts` | publishes one command, shows the answer |
 | `printer/upload.ts` | FTPS to the USB stick: `list`, `info`, `put`, `rm` |
 | `printer/scrub.ts` | turns raw recordings into fixtures, `--check` checks them |
+| `detection/start.sh` | on the server: one command per detection test, the reports and a camera still every 2 s in one folder (`docs/DETECTION_TESTS.md`) |
+| `detection/evaluate.ts` | what such a recording says about the tests' questions |
+| `detection/make-test-part.ts` | writes the open box the spaghetti test prints |
 | `camera/go2rtc.yaml.example` | go2rtc configuration for the camera |
 | `camera-out/` | the camera sent out to a Durable Object: sender, Worker, viewers, measurements (spike F, own package and README) |
 | `camera-realtime/` | the camera published over WebRTC to Cloudflare Realtime (SFU): publisher, Worker, viewer (spike G, own package and README) |

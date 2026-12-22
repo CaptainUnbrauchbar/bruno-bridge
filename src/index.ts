@@ -23,6 +23,7 @@ import { readRecording, type RecordedMessage } from './adapters/printer/recordin
 import { createPrinterReplay } from './adapters/printer/replay.ts';
 import { createMockPrinterPower } from './adapters/printer/power-mock.ts';
 import { createGo2rtcConnector } from './adapters/camera/go2rtc.ts';
+import { createGo2rtcStills } from './adapters/camera/still.ts';
 import { createMockNfcHardware, type MockNfcControls } from './adapters/nfc/mock.ts';
 import { createPcscHardware } from './adapters/nfc/pcsc.ts';
 import {
@@ -87,6 +88,7 @@ import {
   watchSourceForQueue,
   wirePrinterStoreToQueue,
 } from './services/queue/wiring.ts';
+import { createPrintStills, STILLS_FOLDER } from './services/stills/service.ts';
 import { VERSION } from './version.ts';
 
 /** How long stopping may take before the process exits anyway. systemd waits 90 s by default. */
@@ -462,6 +464,18 @@ const stopHistory = history.watch({
   reading: () => printerSource.current(),
   foreignPrints: !slotsReadOnly,
 });
+// The stills of prints (AP-48): pictures of the camera beside the print records, on this server only. It looks at the
+// records and the printer's state by itself and has no part in the queue; no route serves them.
+const stills = createPrintStills({
+  dir: join(config.dataDir, STILLS_FOLDER),
+  camera: config.printStills.enabled && config.camera ? createGo2rtcStills(config.camera) : null,
+  history,
+  reading: () => printerSource.current(),
+  everyMs: config.printStills.everyMs,
+  maxBytes: config.printStills.maxBytes,
+  log,
+});
+stills.start();
 // The progress of a request's running job for the app (AP-47): direct calls, never queued; off without app access.
 const progress = appAccess.delivery
   ? createProgressReporter({
@@ -761,6 +775,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
     mock_hardware: config.mockHardware,
     camera: camera !== null,
     camera_for_viewers: cameraForViewers !== null,
+    print_stills: config.printStills.enabled,
     slicing_for_users: controlHub !== null && config.slicingForUsers && slicing !== null,
     nfc: nfc !== null,
     plug: plugConfig?.connection.kind ?? 'off',
@@ -821,6 +836,8 @@ const shutdown = createShutdown({
     { name: 'slot assignment', run: () => slots.stop() },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
     { name: 'job file retention', run: () => retention.stop() },
+    // A picture under way is cut off. Before the database: it reads the print records.
+    { name: 'stills of prints', run: () => stills.stop() },
     { name: 'preflight re-check', run: () => preflightRechecker.close() },
     // While the connection is still open: a heater the bridge switched on goes off with it (or stays held in the file).
     { name: 'held heaters', run: () => printerControl.releaseHeat() },
