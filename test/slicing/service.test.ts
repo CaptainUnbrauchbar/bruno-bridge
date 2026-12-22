@@ -1916,6 +1916,32 @@ describe('a 3MF project', () => {
     expect(shown.result).not.toHaveProperty('filaments');
   });
 
+  it('brings each chosen spool to the slot it is in, also when others look the same', async () => {
+    const inventory = new Map([3, 7].map((id) => [id, spool({ id, color_hex: '#FFFFFF' })]));
+    const holding = (index: number, id: number | null) => ({
+      ...coloured(index, '#FFFFFF'),
+      spool: id === null ? null : inventory.get(id)!,
+    });
+    slots = [holding(0, null), holding(1, 7), holding(2, null), holding(3, 3)];
+    service = create({ spool: (id) => inventory.get(id) ?? null });
+
+    const done = await sliced(
+      project(
+        'two-colours.3mf',
+        colours([
+          { colour: 1, filament: { kind: 'spool', spool_id: 3 } },
+          { colour: 2, filament: { kind: 'spool', spool_id: 7 } },
+        ]),
+      ),
+    );
+
+    expect(done.status).toBe('done');
+    expect(queue.job(done.jobId!).filamentOverrides).toEqual([
+      { filament_id: 1, target: { kind: 'ams', unit: 0, slot: 3 } },
+      { filament_id: 2, target: { kind: 'ams', unit: 0, slot: 1 } },
+    ]);
+  });
+
   it('prints two colours of one filament without a change between them', async () => {
     const done = await sliced(
       project(

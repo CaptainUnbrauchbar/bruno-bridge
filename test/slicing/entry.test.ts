@@ -13,9 +13,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { SPOOL_FRESH_MAX_AGE_MS } from '../../src/services/spools/service.ts';
 import { boxStl } from '../../src/services/slicing/stl.ts';
+import { exampleProject } from '../../src/shared/example-projects.ts';
 
 const REQUEST = 17;
 const FILE = 3;
+const PROJECT_FILE = 4;
+const PROJECT = Buffer.from(exampleProject('two-colours.3mf'));
 const SPOOL = 7;
 const MODEL = boxStl([20, 20, 10]);
 const APP_TOKEN = `pq_${'a'.repeat(43)}`;
@@ -96,7 +99,16 @@ beforeEach(async () => {
       }
       if (url.pathname === `/api/admin/inventory/items/${SPOOL}`) return answer(200, SPOOL_ITEM);
       if (url.pathname === files)
-        return answer(200, { files: [{ id: FILE, filename: 'clip.stl', size: MODEL.length }] });
+        return answer(200, {
+          files: [
+            { id: FILE, filename: 'clip.stl', size: MODEL.length },
+            { id: PROJECT_FILE, filename: 'clip.3mf', size: PROJECT.length },
+          ],
+        });
+      if (url.pathname === `${files}/${PROJECT_FILE}`) {
+        res.writeHead(200, { 'Content-Type': 'model/3mf', 'Content-Length': PROJECT.length });
+        return res.end(PROJECT);
+      }
       if (url.pathname === `${files}/${FILE}`) {
         asked.model += 1;
         await hold.model;
@@ -170,7 +182,7 @@ const ID_B = '6c1f0a9e-6c1d-4b8e-9a51-0f2c3d4e5f61';
 const headers = { Authorization: `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' };
 
 const tell = (message: Record<string, unknown>) => socket!.send(JSON.stringify(message));
-const start = (id: string, profile: string) =>
+const start = (id: string, profile: string, more: Record<string, unknown> = {}) =>
   tell({
     type: 'slicing.start',
     slicing_id: id,
@@ -182,6 +194,7 @@ const start = (id: string, profile: string) =>
     orient: false,
     replaces_job_id: null,
     user_id: 2,
+    ...more,
   });
 const endOf = (id: string) =>
   events.find((event) => event.type === 'slicing_ended' && event.data.app_slicing_id === id)?.data;
@@ -235,6 +248,42 @@ describe('the bridge as it starts', () => {
     });
     expect(ended.job_id).toEqual(expect.any(Number));
     expect(previews).toEqual([{ path: `/api/bridge/slicings/${ID_A}/preview`, bytes: expect.any(Number) }]);
+  }, 45_000);
+
+  it('slices a 3MF project in two colours into one job, beside the job of the STL', async () => {
+    const profile = await ready();
+    const catalog = messages.find((m) => m.type === 'slicing.catalog' && m.available === true);
+    expect(catalog).toMatchObject({ model_formats: ['stl', '3mf'], max_filaments: expect.any(Number) });
+    start(ID_A, profile);
+    const stl = await until(() => endOf(ID_A), 'the end of the STL');
+    start(ID_B, profile, {
+      file_id: PROJECT_FILE,
+      plate: 1,
+      filament: null,
+      filaments: [
+        { colour: 1, filament: { kind: 'spool', spool_id: SPOOL } },
+        { colour: 2, filament: { kind: 'material', material: 'PETG', color_hex: '#0000FF' } },
+      ],
+    });
+
+    const ended = await until(() => endOf(ID_B), 'the end of the project');
+    expect(ended).toMatchObject({
+      status: 'done',
+      error: null,
+      plate: 1,
+      filaments: [
+        { colours: [1], material: 'PETG', color_hex: '#FF8800', spool_id: SPOOL },
+        { colours: [2], material: 'PETG', color_hex: '#0000FF', spool_id: null },
+      ],
+      filament_changes: expect.any(Number),
+    });
+    expect((await requestJobs()).sort()).toEqual([stl.job_id, ended.job_id].sort());
+    const { jobs } = (await (await fetch(`${bridgeUrl}/api/queue`, { headers })).json()) as {
+      jobs: { id: number; filename: string; filaments: { color_hex: string }[] }[];
+    };
+    const job = jobs.find((entry) => entry.id === ended.job_id)!;
+    expect(job.filename).toBe('clip.gcode.3mf');
+    expect(job.filaments.map((entry) => entry.color_hex)).toEqual(['#FF8800', '#0000FF']);
   }, 45_000);
 
   it('sends the catalog at once after the start and a change of the plate type, not after 30 s', async () => {

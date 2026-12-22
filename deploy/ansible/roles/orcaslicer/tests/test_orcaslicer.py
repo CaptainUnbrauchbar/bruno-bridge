@@ -340,6 +340,23 @@ class Files(unittest.TestCase):
             os.close(in_fd)
             os.close(run.work_fd)
 
+    def test_compose_a_project_with_its_filaments(self):
+        (self.root / "base/machine/m.json").write_bytes(self.preset("m", "machine"))
+        (self.root / "base/process/p.json").write_bytes(self.preset("p", "process"))
+        (self.root / "profiles/filament/b.json").write_bytes(self.preset("desktop", "filament"))
+        (self.work / "in/filament-1.json").write_bytes(self.preset("spool 1", "filament"))
+        (self.work / "in/model.3mf").write_bytes(b"PK")
+        (self.work / "project.3mf").write_bytes(b"not to be read")
+        self.run_compose(slice_.parse_job(project_bytes()))
+        user = self.work / "datadir/user/default/filament"
+        self.assertEqual(json.loads((user / "filament-1.json").read_text())["name"], "spool 1")
+        self.assertEqual(json.loads((user / "b.json").read_text())["name"], "desktop")
+        self.assertEqual(os.listdir(self.work / "datadir/input"), ["model.3mf"])
+        (self.work / "in/filament-1.json").unlink()
+        shutil.rmtree(self.work / "datadir")
+        with self.assertRaises(slice_.Refused):
+            self.run_compose(slice_.parse_job(project_bytes()))
+
     def test_compose_and_lookup_order(self):
         (self.root / "base/machine/m.json").write_bytes(self.preset("base machine", "machine"))
         (self.root / "profiles/machine/m.json").write_bytes(self.preset("desktop machine", "machine"))
