@@ -7,12 +7,14 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, inflateRawSync } from 'node:zlib';
+import { XMLParser } from 'fast-xml-parser';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AppDownloadTooLargeError, type AppModels } from '../../src/adapters/app/client.ts';
 import { createFakeApp, type FakeAppControls } from '../../src/adapters/app/fake.ts';
@@ -47,6 +49,9 @@ import {
   type SlicingNozzleState,
   type StartSlicingBody,
 } from '../../src/shared/slicing.ts';
+import { ProjectError, ReadingStopped } from '../../src/services/slicing/project/error.ts';
+import { writeCleanCopy } from '../../src/services/slicing/project/copy.ts';
+import { EXAMPLE_PROJECTS, exampleProject } from '../../src/shared/example-projects.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import type { Slot, SlotList } from '../../src/shared/slots.ts';
 import { capturingLogger } from '../helpers.ts';
@@ -64,6 +69,7 @@ import {
   writeServerPresets,
   writeSystemPresets,
   type SlicingDirs,
+  copyHere,
 } from './fixtures.ts';
 
 const PROFILE = `server:${SERVER_PROFILE}`;
@@ -124,6 +130,7 @@ function create(overrides: Partial<SlicingServiceOptions> = {}): SlicingService 
     slots: listOf,
     spool: () => null,
     nozzle: () => nozzle,
+    copyProject: copyHere,
     ...overrides,
   });
   events = [];
@@ -221,8 +228,9 @@ loader = importlib.machinery.SourceFileLoader("bruno_slice", sys.argv[1])
 wrapper = importlib.util.module_from_spec(importlib.util.spec_from_loader("bruno_slice", loader))
 loader.exec_module(wrapper)
 job = wrapper.parse_job(open(sys.argv[2], "rb").read())
-wrapper.check_preset(open(sys.argv[3], "rb").read(), "filament", job["filament"])
-presets = {kind: "/d/" + kind + "/" + job[kind] for kind in wrapper.PRESET_TYPES}
+for path in wrapper.selected_presets(job, "filament"):
+    wrapper.check_preset(open(sys.argv[3] + "/" + path, "rb").read(), "filament", path)
+presets = {kind: ["/d/" + kind + "/" + path for path in wrapper.selected_presets(job, kind)] for kind in wrapper.PRESET_TYPES}
 argv = wrapper.orca_argv(job, "AppRun", "/d", "/o", "/d/input/" + job["model"], presets)
 print(json.dumps({"job": job, "argv": argv}))
 `;
@@ -326,6 +334,8 @@ describe('a slicing', () => {
       support_grams: 0,
       filament_meters: job.filaments[0]!.used_meters,
       layer_count: 50,
+      filaments: [{ grams: job.weightGrams, purged_grams: 0 }],
+      filament_changes: 0,
     });
     expect(done.result!.print_time_seconds).toBeGreaterThan(300);
     expect(done.previewPath).toBe(`previews/${done.id}.blp.gz`);
@@ -395,16 +405,7 @@ describe('a slicing', () => {
             const [python, ...launcher] = PYTHON!;
             const { status, stdout, stderr } = spawnSync(
               python!,
-              [
-                ...launcher,
-                '-I',
-                '-B',
-                '-c',
-                WRAPPER_CHECK,
-                WRAPPER,
-                join(input, 'job.json'),
-                join(input, 'filament.json'),
-              ],
+              [...launcher, '-I', '-B', '-c', WRAPPER_CHECK, WRAPPER, join(input, 'job.json'), input],
               { encoding: 'utf8' },
             );
             checked.push({ status, stdout, stderr });
@@ -428,6 +429,9 @@ describe('a slicing', () => {
         // A preset of the desktop in a sub-folder, by its path below `process/`.
         process: 'my own/My fine.json',
         filament: 'filament.json',
+        filaments: null,
+        filament_colours: null,
+        arrange: true,
         rotate: { x: 90, y: -45.5, z: 0 },
         orient: false,
         bed_type: 'Textured PEI Plate',
@@ -758,6 +762,8 @@ describe('what is refused before a slicing begins', () => {
       machine: null,
       max_model_bytes: SLICING_MAX_MODEL_BYTES,
       formats: ['stl'],
+      model_formats: ['stl', '3mf'],
+      max_filaments: 1,
       mock: true,
     });
     expect(service.list().slicings).toEqual([]);
@@ -825,8 +831,8 @@ describe('a slicing that fails', () => {
     expect((await failed())?.code).toBe('model_not_found');
   });
 
-  it('takes an STL only, and tells one from its content as well', async () => {
-    expect((await failed({ file_id: 4 }))?.code).toBe('model_not_stl');
+  it('takes STL and 3MF only, and tells one from its content as well', async () => {
+    expect((await failed({ file_id: 5 }))?.code).toBe('model_not_stl');
     expect(app.downloads()).toEqual([]);
 
     app.setRequestFiles(12, [
@@ -1799,6 +1805,490 @@ describe('the slicings the bridge keeps', () => {
   });
 });
 
+/** The ids of the example projects in the fake app: 10 and up, in the order of the list. */
+const example = (name: string) => 10 + EXAMPLE_PROJECTS.findIndex((entry) => entry.name === name);
+
+describe('a 3MF project', () => {
+  const material = (color_hex: string, name = 'PLA') =>
+    ({ kind: 'material', material: name, color_hex }) as const;
+  const exampleFile = (name: string) => {
+    const file = join(dirs.root, name);
+    writeFileSync(file, exampleProject(name));
+    return file;
+  };
+  const inSlot = (index: number) =>
+    ({ kind: 'slot', target: { kind: 'ams', unit: 0, slot: index } }) as const;
+  const project = (name: string, more: Partial<StartSlicingBody> = {}) => ({
+    file_id: example(name),
+    ...more,
+  });
+  const colours = (filaments: NonNullable<StartSlicingBody['filaments']>) => ({
+    target: undefined,
+    filaments,
+  });
+  const coloured = (index: number, color: string) =>
+    slot({ tray_id: index, reported: { ...slot().reported!, color_hex: `${color}FF` } });
+
+  beforeEach(() => {
+    slots = [coloured(0, '#FFFFFF'), coloured(1, '#1A1A1A'), coloured(2, '#FF0000'), coloured(3, '#00AA00')];
+  });
+
+  it('is sliced from a clean copy: nothing of the author’s settings reaches the slicer', async () => {
+    const inputs: { files: string[]; model: Buffer; root: string[] }[] = [];
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        async run(id, options) {
+          const root = join(dirs.slicer.workDir, id);
+          inputs.push({
+            files: readdirSync(join(root, 'in')).sort(),
+            model: readFileSync(join(root, 'in', 'model.3mf')),
+            root: readdirSync(root).sort(),
+          });
+          return mock.run(id, options);
+        },
+      },
+    });
+
+    const done = await sliced(project('cut-out.3mf'));
+
+    expect(done).toMatchObject({ status: 'done', plate: 1, error: null });
+    expect(inputs[0]!.files).toEqual(['filament-1.json', 'job.json', 'model.3mf']);
+    expect(inputs[0]!.root).not.toContain('project.3mf');
+    expect(inputs[0]!.model.includes('EXAMPLE')).toBe(false);
+    expect(queue.job(done.jobId!).filename).toBe('cut-out.gcode.3mf');
+    expect(serializeSlicing(done, API_MESSAGES.en, () => true)).toMatchObject({
+      plate: 1,
+      filaments: [{ colours: [1], material: 'PLA', color_hex: '#FFFFFF' }],
+      filament_changes: 0,
+    });
+  });
+
+  it('is sliced plate by plate, a job for each', async () => {
+    const first = await sliced(project('plates.3mf', { plate: 1 }));
+    const second = await sliced(project('plates.3mf', { plate: 2 }));
+
+    expect([first.plate, second.plate]).toEqual([1, 2]);
+    expect(queue.job(first.jobId!).filename).toBe('plates - plate 1.gcode.3mf');
+    expect(queue.job(second.jobId!).filename).toBe('plates - plate 2.gcode.3mf');
+
+    const again = await sliced(project('plates.3mf', { plate: 2, replaces_job_id: second.jobId! }));
+    expect(again.status).toBe('done');
+    expect(
+      queue
+        .openJobs()
+        .map((job) => job.id)
+        .sort(),
+    ).toEqual([first.jobId, again.jobId].sort());
+  });
+
+  it('is printed in a filament per colour, each from its slot', async () => {
+    const done = await sliced(
+      project(
+        'painted.3mf',
+        colours([
+          { colour: 1, filament: inSlot(3) },
+          { colour: 2, filament: inSlot(1) },
+          { colour: 3, filament: inSlot(2) },
+          { colour: 4, filament: inSlot(0) },
+        ]),
+      ),
+    );
+
+    expect(done).toMatchObject({ status: 'done', error: null });
+    const job = queue.job(done.jobId!);
+    expect(job.filaments.map((entry) => entry.color_hex)).toEqual([
+      '#00AA00',
+      '#1A1A1A',
+      '#FF0000',
+      '#FFFFFF',
+    ]);
+    expect(job.filamentOverrides).toEqual(
+      [3, 1, 2, 0].map((at, index) => ({
+        filament_id: index + 1,
+        target: { kind: 'ams', unit: 0, slot: at },
+      })),
+    );
+    const shown = serializeSlicing(done, API_MESSAGES.en, () => true);
+    expect(shown.filaments.map((entry) => entry.colours)).toEqual([[1], [2], [3], [4]]);
+    expect(shown.filament_changes).toBeGreaterThan(0);
+    for (const entry of shown.filaments) {
+      expect(entry.grams).toBeGreaterThan(0);
+      expect(entry.purged_grams).toBeGreaterThan(0);
+      expect(entry.purged_grams!).toBeLessThan(entry.grams!);
+    }
+    expect(shown.result).not.toHaveProperty('filaments');
+  });
+
+  it('brings each chosen spool to the slot it is in, also when others look the same', async () => {
+    const inventory = new Map([3, 7].map((id) => [id, spool({ id, color_hex: '#FFFFFF' })]));
+    const holding = (index: number, id: number | null) => ({
+      ...coloured(index, '#FFFFFF'),
+      spool: id === null ? null : inventory.get(id)!,
+    });
+    slots = [holding(0, null), holding(1, 7), holding(2, null), holding(3, 3)];
+    service = create({ spool: (id) => inventory.get(id) ?? null });
+
+    const done = await sliced(
+      project(
+        'two-colours.3mf',
+        colours([
+          { colour: 1, filament: { kind: 'spool', spool_id: 3 } },
+          { colour: 2, filament: { kind: 'spool', spool_id: 7 } },
+        ]),
+      ),
+    );
+
+    expect(done.status).toBe('done');
+    expect(queue.job(done.jobId!).filamentOverrides).toEqual([
+      { filament_id: 1, target: { kind: 'ams', unit: 0, slot: 3 } },
+      { filament_id: 2, target: { kind: 'ams', unit: 0, slot: 1 } },
+    ]);
+  });
+
+  it('prints two colours of one filament without a change between them', async () => {
+    const done = await sliced(
+      project(
+        'two-colours.3mf',
+        colours([
+          { colour: 1, filament: inSlot(1) },
+          { colour: 2, filament: inSlot(1) },
+        ]),
+      ),
+    );
+
+    expect(serializeSlicing(done, API_MESSAGES.en, () => true)).toMatchObject({
+      status: 'done',
+      filaments: [{ colours: [1, 2], target: { kind: 'ams', unit: 0, slot: 1 } }],
+      filament_changes: 0,
+    });
+  });
+
+  it('is printed whole in one filament when only that is given', async () => {
+    const done = await sliced(project('painted.3mf'));
+
+    expect(done.status).toBe('done');
+    expect(queue.job(done.jobId!).filaments).toHaveLength(1);
+    expect(done.params.filaments).toMatchObject([{ colours: [1, 2, 3, 4] }]);
+  });
+
+  it.each([
+    ['a plate it does not have', 'plates.3mf', { plate: 7 }, 'plate_unknown_in_project'],
+    ['no plate of several', 'plates.3mf', {}, 'plate_missing'],
+    ['a sliced one', 'sliced.3mf', {}, 'project_sliced'],
+    ['a part of an unknown kind', 'unknown-part.3mf', {}, 'project_unsupported'],
+    ['a circle', 'circular.3mf', {}, 'project_invalid'],
+    [
+      'a colour without a filament',
+      'two-colours.3mf',
+      colours([{ colour: 1, filament: inSlot(0) }]),
+      'colours_missing',
+    ],
+    [
+      'an unreadable painting in several filaments',
+      'painting-unreadable.3mf',
+      colours([
+        { colour: 1, filament: inSlot(0) },
+        { colour: 2, filament: inSlot(1) },
+        { colour: 3, filament: inSlot(2) },
+      ]),
+      'project_unsupported',
+    ],
+  ] as const)('fails for %s before the slicer runs', async (_what, name, more, code) => {
+    const done = await sliced(project(name, more as Partial<StartSlicingBody>));
+
+    expect(done.error?.code).toBe(code);
+    expect(mock.runs()).toEqual([]);
+    expect(queue.openJobs()).toEqual([]);
+  });
+
+  it('is refused at once in two materials, in more filaments than slots, and with the external holder', async () => {
+    const codeOf = async (filaments: NonNullable<StartSlicingBody['filaments']>) =>
+      (await refusal(project('two-colours.3mf', colours(filaments)))).details?.[0]?.path;
+
+    expect(
+      await codeOf([
+        { colour: 1, filament: material('#FFFFFF') },
+        { colour: 2, filament: material('#FF0000', 'PETG') },
+      ]),
+    ).toBe('slicing.materials_mixed');
+    expect(
+      await codeOf(
+        ['#100000', '#200000', '#300000', '#400000', '#500000'].map((hex, index) => ({
+          colour: index + 1,
+          filament: material(hex),
+        })),
+      ),
+    ).toBe('slicing.too_many_filaments');
+    slots.push(slot({ ams_id: 255, tray_id: 254, external: true }));
+    expect(
+      await codeOf([
+        { colour: 1, filament: inSlot(1) },
+        { colour: 2, filament: { kind: 'slot', target: { kind: 'external' } } },
+      ]),
+    ).toBe('slicing.external_one_colour');
+  });
+
+  const twoOnPlate = project('plates.3mf', {
+    plate: 2,
+    ...colours([
+      { colour: 1, filament: inSlot(0) },
+      { colour: 2, filament: inSlot(1) },
+    ]),
+  });
+
+  it('is turned in its copy, after the turn its author gave it: OrcaSlicer mixes the two up', async () => {
+    let copy: Buffer | null = null;
+    const jobs: Record<string, unknown>[] = [];
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        run(id, options) {
+          const file = (name: string) => readFileSync(join(dirs.slicer.workDir, id, 'in', name));
+          copy = file('model.3mf');
+          jobs.push(JSON.parse(file('job.json').toString()) as Record<string, unknown>);
+          return mock.run(id, options);
+        },
+      },
+    });
+
+    // The block is 40 x 40 x 20 mm.
+    const done = await sliced(project('cut-out.3mf', { rotate: { x: 90, y: 0, z: 90 } }));
+
+    expect(done).toMatchObject({ status: 'done', params: { rotate: { x: 90, y: 0, z: 90 } } });
+    expect(jobs).toMatchObject([{ rotate: { x: 0, y: 0, z: 0 }, orient: false }]);
+    const block = partsInCopy(copy!)[0]!;
+    expect(block.max.map((value: number, axis: number) => value - block.min[axis]!)).toEqual([20, 40, 40]);
+  });
+
+  it('keeps the author’s arrangement, and lets OrcaSlicer arrange when it leaves the prime tower no room', async () => {
+    const arranged: unknown[] = [];
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        async run(id, options) {
+          const file = join(dirs.slicer.workDir, id, 'in', 'job.json');
+          arranged.push((JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>).arrange);
+          return arranged.length === 1 ? { kind: 'exited', code: 256 - 101 } : mock.run(id, options);
+        },
+      },
+    });
+
+    const done = await sliced(twoOnPlate);
+    expect(done).toMatchObject({ status: 'done', warnings: [{ code: 'objects_arranged', detail: null }] });
+    expect(arranged).toEqual([false, true]);
+    // The author's arrangement kept, or a single object: nothing to say.
+    for (const input of [twoOnPlate, project('cut-out.3mf')])
+      expect((await sliced(input)).warnings).toEqual([]);
+  });
+
+  it('can be cancelled while its copy is made, and a copy that broke off is no fault of the slicer', async () => {
+    service = create({
+      copyProject: (_input, { signal } = {}) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true });
+          setTimeout(() => void service.cancel(service.list().slicings[0]!.id), 20);
+        }),
+    });
+    expect(await sliced(project('cut-out.3mf'))).toMatchObject({ status: 'cancelled', error: null });
+
+    service = create({
+      copyProject: () => Promise.reject(new ProjectError('project_too_large', 'too long')),
+    });
+    expect(await sliced(project('cut-out.3mf'))).toMatchObject({
+      status: 'failed',
+      error: { code: 'project_too_large', detail: 'too long' },
+    });
+
+    // systemd stops the reading process with the bridge, before the bridge's own stop reaches the slicing.
+    service = create({ copyProject: () => Promise.reject(new ReadingStopped()) });
+    expect(await sliced(project('cut-out.3mf'))).toMatchObject({
+      status: 'failed',
+      error: { code: 'interrupted', detail: null },
+    });
+    expect(mock.runs()).toEqual([]);
+  });
+
+  it('says that an object was set onto the bed, and keeps the bodies of a plain 3MF on each other', async () => {
+    const floating = await sliced(project('floating.3mf'));
+    expect(floating).toMatchObject({ status: 'done', warnings: [{ code: 'objects_set_down' }] });
+    const { warnings } = serializeSlicing(floating, API_MESSAGES.en, () => true);
+    expect(warnings[0]!.message).toContain('set onto the bed');
+
+    const stacked = await sliced(project('stacked.3mf'));
+    expect(stacked).toMatchObject({ status: 'done', warnings: [] });
+    expect(queue.job(stacked.jobId!).objects).toHaveLength(1);
+  });
+
+  it('gives the slicer what the project holds, read here by other means than the bridge’s own', async () => {
+    let copy: Buffer | null = null;
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        run(id, options) {
+          copy = readFileSync(join(dirs.slicer.workDir, id, 'in', 'model.3mf'));
+          return mock.run(id, options);
+        },
+      },
+    });
+    const two = colours([
+      { colour: 1, filament: inSlot(0) },
+      { colour: 2, filament: inSlot(1) },
+    ]);
+
+    // A block, the same rod cut out of it and standing beside it in colour 2: 70 mm together, their middle at 100.
+    await sliced(project('mesh-twice.3mf', two));
+    expect(partsInCopy(copy!)).toEqual([
+      { kind: 'normal_part', extruder: '1', min: [65, 80, 0], max: [105, 120, 20] },
+      { kind: 'negative_part', extruder: undefined, min: [75, 90, -5], max: [95, 110, 25] },
+      { kind: 'normal_part', extruder: '2', min: [115, 90, 0], max: [135, 110, 30] },
+    ]);
+
+    // Three blocks as their author placed them, and not the one that is not to be printed.
+    await sliced(twoOnPlate);
+    const block = (x: number, y: number, extruder: string) => ({
+      kind: 'normal_part',
+      extruder,
+      min: [x, y, 0],
+      max: [x + 40, y + 40, 20],
+    });
+    expect(partsInCopy(copy!)).toEqual([block(30, 30, '1'), block(30, 130, '1'), block(130, 30, '2')]);
+  });
+
+  it('puts a wide object into the middle when OrcaSlicer finds no room for it beside the prime tower', async () => {
+    const arranged: unknown[] = [];
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        async run(id, options) {
+          const file = join(dirs.slicer.workDir, id, 'in', 'job.json');
+          arranged.push((JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>).arrange);
+          return arranged.length % 2 === 1 ? { kind: 'exited', code: 256 - 21 } : mock.run(id, options);
+        },
+      },
+    });
+
+    const two = colours([
+      { colour: 1, filament: inSlot(0) },
+      { colour: 2, filament: inSlot(1) },
+    ]);
+    expect((await sliced(project('two-colours.3mf', two))).status).toBe('done');
+    expect(arranged).toEqual([true, false]);
+    // In one filament there is no tower: it does not fit, and that is the answer.
+    expect((await sliced(project('cut-out.3mf'))).error?.code).toBe('does_not_fit');
+    expect(arranged).toHaveLength(3);
+  });
+
+  it('becomes no job when the slicer left an object out without a word', async () => {
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        async run(id, options) {
+          // One of the plate's three objects, as if the others had no room.
+          await writeCleanCopy({
+            from: exampleFile('cut-out.3mf'),
+            to: join(dirs.slicer.workDir, id, 'in', 'other.3mf'),
+            plate: null,
+            colours: () => new Map([[1, 1]]),
+          });
+          renameSync(
+            join(dirs.slicer.workDir, id, 'in', 'other.3mf'),
+            join(dirs.slicer.workDir, id, 'in', 'model.3mf'),
+          );
+          return mock.run(id, options);
+        },
+      },
+    });
+
+    const done = await sliced(project('plates.3mf', { plate: 2 }));
+
+    expect(done).toMatchObject({
+      status: 'failed',
+      jobId: null,
+      error: { code: 'does_not_fit', detail: '1 of 3 objects sliced' },
+    });
+  });
+
+  it('becomes no job when the slicer left a colour out without a word', async () => {
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        async run(id, options) {
+          const file = join(dirs.slicer.workDir, id, 'in', 'job.json');
+          const job = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string[]>;
+          job.filaments = job.filaments!.slice(0, 1);
+          job.filament_colours = job.filament_colours!.slice(0, 1);
+          writeFileSync(file, JSON.stringify(job));
+          return mock.run(id, options);
+        },
+      },
+    });
+
+    const done = await sliced(
+      project(
+        'two-colours.3mf',
+        colours([
+          { colour: 1, filament: inSlot(0) },
+          { colour: 2, filament: inSlot(1) },
+        ]),
+      ),
+    );
+
+    // The project's colour 2 was filament 1 of the slicing.
+    expect(done).toMatchObject({
+      status: 'failed',
+      jobId: null,
+      error: { code: 'colours_lost', detail: '2' },
+    });
+    expect(queue.openJobs()).toEqual([]);
+    const said = (m: typeof API_MESSAGES.en) => serializeSlicing(done, m, () => true).error!.message;
+    expect(said(API_MESSAGES.en)).toMatch(/^Colour 2 of the project .* the same filament/);
+    expect(said(API_MESSAGES.de)).toMatch(/^Von Farbe 2 des Projekts .* dasselbe Filament/);
+  });
+});
+
+/** Every part of a clean copy where it is placed, by an XML parser and an unzipping of the test's own. */
+function partsInCopy(copy: Buffer) {
+  const texts: Record<string, string> = {};
+  for (let at = 0; copy.readUInt32LE(at) === 0x04034b50;) {
+    const [packed, name] = [copy.readUInt32LE(at + 18), copy.readUInt16LE(at + 26)];
+    const data = at + 30 + name + copy.readUInt16LE(at + 28);
+    texts[copy.toString('utf8', at + 30, at + 30 + name)] = inflateRawSync(
+      copy.subarray(data, data + packed),
+    ).toString('utf8');
+    at = data + packed;
+  }
+  const list = ['object', 'item', 'component', 'part', 'metadata', 'vertex'];
+  const parser = new XMLParser({
+    ignoreAttributes: false,
+    attributeNamePrefix: '',
+    isArray: (name) => list.includes(name),
+  });
+  const { model } = parser.parse(texts['3D/3dmodel.model']!) as any;
+  const { config } = parser.parse(texts['Metadata/model_settings.config']!) as any;
+  const byId = (objects: any[], id: string) => objects.find((entry) => entry.id === id);
+  const move = (p: number[], text: string) => {
+    const m = text.split(' ').map(Number);
+    return [0, 1, 2].map((c) => p[0]! * m[c]! + p[1]! * m[3 + c]! + p[2]! * m[6 + c]! + m[9 + c]!);
+  };
+  return model.build.item.flatMap((item: any) =>
+    byId(model.resources.object, item.objectid).components.component.map((component: any) => {
+      const points = byId(model.resources.object, component.objectid).mesh.vertices.vertex.map((v: any) =>
+        move(move([v.x, v.y, v.z].map(Number), component.transform), item.transform),
+      );
+      const said = byId(byId(config.object, item.objectid).part, component.objectid);
+      const edge = (of: (...values: number[]) => number) =>
+        [0, 1, 2].map((axis) => of(...points.map((point: number[]) => point[axis]!)));
+      return {
+        kind: said.subtype,
+        extruder: said.metadata.find((entry: any) => entry.key === 'extruder')?.value,
+        min: edge(Math.min),
+        max: edge(Math.max),
+      };
+    }),
+  );
+}
+
 describe('the statistics of a plate', () => {
   it('give the time, the grams, the layers, and per filament the length and the supports', () => {
     const text = JSON.stringify({
@@ -1819,11 +2309,41 @@ describe('the statistics of a plate', () => {
       supportGrams: 1.34,
       meters: 1.49,
       layers: 175,
+      filaments: [{ id: 1, grams: 4.5087, purgedGrams: null }],
+      changes: null,
+    });
+  });
+
+  it('give per filament its grams with those purged, and the changes', () => {
+    const text = JSON.stringify({
+      summary: {
+        filament_changes: 9,
+        filaments: [
+          { id: 1, weight: 5, prime_tower: { weight: 0.2 }, flush: { weight: 0.3 } },
+          { id: 3, weight: 2, flush: { weight: 1 } },
+        ],
+      },
+    });
+
+    expect(parseStatistics(text)).toMatchObject({
+      filaments: [
+        { id: 1, grams: 5, purgedGrams: 0.5 },
+        { id: 3, grams: 2, purgedGrams: 1 },
+      ],
+      changes: 9,
     });
   });
 
   it('are unknown where the file does not say', () => {
-    const none = { seconds: null, grams: null, supportGrams: null, meters: null, layers: null };
+    const none = {
+      seconds: null,
+      grams: null,
+      supportGrams: null,
+      meters: null,
+      layers: null,
+      filaments: [],
+      changes: null,
+    };
 
     expect(parseStatistics('not json')).toEqual(none);
     expect(parseStatistics('{"summary":{"time":"long","filaments":[{"length":-1}]}}')).toEqual(none);

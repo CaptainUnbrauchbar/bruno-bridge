@@ -10,6 +10,7 @@ import { CameraViewerListSchema } from './camera-viewers.ts';
 import { NfcEventSchema, NfcStateSchema } from './nfc.ts';
 import { PlugStatusSchema } from './plug.ts';
 import { PrinterSnapshotSchema } from './printer.ts';
+import { RunoutStateSchema } from './runout.ts';
 import { SlicingSchema } from './slicing.ts';
 import { SlotEventSchema, SlotFreshnessSchema, SlotListSchema, SlotSchema } from './slots.ts';
 import { SpoolLoadEventSchema, SpoolLoadStateSchema } from './spool-load.ts';
@@ -175,6 +176,19 @@ export const PrinterLivePlugMessageSchema = z
       'connection, what a switch would do now –, at most one per second. Only on a bridge with a plug',
   });
 
+export const PrinterLiveRunoutMessageSchema = z
+  .object({
+    type: z.literal('runout'),
+    runout: RunoutStateSchema.shape.runout,
+  })
+  .meta({
+    id: 'PrinterLiveRunoutMessage',
+    description:
+      'The run-out of the print that runs (admin and panel only), as `GET /api/runout` answers: right after the ' +
+      'connection opens when there is one, then whenever it changed – it ran out, the slot filled, another spool ' +
+      'or slot went on, an answer, the end of the print (`null`) –, at most one per second',
+  });
+
 export const PrinterLiveSlicingMessageSchema = z
   .object({
     type: z.literal('slicing'),
@@ -216,6 +230,7 @@ export const PrinterLiveMessageSchema = z
     PrinterLiveQueueMessageSchema,
     PrinterLiveSpoolLoadMessageSchema,
     PrinterLivePlugMessageSchema,
+    PrinterLiveRunoutMessageSchema,
     PrinterLiveSlicingMessageSchema,
     PrinterLiveCameraViewersMessageSchema,
   ])

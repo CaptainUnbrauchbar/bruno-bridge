@@ -9,6 +9,7 @@ import {
   type SlicingErrorCode,
   type SlicingOrigin,
   type SlicingFilament,
+  type SlicingUsedFilament,
   type SlicingNozzle,
   type SlicingResult,
   type SlicingStatus,
@@ -23,7 +24,10 @@ export type SlicingParams = {
   /** The slot the job is given; `null` for a slicing through the app, which names a spool or a material. */
   target: FilamentTarget | null;
   spoolId: number | null;
+  /** The first of `filaments`. */
   filament: SlicingFilament | null;
+  /** Every filament of the print, in the order of the job's; not there in rows from before 3MF projects. */
+  filaments?: Omit<SlicingUsedFilament, 'grams' | 'purged_grams'>[];
   rotate: { x: number; y: number; z: number };
   orient: boolean;
   plateType: PlateType;
@@ -38,13 +42,19 @@ export type SlicingParams = {
 export type StoredError = { code: SlicingErrorCode; detail: string | null; exitCode: number | null };
 export type StoredWarning = { code: SlicingWarningCode; detail: string | null };
 /** The figures of a result; whether a preview exists is the row's `previewPath`. */
-export type StoredResult = Omit<SlicingResult, 'preview'>;
+export type StoredResult = Omit<SlicingResult, 'preview'> & {
+  /** Per filament of `SlicingParams.filaments`; not there in rows from before 3MF projects. */
+  filaments?: { grams: number | null; purged_grams: number | null }[];
+  filament_changes?: number | null;
+};
 
 export type SlicingRecord = {
   id: string;
   requestId: number;
   fileId: number;
   filename: string | null;
+  /** The plate of a 3MF project (migration 0028); `null` for an STL. */
+  plate: number | null;
   status: SlicingStatus;
   statusSince: string;
   createdAt: string;
@@ -73,6 +83,7 @@ type Row = {
   request_id: number;
   file_id: number;
   filename: string | null;
+  plate: number | null;
   status: SlicingStatus;
   status_since: string;
   created_at: string;
@@ -95,9 +106,15 @@ type Row = {
 const SELECT =
   'SELECT id, request_id, file_id, filename, status, status_since, created_at, ended_at, params_json, ' +
   'fetched_bytes, total_bytes, error_json, warnings_json, result_json, job_id, preview_path, origin, app_slicing_id, ' +
-  'requested_by, reported_at, imported_job_id FROM slicings';
+  'requested_by, reported_at, imported_job_id, plate FROM slicings';
 
 const ACTIVE = ACTIVE_SLICING_STATUSES.map((status) => `'${status}'`).join(', ');
+
+/**
+ * Slicings of the same plate, by its number twice. No plate on either side is any: an STL has none, and a start that
+ * names none is of a project with one plate only.
+ */
+const SAME_PLATE = '(? IS NULL OR plate IS NULL OR plate = ?)';
 
 /** A stored JSON value, or `fallback` for one that cannot be read: a damaged row never stops the list. */
 function json<T>(text: string | null, fallback: T): T {
@@ -125,6 +142,7 @@ function toRecord(row: Row): SlicingRecord {
     requestId: row.request_id,
     fileId: row.file_id,
     filename: row.filename,
+    plate: row.plate,
     status: row.status,
     statusSince: row.status_since,
     createdAt: row.created_at,
@@ -176,16 +194,19 @@ export function createSlicingStore(db: Database) {
     },
 
     /**
-     * Whether a job is the result of a slicing of this request and this model file, as far as the bridge still
+     * Whether a job is the result of a slicing of this request, this model file and this plate, as far as the bridge still
      * knows (it keeps the latest ended slicings): only such a job may be replaced by slicing the model again.
      */
-    becameJob(jobId: number, requestId: number, fileId: number): boolean {
+    becameJob(jobId: number, requestId: number, fileId: number, plate: number | null): boolean {
       return (
         db.get<{ found: number }>(
-          "SELECT 1 AS found FROM slicings WHERE job_id = ? AND request_id = ? AND file_id = ? AND status = 'done' LIMIT 1",
+          'SELECT 1 AS found FROM slicings WHERE job_id = ? AND request_id = ? AND file_id = ? ' +
+            `AND ${SAME_PLATE} AND status = 'done' LIMIT 1`,
           jobId,
           requestId,
           fileId,
+          plate,
+          plate,
         ) !== undefined
       );
     },
@@ -199,8 +220,8 @@ export function createSlicingStore(db: Database) {
       db.run(
         'INSERT INTO slicings (id, request_id, file_id, filename, status, status_since, created_at, ended_at, ' +
           'params_json, fetched_bytes, total_bytes, error_json, warnings_json, result_json, job_id, preview_path, ' +
-          'origin, app_slicing_id, requested_by, reported_at, imported_job_id) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'origin, app_slicing_id, requested_by, reported_at, imported_job_id, plate) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         record.id,
         record.requestId,
         record.fileId,
@@ -222,6 +243,7 @@ export function createSlicingStore(db: Database) {
         record.requestedBy,
         record.reportedAt,
         record.importedJobId,
+        record.plate,
       );
     },
 
@@ -230,7 +252,7 @@ export function createSlicingStore(db: Database) {
       db.run(
         'UPDATE slicings SET filename = ?, status = ?, status_since = ?, ended_at = ?, params_json = ?, ' +
           'fetched_bytes = ?, total_bytes = ?, error_json = ?, warnings_json = ?, result_json = ?, job_id = ?, ' +
-          'preview_path = ?, reported_at = ?, imported_job_id = ? WHERE id = ?',
+          'preview_path = ?, reported_at = ?, imported_job_id = ?, plate = ? WHERE id = ?',
         record.filename,
         record.status,
         record.statusSince,
@@ -245,6 +267,7 @@ export function createSlicingStore(db: Database) {
         record.previewPath,
         record.reportedAt,
         record.importedJobId,
+        record.plate,
         record.id,
       );
     },

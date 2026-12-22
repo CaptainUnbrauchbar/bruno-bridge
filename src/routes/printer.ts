@@ -29,6 +29,7 @@ import type { Role } from '../shared/roles.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 import { VIEWER_LIST_ROLES } from './camera.ts';
 import { QUEUE_ROLES } from './jobs.ts';
+import { RUNOUT_ROLES } from './runout.ts';
 import { SLICING_ROLES } from './slicing.ts';
 import { NFC_ROLES } from './nfc.ts';
 import { PLUG_ROLES } from './plug.ts';
@@ -43,6 +44,8 @@ export type PrinterRouteDeps = {
   log: Logger;
   /** The stop as the queue runner sends it (a job of the queue then ends CANCELLED); `control.stop` unless given. */
   stop?: () => ReturnType<PrinterControlService['stop']>;
+  /** Throws while a resume could only pause again: the slot that ran out is reported empty (../services/runout/). */
+  requireResumable?: () => void;
   /** The language of the snapshot's texts for a request without `Accept-Language`. */
   defaultLanguage?: Language;
 };
@@ -61,6 +64,8 @@ const SPOOL_LOAD_READERS: readonly Role[] = SPOOL_LOAD_ROLES;
 const QUEUE_READERS: readonly Role[] = QUEUE_ROLES;
 /** Who gets the `plug` messages on the live WebSocket: the kinds `GET /api/plug` is open to. */
 const PLUG_READERS: readonly Role[] = PLUG_ROLES;
+/** Who gets the `runout` messages on the live WebSocket: the kinds `GET /api/runout` is open to. */
+const RUNOUT_READERS: readonly Role[] = RUNOUT_ROLES;
 /** Who gets the `camera_viewers` messages on the live WebSocket: the kinds `GET /api/camera/viewers` is open to. */
 const VIEWER_LIST_READERS: readonly Role[] = VIEWER_LIST_ROLES;
 /** Who gets the `slicing` messages on the live WebSocket: the kinds `GET /api/slicings` is open to. */
@@ -73,6 +78,7 @@ export function printerRoutes({
   tickets,
   log,
   stop = () => control.stop(),
+  requireResumable = () => undefined,
   defaultLanguage = 'en',
 }: PrinterRouteDeps) {
   const app = createRouter();
@@ -182,6 +188,7 @@ export function printerRoutes({
       const spoolLoad = SPOOL_LOAD_READERS.includes(c.get('role'));
       const queue = QUEUE_READERS.includes(c.get('role'));
       const plug = PLUG_READERS.includes(c.get('role'));
+      const runout = RUNOUT_READERS.includes(c.get('role'));
       const slicing = SLICING_READERS.includes(c.get('role'));
       const viewers = VIEWER_LIST_READERS.includes(c.get('role'));
       // A browser's handshake carries the browser's languages, not the page's: the ticket's language first.
@@ -202,7 +209,7 @@ export function printerRoutes({
                 terminate: () => socket.terminate(),
                 buffered: () => socket.bufferedAmount,
               },
-              { nfc, slots, spoolLoad, queue, plug, slicing, viewers, language },
+              { nfc, slots, spoolLoad, queue, plug, runout, slicing, viewers, language },
             );
             // Full since the check above (another handshake was faster), or stopping.
             if (!session) return socket.close(LIVE_CLOSE.tryAgainLater, 'Too many connections');
@@ -253,6 +260,8 @@ export function printerRoutes({
       description:
         'Sends `resume` to the printer and waits until a status report confirms `printing` (or `preparing`). ' +
         'On a build-plate warning pause, `resume` re-runs plate detection. ' +
+        'After a run-out it is refused (409) while the slot that ran out is reported empty and no other slot holds ' +
+        'the same filament (`resume_blocked` of `GET /api/runout`). ' +
         'Fails with `timeout` (504) if the printer does not confirm in time.',
       responses: {
         200: jsonContent(PrinterControlResultSchema, 'The printer reported the resumed print'),
@@ -261,7 +270,10 @@ export function printerRoutes({
         504: errorResponses[504],
       },
     }),
-    async (c) => c.json(await control.resume(), 200),
+    async (c) => {
+      requireResumable();
+      return c.json(await control.resume(), 200);
+    },
   );
 
   app.openapi(

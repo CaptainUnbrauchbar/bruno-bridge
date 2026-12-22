@@ -222,7 +222,7 @@ describe('how a run ended', () => {
     [-59, 'too_complex'],
     [-61, 'filament_plate_mismatch'],
     [-100, 'slicing_failed'],
-    [-102, 'slicing_failed'],
+    [-102, 'does_not_fit'],
   ] as const)("maps OrcaSlicer's %i to %s, read from the byte it left with", (orca, code) => {
     expect(failureOf({ kind: 'exited', code: 256 + orca }, null)).toEqual({
       code,

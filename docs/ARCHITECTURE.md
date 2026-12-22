@@ -358,7 +358,10 @@ when they need it. Read the section of the area you change; keep it current in t
   scan"); for the token kinds that may read the queue (admin
   and panel, `QUEUE_ROLES` of `src/routes/jobs.ts`; never the slicer's key, whose device-page ticket keeps the role
   `slicer`) `{"type":"queue","revision":"…","changed_at":"…","summary":{…}}` right after that and then whenever what
-  `GET /api/queue` answers changed, at most one a second (to-do `live-queue-message`). It is a **change marker, not
+  `GET /api/queue` answers changed, at most one a second (to-do `live-queue-message`). The admin and the
+  panel also get `{"type":"runout","runout":{…}}`, the answer of `GET /api/runout`: after the snapshot of a new
+  connection when the running print has a run-out, then at every change, at most one a second, and with `null` when it
+  is over (see "The run-out of a running print"). It is a **change marker, not
   the list**: each client asks `GET /api/queue` with its own `ended` and language, and a list with 50 ended jobs is
   large, while a marker cannot go stale – the client fetches when `revision` differs from the one it has (opaque,
   compared for equality, new after every start of the bridge). `summary` holds the plate's state, the active job's id,
@@ -524,16 +527,19 @@ when they need it. Read the section of the area you change; keep it current in t
     `.gitattributes` or `README.md` silently). Changed files through a temporary file and a rename, deleted ones
     removed, empty folders too. Nothing else writes there.
   - **`/var/lib/bruno-slicer/work/<id>/`** (`<id>` matches `^[a-z0-9-]{8,64}$`): one folder per slicing; the work
-    folder is `bruno`'s, group `bruno-slicer`, setgid. The bridge writes `in/` (`model.stl`, at most 256 MiB –
-    STL only, a 3MF is refused because it could carry project settings such as `post_process` –, `job.json`,
-    optionally `filament.json`) and deletes the folder when it is done; the slicing writes `out/` and
+    folder is `bruno`'s, group `bruno-slicer`, setgid. The bridge writes `in/` (`model.stl`, or
+    `model.3mf`, the clean copy of a project that the bridge writes itself, at most 256 MiB; `job.json`; optionally
+    `filament.json`, for a project `filament-1.json`, …) and deletes the folder when it is done; the slicing writes `out/` and
     hands it to the folder's owner at the end: `model.gcode.3mf`, `plate_1.gcode`, `plate_1.statistics.json`,
     `result.json` (OrcaSlicer's), `run.log` (OrcaSlicer's output, systemd-run's summary with the time and the memory
     peak, and the wrapper's own lines, marked `[slice]`) and `exit_code`.
   - **`job.json`**: `{"model": "model.stl", "machine": "<preset>", "process": "<preset>", "filament": "<preset>",
     "rotate": {"x": 0, "y": 0, "z": 0}, "orient": false, "bed_type": "Textured PEI Plate", "thumbnails": true,
     "filament_colour": "#RRGGBB"}`; the first four are required, the others have these defaults (no colour: the 3MF
-    says the filament preset's own). A `<preset>` is a path below the type folder, `[<folder>/…]<name>.json`: a plain
+    says the filament preset's own). **For several filaments** `filaments` (1 to 16 presets, each once; a place is the
+    filament number of the project) with `filament_colours` (`#RRGGBB` for each) stand in place of `filament` and
+    `filament_colour`; `"arrange": false` leaves the objects where the project has them. A wrapper from before
+    2026-12-22 refuses these keys: roll the role out before the bridge. An STL's `job.json` is as it was. A `<preset>` is a path below the type folder, `[<folder>/…]<name>.json`: a plain
     name is looked up in `in/`, then `base/<type>/`, then `profiles/<type>/`; one with a folder (such as
     `base/My PLA.json`, a filament made with "Create filament") in `base/` and `profiles/` only. The preset must be a
     JSON object with `name`, `version` (without it OrcaSlicer skips the preset silently) and `from` (`"User"` for a
@@ -562,7 +568,7 @@ when they need it. Read the section of the area you change; keep it current in t
   - **The wrapper** `/usr/local/lib/bruno-slicer/slice <id>` (Python, root's; `roles/orcaslicer/files/slice`, tests
     in `roles/orcaslicer/tests/`) is the unit's only command. It composes the data folder `work/<id>/datadir`: the
     system bundles (`BBL.opc`, `OrcaFilamentLibrary.opc`, `Custom.opc`) in `system/`, and in `user/default/<type>/`
-    the profiles (subfolders kept), then the base presets, then the job's three presets (a later one wins over an
+    the profiles (subfolders kept), then the base presets, then the job's presets (a later one wins over an
     earlier one of the same path; files that are no JSON object are left out). **`post_process` is emptied in every
     copy** (the desktop's presets may name local scripts; 2.5.4 runs none when it slices to a 3MF, but the path
     would land in the 3MF; the originals stay as they are). It copies the model to `datadir/input/` in the kernel (descriptor to descriptor, never into its memory; the
@@ -573,7 +579,8 @@ when they need it. Read the section of the area you change; keep it current in t
     limit only pushes OrcaSlicer into the server's swap – with 48M it ran nine times as long instead of ending; with
     it systemd ends the run as `oom-kill`, which the bridge reads as `too_complex`), `CPUWeight` 20, `IOWeight` 20, `Nice`
     10, `RuntimeMaxSec` 900, inside `xvfb-run` when `thumbnails` is true (Mesa's software OpenGL), with the flags of
-    spike D: `--orient 0|1 --arrange 1 --ensure-on-bed --rotate-x X --rotate-y Y --rotate Z [--filament-colour C]
+    spike D (`model.3mf`: `--slice 1 --allow-newer-file`, `--arrange 0` when told so, and the filament presets and
+    colours joined with `;`): `--orient 0|1 --arrange 1 --ensure-on-bed --rotate-x X --rotate-y Y --rotate Z [--filament-colour C]
     --curr-bed-type <bed> --slice 0 --export-statistics --export-3mf model.gcode.3mf`. It reads nothing outside
     `base/`, `profiles/`, the OrcaSlicer install and `work/<id>/`, and opens what lies in `work/<id>` (the bridge's)
     through directory descriptors without following links. At the end it removes `datadir/`.
@@ -837,6 +844,13 @@ when they need it. Read the section of the area you change; keep it current in t
   `../docs/DESIGN.md` variant A (matching `bruno-workshop` v1.5+/v1.6: `#242428` / `#2D2D31` greys, `#00675B` /
   `#4DB6AC` teal accent, `4/6/8/12 px` radii, Inter for UI and JetBrains Mono for figures, codes and `[state]` tags);
   bilingual English and German (`?lang=de|en`, browser fallback; every API request sends `Accept-Language`).
+  **The filament ran out** (owner's variant B, 2026-12-22; `runoutView`, `runoutSlotHint` in `logic.js`, fed by
+  `GET /api/runout` and the live `runout` message; "The run-out of a running print"): the print card says
+  `[filament leer]` and since when, which slot is empty and what was in it, and asks "War PLA Schwarz (F004) leer?"
+  ("Bei Nein bleiben 44 g im Inventar.") with two buttons – always about the spool that ran out, by its name and its
+  inventory code (from the spool copy), never about the one that feeds since; below it the next step, a spool of the same filament in another slot, or "Welche Spule steckt in A2?" when
+  one was pushed in unscanned. **Fortsetzen** is off while the bridge would refuse it and the filled button once a
+  spool is in. The slot's row says what it takes, or "weiter aus A4" after a switch by the printer.
   Because the printer's own screen stands right beside the display, the layout focuses on what only the bridge knows:
   the left column is dedicated to **AMS management** (full-width slot cards with spool rings, preset/material/RFID
   metadata, remaining fill bars, multi-AMS/AMS-HT tabs, tap-for-details sheet, and external spool); the right column
@@ -1137,7 +1151,8 @@ when they need it. Read the section of the area you change; keep it current in t
   (`PUT /api/jobs/{id}/power-off-after`), also while the job prints, and the tap guard counts the row and its state.
 - Kiosk display wakes on events (AP-45, to-do `kiosk-wake-on-events`): besides a touch, `bruno-kiosk-idle.service`
   wakes the display to active from every state when a print turns `finished`, `failed` or `paused` (live
-  snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`), somebody starts watching the camera (admin
+  snapshots), the filament runs out and the printer waits (`runout` message, once per `id`, with 10 minutes of its own
+  beside the pause; not one from before the connection, by `ran_out_at`), a tag is placed on the NFC reader (`nfc` message `tag_placed`), somebody starts watching the camera (admin
   or not; an `id` in `camera_viewers` that is new, or back with a `since` more than 30 s later) or a new job arrives (the
   highest id in `GET /api/queue`, asked through the kiosk proxy every 15 s while the printer is reachable) – transitions only, so a
   state that stays, the first snapshot after a start and a reconnect that brings back the same state wake nothing;
@@ -2729,7 +2744,21 @@ when they need it. Read the section of the area you change; keep it current in t
     - **A slot that merely loses its assignment keeps its segment.** The AMS reports a slot empty when the end of
       the filament has left it, while the printer goes on with what is in the feed path – often to the end of the
       print –, and an assignment forgotten by hand proves no swap either: the spool keeps the span until another
-      spool is assigned or the printer pauses for the run-out. Only a spool that was **assigned to another slot**
+      spool is assigned or the printer pauses for the run-out. That report is kept for a known spool too
+      (`emptied_percent`, below), so that **a new spool pushed in while the rest in the tube still feeds is never
+      taken for the one that ran out**: its assignment ends the old spool's segment as `runout`, and a pause for a
+      run-out or a switch afterwards is the same run-out – its end moves there (`sameRunout`), an answer given
+      meanwhile stays. **The slot decides, not the grams:** while it still holds the new spool, that one cannot have run
+      out, whatever was printed since; once it was reported empty again, the new spool ran out itself. A pause needs
+      three reports for that when more was printed than the tube holds (`heldSince`), since the slot may be reported
+      empty a moment after the pause; what happens to the slot later in that pause is a person's hand. **Once a pause has
+      settled the end** the tube was dry: with the slot reported empty at a later pause the next spool ran out itself,
+      also soon (after a "no" that is asked anew), and with the spool still in it no spool did – nothing is marked or
+      asked. The amount (`TUBE_GRAMS`, 10 g, what the way from the slot to the nozzle holds, generously) is compared
+      with an estimate, the file's grams spread evenly over the layers, which a heavy base with a thin top makes far
+      too high; it decides only what the slot does not tell: a slot empty at the very pause, a spool pulled out again,
+      and the external holder. Another choice for the new spool while its slot held it all the time puts a mistake
+      right, in place. The old spool assigned to another slot was not empty: a `spool_change`. Only a spool that was **assigned to another slot**
       has left: its segment closes, and one without a spool opens.
     - **A segment without a span is changed in place** (nothing was printed since it opened: neither the progress
       nor the layer moved), also to "no spool":
@@ -2762,6 +2791,23 @@ when they need it. Read the section of the area you change; keep it current in t
       yet:** the codes are those of Bambu Lab's lists, and whether a paused slot still counts as feeding is open.
       A run-out the bridge does not recognise costs nothing but the mark: the new spool's assignment closes the
       old one's segment all the same, and one without a spool where its slot was seen empty (above).
+    - **The printer goes on from another slot by itself** ("AMS auto refill", wanted by the owner on 2026-12-20; to-do
+      `ams-auto-refill-bookings`; **seen in no recording yet**). Which slot feeds (`in_use`) is no proof alone: it
+      jumps while the AMS reads a spool (recording `slot-insert`). So another slot stands in only when all of this
+      holds: **three reports in a row** name it while the printer prints (`SURE_REPORTS`, `otherFeed`; the boundary
+      is where the first of them was), no slot is being read, the slot of the print **has run out** – it was reported
+      empty, remembered, or the printer paused for it – and the other one is set to **the same filament ID and colour**
+      (`replacedSlot`; exactly one slot of the print may fit). Then the open segment closes as `runout` and the next
+      one keeps the print's slot as `slot` and names the feeding one in `fed_from`, with the spool assigned there, and
+      follows that slot's assignment from then on (`switchFeed`). A slot a person loads at the screen with another
+      colour is not followed: the rest stays with "no spool" until somebody assigns one, or goes to an open booking in
+      the app.
+    - **The external holder** has no sensor and no tag. After a run-out its next segment has no spool, also while the
+      old assignment stands, until one is assigned anew; "Nein" to the question lets the old spool feed on.
+    - **What the slot was set to** is kept with the segment (`setting`: filament ID, material, colour), since the
+      printer forgets it with the empty slot: it is what a new spool has to fit.
+    - **The answer to "was the spool empty?"** (`empty`) and when the print went on (`resumed_at`) are kept on the
+      segment the run-out ended (`answerRunout`, `noteResumed`), in the same JSON column: no migration.
     - **Kept through a restart:** every change is written to the record at once, in the savepoint of that write.
       The first look after a start compares the segments with the slots once more: a change the bridge did not see
       (it was down) is put at the progress it knew.
@@ -3057,8 +3103,8 @@ when they need it. Read the section of the area you change; keep it current in t
     `0300-8004`, `0300-8015`; every code of that shape says so in Bambu Lab's lists) or an HMS runout entry
     (`07xx-2s00-0002-0001`); a prompt of the AMS or the external spool to load or unload (`xxxx-C0xx`, the external
     spool's `07FF-C006` while a spool was fed by hand) `filament_change`; any other code `error` (a cut that failed,
-    a jam, a clog, the plate warnings); without a code `user` for a confirmed `pause` (sends nothing), then `error`
-    for an active HMS error, `filament_change` while the AMS is in one, else `unknown`. `message` is the catalogue's
+    a jam, a clog, the plate warnings); without a code `user` for a confirmed `pause` (sends nothing; also while the
+    HMS entry of a run-out earlier in the print is still listed), then `error` for an active HMS error, `filament_change` while the AMS is in one, else `unknown`. `message` is the catalogue's
     text of `print_error`, else of the first HMS error that explains the pause. The simulation has no state store:
     its pauses are never a person's.
   - **A resume the printer refuses is no new pause** (`PAUSE_REPEAT_RUN_MS`, 60 s; to-do
@@ -3093,6 +3139,50 @@ when they need it. Read the section of the area you change; keep it current in t
     on a print, names that print's job. For a job with a request the outbox keeps the order of `job_completed` before
     the `print_finished` of the same job: the app tells the request's owner from the job event and the admins from
     the notice, and an admin who owns the request hears it once (the app's rule).
+- The run-out of a running print (to-do `print-multi-spool-runout`, the owner's variant B of 2026-12-22): one answer
+  that the touch panel and the app show alike. **Built without the printer** (no recording holds a run-out); the steps
+  at the printer are in `docs/PRINTER_TESTS.md`.
+  - **`GET /api/runout`** (`{ runout: … | null }`, admin and panel; `src/shared/runout.ts`, `src/routes/runout.ts`):
+    the latest run-out of the open record, or `null`. `src/services/runout/rules.ts` is pure (`runoutOf`: the record,
+    the reading, the slots, the spool copy in; the view out), `service.ts` puts it together. It says which slot ran
+    out, when, at which percent and layer, whether the printer waits (`waiting`), whether a spool sits in the slot
+    (`slot_present`, `null` when the reports are not fresh), what the slot was set to, the spool and what the
+    inventory will have on it after the print (`left_g`: `takenByRunout` plans the finished print's bookings, so the
+    number is the one that will be booked), what the print goes on with (`next`; `by_itself` for a switch the printer
+    made), a spool nobody named (`choose_spool`; on the external holder once the old spool was empty or the print goes
+    on), and the other slots with **the same filament ID** (`others`, the same colour first). The same spool pushed in
+    again ends it: the view is `null`. Codes the printer still lists from a run-out before are no new one: a pause
+    counts when the code went in between, or nothing was printed since, or the slot that feeds is reported empty.
+  - **The question** ("was the spool empty?", `question`) is asked at once and blocks nothing. It names the spool that ran
+    out (`spool.code` is its inventory code, migration `0027_spool_copy_code.sql`). It needs a known spool,
+    `APP_SEND_BOOKINGS`, and a booking of the spool's part that will carry the answer (`carries` of `takenByRunout`): a
+    file without weights has none, nor has a run-out in the first layer of a print split by layers. Without one of
+    them an answer would lead nowhere. After the print an admin answers on the request's page in the app; a print
+    without a request has no such page yet, so no text promises a question there. `PUT /api/runout/answer` (`{ id, empty }`,
+    admin and panel, strict) keeps it on the segment, changeable until the print ends, then 409; the `id` names the
+    record and the segment, so an answer never reaches a later run-out (409 as well). Whoever stands at the panel may
+    answer; in the app only admins have the bridge.
+  - **The resume waits** (`resume_blocked`, `requireResumable` in `POST /api/printer/resume`: 409 with the slot's name,
+    nothing sent) only while the bridge is certain that it could only pause again: the printer waits for the run-out,
+    a fresh report shows the slot empty, no other slot holds the same filament in the same colour, from which the
+    printer might go on by itself, and none is reported as feeding (a person may have loaded it at the screen,
+    whatever its colour). Never when the bridge does not know; the printer's own screen always works.
+    Nothing resumes by itself.
+  - **Another slot with a fitting spool** is named, without a button: how the printer goes on from it was never seen.
+    `stand_in_slots` of the snapshot tells what the printer itself says (`device.extruder.info[].filam_bak`, bit masks
+    of slots that back each other up, decoded by `decodeStandInSlots`; `docs/HARDWARE.md` of the main repository). No
+    rule decides by it yet.
+  - **The push** (`print_paused` with `cause` `filament_runout`) carries `runout`: slot, spool, percent, layer.
+  - **The kiosk display** wakes on the pause as before, and on the run-out itself as a kind of its own (`print_runout`):
+    one kind wakes once in 10 minutes, so a run-out soon after a pause somebody made would have stayed in the dark.
+  - **For the release:** the app goes first (`docs/BRIDGE_APP_CHANNEL.md` of the main repository). **Back up the
+    database right before the deploy** (`sudo systemctl start bruno-bridge-backup`): the migration for the spool's code
+    keeps an older bridge from starting on it, so the way back is that backup, and what was printed since is lost with
+    it. **Deploy only while nothing prints:** a print begun before does not say what its slots were set to, so a switch
+    to another slot would not be followed, and the rest booked for the spool that ran out.
+  - Tests: `test/runout/` (`rules`, `api`, `cases`: the review's cases with the real history and slots in one process,
+    with the slot reported empty before, at and after the pause – `world.ts` –, and `entry`: the real process against
+    the fake printer and app, from the run-out to the bookings), `test/panel-runout.test.ts`.
 - Usage bookings (AP-34, to-do `usage-bookings-ap34`; built 2026-12-18 against the fake app; per segment since
   to-do `print-multi-spool-runout`): what a print took of each filament, for the spool that was in its slot while it
   was printed, by section 5 of the contract.
@@ -3152,12 +3242,21 @@ when they need it. Read the section of the area you change; keep it current in t
     | A moved to another slot at 20 % | 20 % to A, the rest without a spool |
     | a run-out of A at 62 %, A pushed in again | one booking for A, the whole amount |
     | a run-out of A at 62 %, then B; cancelled at 80 % | 62/80 of the cancelled amount to A (`segment.runout`), 18/80 to B |
+    | a run-out of A in A2 at 62 %, the printer goes on by itself from A4 with C | 62 % to A with slot A2, the rest to C with slot A4 |
+    | A's slot reported empty at 60 %, B pushed in at 61 %, the pause for the run-out at 63 % | 63 % to A (`segment.runout`), the rest to B |
+    | a run-out of A on the external holder at 40 %, nothing assigned anew | 40 % to A, the rest without a spool |
     | the bridge restarts between the change and the end | the same: the segments are on the record |
 
   - **On the record** (`usage.bookings[]`): each booking with its `segment` – `from_percent`, `to_percent`,
     `from_layer` and `to_layer` when the split went by layers, and `runout` (its span ended because the slot's filament ran out, and another spool or none followed: this spool
-    may be empty). The mark is all there is of decision 2 so far: the question "Was the spool empty?" and what its
-    answer books are not built (to-do `print-multi-spool-runout`). The body sent to the app is unchanged.
+    may be empty), then with `ran_out`: when, at which percent and layer, when the print went on, from which other
+    slot, and the answer `empty`.
+  - **In the body** (`changeOf`; optional fields of the contract, section 5): `span` for a booking of a part of a print
+    and `runout` for the part a run-out ended, with how long the print waited (0: it never stopped) and the answer.
+    `empty: true` makes the app take off what is left after the grams as well, in the same transaction, unless a
+    person set the spool's weight after the run-out; no answer is a normal booking, and an admin can still answer on
+    the request's page. **`slot` is the slot that fed the part.** A whole print from one
+    spool is sent as before, without either field. An app that does not know them ignores them.
 
   - **The printed share** is the record's `progress_percent` (the printer's `mc_percent`, the highest seen) – the same
     share the job events send as `printed_share`. It follows the slicer's time estimate, not the filament: the start
@@ -3343,7 +3442,7 @@ when they need it. Read the section of the area you change; keep it current in t
   preview a BLP file of 109 KB, the work folder empty afterwards; see "Open" for what that run found): the bridge
   turns one STL of a print request in the app into an
   ordinary job of the queue, for the slicing view of the app (AP-61). The limits are the owner's
-  (`../docs/DECISIONS.md`, "Slicing on the server"): one STL, one filament, one plate, the existing profiles, turning
+  (`../docs/DECISIONS.md`, "Slicing on the server"): one model, the existing profiles, turning
   only. Three things hold whatever is added: **the result goes the way of every upload** (`queueSavedThreeMf`: on
   hold, pre-flight pending; then `queue.edit` gives the one filament its slot and runs the release pre-flight) and
   nothing here releases or starts a job or touches the plate; **one slicing at a time**; and the bridge **writes only
@@ -3636,6 +3735,86 @@ when they need it. Read the section of the area you change; keep it current in t
     key: the job may be deleted, and the API then shows `job_id: null`) and the preview's path; a partial unique
     index holds it to one slicing under way. The bridge keeps the **20 latest ended** slicings; older rows go with
     their previews, the jobs stay.
+  - **3MF projects** (to-do `slicing-3mf-projects`; the design is `docs/SLICING_3MF.md` of the main repository;
+    `src/services/slicing/project/`): an unsliced project of Bambu Studio or OrcaSlicer, one plate per slicing. **The
+    stranger's file never reaches OrcaSlicer.** The bridge fetches it as `project.3mf` beside `in/`, reads it twice as
+    a stream (`archive.ts` on `yauzl`, `xml.ts`, `read.ts`) and writes a clean copy `in/model.3mf` (`copy.ts`): the
+    meshes of the plate, the kinds of their parts (normal, cut-out, modifier, support blocker and enforcer), their
+    places and their filaments, every element and number written anew – no name, setting, script or picture. The
+    original is deleted before the slicer starts. A modifier's own settings are not taken over.
+    - **A process of its own** (`process.ts`, its entry `main.ts`) does the reading and writing, so that no file can
+      hold up or end the bridge: one at a time, a heap of 192 MB, three minutes, none of the bridge's environment, a
+      lower priority (nice 10), and the first the kernel ends when the unit's memory runs out (`oom_score_adj`, and
+      `OOMPolicy=continue` in the unit). Too much time or memory is `project_too_large`, a stop signal from outside
+      (systemd tells every process of the unit at once) `interrupted`, any other crash `project_invalid` with its cause
+      in the log; a cancel or the bridge's stop kills it at once, and it ends by itself
+      when the bridge is gone. No worker thread: Node ends the whole process for some ways of running out of memory in
+      one (4 of 10 tried).
+    - **Limits** (`PROJECT_LIMITS`, checked on the archive's directory before anything is unpacked): 2000 entries, names
+      of 255 characters, 400 MB unpacked, 4 MB per config; no encrypted entry, no path outside, no name twice, no
+      DOCTYPE or CDATA; an XML element of 256 KiB with 64 attributes, a painted value of 64 Ki digits; over the whole
+      project 5000 parts, 20,000 objects and components, 8 levels of them, and 50,000 parts times their places on the
+      plates; at most twice the unpacked limit read for the copy, 256 MiB written. Only what a plate uses is looked up.
+      `test/slicing/project/hostile.test.ts` has a file for each, and `test/slicing/entry.test.ts` asks the running
+      bridge while it reads the worst.
+    - **What is said against the settings:** a part entry of `model_settings.config` that matches no part of the model
+      is `project_invalid` (a cut-out would be printed filled); the file is found in any case, and two of it are
+      refused. An object without a triangle is left out; a plate with nothing left is refused.
+    - **Objects one on the other:** in a plain 3MF (no `model_settings.config`), when one item floats above the lowest
+      or a tilted one's height cannot be told, all items become one object with several parts, as the desktop slicers
+      offer; items that all stand at one height stay objects of their own. In a project with settings each object stays
+      its own. OrcaSlicer 2.5.4 prints none in the air (it sets it down, or ends with -100), so an object above or
+      below the bed is set onto it and the slicing says so (`objects_set_down`).
+    - **Turning:** the copy of a single object holds the whole turn, its author's and then the person's (about x, y, z),
+      in its vertices; `job.json` has no angles. OrcaSlicer 2.5.4 applies `--rotate-x/-y/--rotate` before the item's
+      own transform and adds them to the angles a part already has, and `--orient` lays such an object down askew. Only
+      a mirroring stays as the part's transform, so that triangles, painting and painted supports keep their sides.
+    - **PrusaSlicer** keeps its volumes as ranges of one mesh and says in its own settings what they are. A project
+      without a special one is read as a plain 3MF; with a cut-out, a modifier, a support part, painting or several
+      extruders it is refused (`project_unsupported`): it would be printed wrong without a word.
+    - **Painting** (`paint.ts`): `paint_color` is a tree of hex digits read from its end – the lower two bits of a
+      digit are the divided sides (0: a whole piece), the upper two then its colour, 3 meaning "3 plus the next
+      digit". It is written anew with the slicing's filament numbers. A value the bridge cannot read makes the plate
+      use every colour of the project, and it can be printed in one filament only. Painting counts on normal parts.
+      Painted supports and seams go along unchanged.
+    - **Several filaments:** a filament per colour of the plate (`filaments` of the start); the same slot, spool or
+      material and colour for two colours is one filament. All of one material, at most as many as the AMS has slots,
+      never the external holder beside another. Each has its own preset (`in/filament-1.json`, …), and all go on to
+      their next candidate together when OrcaSlicer cannot load one, as it does not say which. A chosen slot, or the
+      slot a chosen spool is in when the result is imported, becomes the job's override; the rest is mapped by the
+      release pre-flight.
+    - **What OrcaSlicer 2.5.4 does without a word, found in trials on 2026-12-22, and what the bridge does about it:**
+      a colour without a filament is printed in the first one, so after every run each colour that must be visible has
+      to be among the result's filaments and nothing else may be (`colours_lost`; a colour only a modifier or a part
+      painted all over has may be missing). A speck of paint
+      or a hidden part gives this too: the detail names the project's colours, and the text the way out, the same
+      filament as the colour beside it. An object beside the bed is left out, so the result must have as many
+      objects as the plate (`does_not_fit`). An object with a single part takes the colour of the object, not of the
+      part: the copy says it on both. A project that names no printer is taken as made for a bed of 200 mm and moved to
+      the middle of the P2S's: the copy is centred at 100 mm. A mesh far from its origin is lost from the lists: meshes
+      and objects are written around their middles.
+    - **Arrangement:** the author's stays when it fits the bed (with several filaments: 200 mm, so that OrcaSlicer can
+      still arrange), a single object goes to the middle. When the prime tower collides with the author's arrangement
+      (-101) the bridge slices once more and OrcaSlicer arranges; when it finds no room for a single wide object beside
+      the tower (-21), once more with the object in the middle and the tower in a corner. Several objects that OrcaSlicer
+      arranged are said as a warning (`objects_arranged`).
+    - **Figures** per filament from `plate_1.statistics.json`: `grams`, and `purged_grams` of them (purging and prime
+      tower), and `filament_changes`. The preview shows the filament of every path.
+    - **Purging:** a job with several filaments is sliced with `--flush-multiplier 1` (`FLUSH_MULTIPLIER` in the wrapper
+      `slice`), because OrcaSlicer's command line takes only 0.3 of the volumes it works out of the colours. Grams and
+      time are those of that run.
+    - **Example projects** (`src/shared/example-projects.ts`): made up, the same file in the app's repository; a test
+      in each compares the SHA-256 over all of them. `node scripts/write-example-projects.mjs <folder>` writes them.
+      The mock slicer slices them with plates, colours, changes and purged grams.
+    - **Trial on the server** (`node --no-warnings scripts/slicer-trial/run.mjs <ssh target>`, by hand, not while the
+      printer prints): the checkout's clean copy and wrapper in a folder of their own beside the installed ones, removed
+      afterwards. On the N150 (2026-12-22) a made-up column of 1,502,394 triangles (19 MB, two colours, a cut-out) took
+      9 s and 114 MB for the clean copy, 21 s and 1.3 GB for OrcaSlicer; a small part in two colours 1.3 s and 0.3 GB.
+      With `--read <folder>` it also reads the projects there in a unit with the limits and the hardening of the
+      bridge's own (this checkout's template), and once in one too small. 14 files made to hold the bridge up
+      (2026-12-22): the reading process took at most 146 MB, the unit 171 MB of its 768, and the process in the bridge's
+      place stood still for at most 10 ms; the largest allowed file (390 MB unpacked) took 27 s. In a unit of 68 MB the
+      kernel ended the reading process only.
   - **Slicing for users** (to-do `slicing-for-users`; `docs/SLICING_CHANNEL.md` of the main repository, the contract;
     `src/services/slicing/app.ts`, shapes in `src/shared/slicing-channel.ts`; migration `0025_slicing_origin.sql`):
     a person with the app's permission `slicing.own` slices their own request through the app, which asks over the
@@ -3646,12 +3825,14 @@ when they need it. Read the section of the area you change; keep it current in t
     filament of a spool of the app** (`spoolFilament`, read fresh from the copy) or of a material
     (`materialFilament`), **no slot** (`target: null`: the job's release pre-flight runs at once and maps a slot by
     material and colour; a spool not loaded keeps it blocked until it is), **only the server's presets**
-    (`server:…`), and **never a second job** of the same request and file: the bridge looks for the open jobs of
+    (`server:…`), and **never a second job** of the same request, file and plate: the bridge looks for the open jobs of
     the model itself (`openJobsOf`, by what the jobs were sliced from, whoever sliced them and whatever
     `replaces_job_id` says), at the start and again when it adds the new job (`replaceableByApp`) – a person's on hold
     are replaced, released or printing they refuse the slicing (`already_released`), and **one that came from an
     admin's slicing always refuses it** (`sliced_by_admin`), however far that job is; an admin's slicing may replace
     either, also one an admin started through the app (`by_admin` of `slicing.start`). **A job knows what it was sliced from** (`jobs.sliced_file_id`, `jobs.sliced_by`, migration 0026;
+    for a 3MF project also the plate, `jobs.sliced_plate`, migration 0028, so that every rule here counts per plate – a
+    job without one is the only one of its file;
     `JobRecord.sliced`), and one queued again keeps it: neither the ended job (`requeued_from` is empty once that is
     deleted) nor the slicing's row need be there any more. An admin's start never waits behind the line, only behind
     the one that runs: it is still refused then (409), but behind a slicing through the app the line holds back for it

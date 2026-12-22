@@ -40,8 +40,8 @@ import {
 import type { Channel } from '../camera-realtime/channel.ts';
 import type { ChannelArea } from '../camera-realtime/hub.ts';
 import type { Outbox } from '../outbox/service.ts';
-import { errorText, warningText } from './serialize.ts';
-import { refusalCodeOf, type SlicingService } from './service.ts';
+import { errorText, figuresOf, filamentsOf, warningText } from './serialize.ts';
+import { refusalCodeOf, sourceOf, type SlicingService } from './service.ts';
 import type { SlicingRecord, StoredError } from './store.ts';
 
 /** How often the catalog is read anew for a change of the presets. */
@@ -232,6 +232,9 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
         result: null,
         profile: null,
         filament: null,
+        plate: message.plate ?? null,
+        filaments: [],
+        filament_changes: null,
         nozzle: null,
         plate_type: null,
         job_id: null,
@@ -296,7 +299,7 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
             message: both((m) => warningText(warning, m)),
             detail: cut(warning.detail, SLICING_ENDED_MAX.warningDetail),
           })),
-          result: record.result && !dropped ? { ...record.result, preview } : null,
+          result: record.result && !dropped ? { ...figuresOf(record.result), preview } : null,
           profile: params.profile.id ? params.profile : null,
           filament: params.filament
             ? {
@@ -306,6 +309,18 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
                 spool_id: params.spoolId,
               }
             : null,
+          plate: record.plate,
+          filaments: filamentsOf(record)
+            .slice(0, SLICING_ENDED_MAX.filaments)
+            .map((filament) => ({
+              colours: filament.colours,
+              material: cut(filament.material, SLICING_ENDED_MAX.material),
+              color_hex: filament.color_hex,
+              spool_id: filament.spool_id,
+              grams: dropped ? null : filament.grams,
+              purged_grams: dropped ? null : filament.purged_grams,
+            })),
+          filament_changes: dropped ? null : (record.result?.filament_changes ?? null),
           nozzle: params.nozzle ?? null,
           plate_type: params.plateType,
           job_id: dropped ? null : record.jobId,
@@ -338,10 +353,10 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
             requestId: m.request_id,
             fileId: m.file_id,
             profileId: m.profile_id,
-            filament:
-              m.filament.kind === 'spool'
-                ? { kind: 'spool', spoolId: m.filament.spool_id }
-                : { kind: 'material', material: m.filament.material, colorHex: m.filament.color_hex },
+            plate: m.plate ?? null,
+            filaments: m.filaments
+              ? m.filaments.map(({ colour, filament }) => ({ colour, source: sourceOf(filament) }))
+              : [{ colour: null, source: sourceOf(m.filament!) }],
             ...(m.rotate ? { rotate: m.rotate } : {}),
             orient: m.orient,
             replacesJobId: m.replaces_job_id ?? null,

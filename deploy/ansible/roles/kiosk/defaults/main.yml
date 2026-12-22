@@ -77,6 +77,9 @@ kiosk_hdmi_settle_ms: 1500
 # kiosk_wake_on_events switches all of them off at once; each kind has its own switch:
 #   - print_finished / print_failed: a print ends (the plate has to be cleared before the next job);
 #   - print_paused: a print pauses (filament change, plate warning, HMS pause);
+#   - print_runout: the filament ran out and the printer waits (with the pause, but with 10 minutes of its own: it
+#     wakes the display although an ordinary pause did just before; not when the AMS goes on from another slot, nor for
+#     a run-out that is there already when the helper connects to the bridge);
 #   - nfc_tag: a tag is placed on the NFC reader (someone stands at the panel; wakes even while the printer is off;
 #     not a tag that lay on the reader when it came up, nor one the reader lost for a moment and found again);
 #   - new_job: a new job arrives in the queue. The live feed says nothing about the queue, so the helper asks
@@ -88,6 +91,7 @@ kiosk_wake_on_events: true
 kiosk_wake_on_print_finished: true
 kiosk_wake_on_print_failed: true
 kiosk_wake_on_print_paused: true
+kiosk_wake_on_print_runout: true
 kiosk_wake_on_nfc_tag: true
 kiosk_wake_on_new_job: true
 kiosk_wake_on_camera_viewer: true

@@ -47,6 +47,8 @@ export const AppItemSchema = z.looseObject({
    * app without it (v1.9.0 and older); a value that is no string counts as none rather than dropping the item.
    */
   slicer_preset: z.string().nullable().optional().catch(null),
+  /** The inventory code people read (`F004`); a value that is no string counts as none, as above. */
+  code: z.string().nullable().optional().catch(null),
 });
 export type AppItem = z.infer<typeof AppItemSchema>;
 

@@ -395,9 +395,9 @@ describe('a spool assigned to a segment without a spool that may have come later
   const none = () => false;
 
   it('keeps where the slot of an open segment without a spool was last reported empty, once something was printed', () => {
-    // Nothing printed yet, a slot with a spool, a slot not empty: nothing to keep.
+    // Nothing printed yet, a slot with a known spool in a pause, a slot not empty: nothing to keep.
     expect(noteEmptied(start(null), a1Empty, 0)).toBeNull();
-    expect(noteEmptied(start(7), a1Empty, 40)).toBeNull();
+    expect(noteEmptied(start(7), a1Empty, 40, null, false)).toBeNull();
     expect(noteEmptied(start(null), none, 40)).toBeNull();
 
     const emptied = noteEmptied(start(null), a1Empty, 60, 120) ?? [];
@@ -562,6 +562,7 @@ describe('the spans of a slot for the bookings', () => {
         from_layer: null,
         to_layer: null,
         runout: true,
+        ran_out: { at: T1, percent: 62, layer: null, resumed_at: null, empty: null, went_on_from: null },
       },
       {
         spool_id: 9,

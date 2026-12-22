@@ -236,6 +236,21 @@ export const NoticeSchema = z.discriminatedUnion('type', [
        * always sends; optional, so that the contract's example without it fits.
        */
       message: noticeMessage().optional(),
+      /**
+       * With `filament_runout`, when the bridge knows which slot of a queue job's print ran out: the slot, the spool
+       * of the app that was in it (`null`: none known) and how far the print is, for the text of the push.
+       */
+      runout: z
+        .strictObject({
+          slot: z.strictObject({
+            ams_id: z.number().int().min(0).max(255),
+            tray_id: z.number().int().min(0).max(254),
+          }),
+          spool: z.strictObject({ id: positive(), name: z.string().min(1).max(200) }).nullable(),
+          percent: z.number().min(0).max(100),
+          layer: count().nullable(),
+        })
+        .optional(),
     }),
   }),
   z.strictObject({
@@ -320,9 +335,34 @@ export const BookingSlotSchema = z.strictObject({
   tray_id: z.number().int().min(0).max(254),
 });
 
+/** The part of the print a booking covers, when it is not the whole: in percent, and in layers where they are known. */
+export const BookingSpanSchema = z.strictObject({
+  from_percent: z.number().min(0).max(100),
+  to_percent: z.number().min(0).max(100),
+  from_layer: count().nullable(),
+  to_layer: count().nullable(),
+});
+
+/**
+ * The run-out that ended the span of a booking. `empty`: what a person at the panel or in the app answered to "was the
+ * spool empty?" while the print ran – `true`: the app sets what is left on the spool to 0 after it took the grams off;
+ * `null`: nobody answered.
+ */
+export const BookingRunoutSchema = z.strictObject({
+  occurred_at: timestamp(),
+  percent: z.number().min(0).max(100),
+  layer: count().nullable(),
+  /** How long the print stood still; 0 when the printer went on by itself, `null` when it did not go on. */
+  waited_seconds: count().nullable(),
+  /** The slot the print went on from when it was another one, `null` for the same. */
+  went_on_from: BookingSlotSchema.nullable(),
+  empty: z.boolean().nullable(),
+});
+
 /**
  * One booking: what a print took of one filament, for the spool assigned to its slot at the start (`null`: none
- * was). The bridge always sends the optional fields, `null` when unknown.
+ * was). The bridge always sends the optional fields, `null` when unknown – but for `span` and `runout`, which only a
+ * booking of a print with a change of the spool or a run-out carries (the bridge's addition of 2026-12-22).
  */
 export const BookingSchema = z.strictObject({
   id: channelId(),
@@ -335,6 +375,8 @@ export const BookingSchema = z.strictObject({
   share: share().nullable(),
   filament: BookingFilamentSchema.nullable(),
   slot: BookingSlotSchema.nullable(),
+  span: BookingSpanSchema.optional(),
+  runout: BookingRunoutSchema.optional(),
 });
 export type Booking = z.infer<typeof BookingSchema>;
 

@@ -41,6 +41,13 @@ def job_bytes(**changes):
     return json.dumps(job).encode()
 
 
+def project_bytes(**changes):
+    job = {"model": "model.3mf", "machine": "m.json", "process": "p.json", "filaments": ["filament-1.json", "b.json"],
+           "filament_colours": ["#FFFFFF", "#1a2B3c"], "arrange": False}
+    job.update(changes)
+    return json.dumps(job).encode()
+
+
 class ParseJob(unittest.TestCase):
     def test_byte_order_mark(self):
         self.assertEqual(slice_.parse_job(b"\xef\xbb\xbf" + job_bytes())["model"], "model.stl")
@@ -71,7 +78,22 @@ class ParseJob(unittest.TestCase):
             "duplicate key": b'{"model":"model.stl","model":"model.3mf","machine":"m.json","process":"p.json",'
                              b'"filament":"f.json"}',
             "other model": job_bytes(model="../model.stl"),
-            "3mf": job_bytes(model="model.3mf"),
+            "another 3mf": job_bytes(model="project.3mf"),
+            "no filament": json.dumps({"model": "model.stl", "machine": "m.json", "process": "p.json"}).encode(),
+            "both filaments": job_bytes(filaments=["a.json"], filament_colours=["#FFFFFF"]),
+            "filaments no list": project_bytes(filaments="a.json"),
+            "filaments empty": project_bytes(filaments=[], filament_colours=[]),
+            "too many filaments": project_bytes(filaments=[f"{i}.json" for i in range(17)],
+                                                filament_colours=["#FFFFFF"] * 17),
+            "semicolon in a list": project_bytes(filaments=["a;b.json", "c.json"]),
+            "filament twice": project_bytes(filaments=["a.json", "a.json"]),
+            "not a name in a list": project_bytes(filaments=["a.json", 1]),
+            "colours missing": project_bytes(filament_colours=None),
+            "a colour short": project_bytes(filament_colours=["#FFFFFF"]),
+            "a colour wrong": project_bytes(filament_colours=["#FFFFFF", "red;x"]),
+            "colours of one filament": job_bytes(filament_colours=["#FFFFFF"]),
+            "colour and list": project_bytes(filament_colour="#FFFFFF"),
+            "arrange not bool": job_bytes(arrange=0),
             "parent folder": job_bytes(machine="../m.json"),
             "hidden folder": job_bytes(filament=".base/f.json"),
             "too deep": job_bytes(filament="a/b/c/d/f.json"),
@@ -194,7 +216,7 @@ class SanitizePreset(unittest.TestCase):
 
 
 class CommandLines(unittest.TestCase):
-    presets = {"machine": "/d/m.json", "process": "/d/p.json", "filament": "/d/f.json"}
+    presets = {"machine": ["/d/m.json"], "process": ["/d/p.json"], "filament": ["/d/f.json"]}
 
     def test_orca_argv(self):
         job = slice_.parse_job(job_bytes(rotate={"x": 90, "y": 0, "z": 12.5}, filament_colour="#FF0000"))
@@ -209,6 +231,32 @@ class CommandLines(unittest.TestCase):
         self.assertIn("--curr-bed-type", argv)
         self.assertEqual(argv[argv.index("--curr-bed-type") + 1], "Textured PEI Plate")
         self.assertEqual(argv[argv.index("--export-3mf") + 1], "model.gcode.3mf")
+
+    def test_a_project_in_several_filaments(self):
+        job = slice_.parse_job(project_bytes())
+        self.assertEqual(slice_.selected_presets(job, "filament"), ["filament-1.json", "b.json"])
+        presets = dict(self.presets, filament=["/d/1.json", "/d/b.json"])
+        argv = slice_.orca_argv(job, "/o/AppRun", "/d", "/o", "/d/input/model.3mf", presets)
+        self.assertEqual(argv[argv.index("--load-filaments") + 1], "/d/1.json;/d/b.json")
+        self.assertEqual(argv[argv.index("--filament-colour") + 1], "#FFFFFF;#1a2B3c")
+        self.assertEqual(argv[argv.index("--arrange") + 1], "0")
+        self.assertEqual(argv[argv.index("--slice") + 1], "1")
+        self.assertIn("--allow-newer-file", argv)
+
+    def test_only_several_filaments_get_the_flush_multiplier(self):
+        def argv(data):
+            return slice_.orca_argv(slice_.parse_job(data), "/o/AppRun", "/d", "/o", "/m", self.presets)
+
+        several = argv(project_bytes())
+        self.assertEqual(several[several.index("--flush-multiplier") + 1], "1")
+        self.assertNotIn("--flush-multiplier", argv(project_bytes(filaments=["a.json"], filament_colours=["#FFFFFF"])))
+        self.assertNotIn("--flush-multiplier", argv(job_bytes()))
+
+    def test_an_stl_is_sliced_as_before(self):
+        argv = slice_.orca_argv(slice_.parse_job(job_bytes()), "/o/AppRun", "/d", "/o", "/m", self.presets)
+        self.assertEqual(argv[argv.index("--arrange") + 1], "1")
+        self.assertEqual(argv[argv.index("--slice") + 1], "0")
+        self.assertNotIn("--allow-newer-file", argv)
 
     def test_without_pictures_and_colour(self):
         job = slice_.parse_job(job_bytes(thumbnails=False, orient=True))
@@ -300,6 +348,23 @@ class Files(unittest.TestCase):
         finally:
             os.close(in_fd)
             os.close(run.work_fd)
+
+    def test_compose_a_project_with_its_filaments(self):
+        (self.root / "base/machine/m.json").write_bytes(self.preset("m", "machine"))
+        (self.root / "base/process/p.json").write_bytes(self.preset("p", "process"))
+        (self.root / "profiles/filament/b.json").write_bytes(self.preset("desktop", "filament"))
+        (self.work / "in/filament-1.json").write_bytes(self.preset("spool 1", "filament"))
+        (self.work / "in/model.3mf").write_bytes(b"PK")
+        (self.work / "project.3mf").write_bytes(b"not to be read")
+        self.run_compose(slice_.parse_job(project_bytes()))
+        user = self.work / "datadir/user/default/filament"
+        self.assertEqual(json.loads((user / "filament-1.json").read_text())["name"], "spool 1")
+        self.assertEqual(json.loads((user / "b.json").read_text())["name"], "desktop")
+        self.assertEqual(os.listdir(self.work / "datadir/input"), ["model.3mf"])
+        (self.work / "in/filament-1.json").unlink()
+        shutil.rmtree(self.work / "datadir")
+        with self.assertRaises(slice_.Refused):
+            self.run_compose(slice_.parse_job(project_bytes()))
 
     def test_compose_and_lookup_order(self):
         (self.root / "base/machine/m.json").write_bytes(self.preset("base machine", "machine"))

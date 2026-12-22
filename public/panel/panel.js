@@ -50,6 +50,7 @@ import {
   cssColor,
   derivePanelMode,
   describePrintWarning,
+  isRunoutCode,
   expectedEnd,
   EXTERNAL_AMS_ID,
   extruderLoaded,
@@ -137,6 +138,8 @@ import {
   jobRetry,
   canRequeue,
   phaseView,
+  runoutSlotHint,
+  runoutView,
   dryingView,
   printErrorView,
   firmwareWord,
@@ -385,6 +388,8 @@ const busy = {
   slot: false,
   /** A refresh of the spool copy from the AMS card's head under way. */
   amsRefresh: false,
+  /** The answer to "was the spool empty?" under way. */
+  runout: false,
   /** A switch of the plug under way: `on` or `off`; `null` when none. */
   plug: null,
   /**
@@ -421,6 +426,14 @@ let plugFailure = null;
 let powerOffWork = null;
 /** The slot whose details are open: `{ amsId, trayId }` (the external holder 255/254), or `null`. */
 let inspectedSlot = null;
+
+/** The run-out of the print that runs, as `GET /api/runout` and the live `runout` message tell it; `null` without one. */
+let latestRunout = null;
+/** The run-out (`id`) whose answer the person wants to change: the question stands again until the next answer. */
+let runoutChanging = null;
+/** The run-out the print card shows now (`runoutView`), or `null`. */
+const shownRunout = () =>
+  runoutView(latestRunout, t, lang, clock, latestRunout !== null && runoutChanging === latestRunout.id);
 
 // Spools in the slots (AP-33).
 /** The list of `GET /api/slots` or the last live `slots` message; `null` until the first arrives. */
@@ -1110,9 +1123,13 @@ function buildSlotRow(unitId, tray) {
   const view = slotSpoolView(slotInfo(unitId, tray.slot), tray, t, lang);
   const color = view.colorHex;
   const present = view.present;
+  // The slot the print waits for a spool in, or the one another slot stands in for.
+  const runout = present ? null : runoutSlotHint(latestRunout, unitId, tray.slot, t);
+  const hints = runout ? [{ tone: 's-warn', text: runout.text }] : view.hints;
+  const metaText = runout ? runout.meta : view.meta;
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = `slot-row${tray.in_use ? ' is-active' : ''}${!present ? ' is-empty' : ''}`;
+  btn.className = `slot-row${tray.in_use ? ' is-active' : ''}${!present ? ' is-empty' : ''}${runout?.waits ? ' is-runout' : ''}`;
   btn.addEventListener('click', () => openSlotDetails(unitId, tray.slot));
 
   const spool = document.createElement('span');
@@ -1144,14 +1161,14 @@ function buildSlotRow(unitId, tray) {
 
   main.append(top);
 
-  if (view.hints.length > 0 || view.meta) {
+  if (hints.length > 0 || metaText) {
     const sub = document.createElement('span');
     sub.className = 'slot-sub';
-    for (const hint of view.hints) sub.append(buildLed(hint.text, hint.tone));
-    if (view.meta) {
+    for (const hint of hints) sub.append(buildLed(hint.text, hint.tone));
+    if (metaText) {
       const meta = document.createElement('span');
       meta.className = 'slot-meta';
-      meta.textContent = view.meta;
+      meta.textContent = metaText;
       sub.append(meta);
     }
     main.append(sub);
@@ -1280,25 +1297,31 @@ function renderActivePrintStrip(box, snapshot, queue) {
   // The printer's phase gives the word ("[fast fertig]"); the phase line above the bar names it with the stage. While
   // the job is still sent or started, the printer's figures are those of the print before: none are shown.
   const phase = phaseView(snapshot, t, activeJob);
+  // Out of filament: the card says which slot waits, asks about the old spool and says what comes next. A pause the
+  // printer has already left (the message of the run-out comes a moment later) is none any more.
+  const runout =
+    activeJob && !cancelling && latestRunout?.job_id === activeJob.id && (paused || !latestRunout.waiting)
+      ? shownRunout()
+      : null;
   const ledText = cancelling
     ? t.stopping
     : activeJob?.status === 'UPLOADING'
       ? t.jobStatus.UPLOADING
       : activeJob?.status === 'STARTING'
         ? t.jobStatus.STARTING
-        : phase.word;
+        : (runout?.word ?? phase.word);
   const ledTone = cancelling ? 's-bad' : paused ? 's-warn' : 's-print';
   setLed($('active-led'), ledText, ledTone, !paused && !cancelling);
 
   const job = snapshot.job;
-  const facts = [];
+  const facts = runout?.since ? [runout.since] : [];
   const pct =
     typeof job?.progress_percent === 'number'
       ? Math.max(0, Math.min(100, Math.round(job.progress_percent)))
       : null;
   // While it prepares or finishes the figures mean nothing (64 % during the air purification): no %, no time.
-  if (pct !== null && phase.figures) facts.push(formatPercent(pct, lang));
-  if (typeof job?.remaining_minutes === 'number' && phase.figures) {
+  if (pct !== null && phase.figures && !runout?.since) facts.push(formatPercent(pct, lang));
+  if (typeof job?.remaining_minutes === 'number' && phase.figures && !runout?.since) {
     facts.push(t.left(formatDuration(job.remaining_minutes)));
     const eta = expectedEnd(snapshot.generated_at, job.remaining_minutes);
     const etaClock = eta ? clock(eta) : null;
@@ -1310,17 +1333,30 @@ function renderActivePrintStrip(box, snapshot, queue) {
     : snapshot.job?.name || t.unnamedPrint;
   // A job of the queue: whether the plug goes off after it, changeable while it prints.
   renderPowerOffSwitch($('active-power-off'), activeJob, false);
+  if (runout?.word) {
+    // The card belongs to the spool while the print waits for one.
+    $('active-power-off').hidden = true;
+    $('active-power-off-hint').hidden = true;
+  }
 
   // The phase line: "Fast fertig · Kammerluft reinigen" with "Schichten fertig" or the progress on the right; only
   // while the printer itself prepares, prints or pauses (not while the bridge still sends the file).
   const phaseLine = $('active-phase');
   phaseLine.hidden = state !== 'preparing' && state !== 'printing' && state !== 'paused';
-  $('active-phase-text').textContent = [phase.name, phase.detail].filter(Boolean).join(' · ');
+  phaseLine.classList.toggle('has-ring', Boolean(runout?.phase));
+  $('active-phase-text').textContent =
+    runout?.phase?.name ?? [phase.name, phase.detail].filter(Boolean).join(' · ');
+  renderRing($('active-phase-ring'), runout?.phase?.colorHex ?? null, 'spool-xs');
+  $('active-phase-ring').hidden = !runout?.phase;
+  const layers =
+    runout?.phase && Number.isInteger(job?.layer_current) && job?.layer_total > 0
+      ? t.layerOf(job.layer_current, job.layer_total)
+      : null;
   $('active-phase-figure').textContent =
     phase.phase === 'finishing'
       ? t.layersDone
       : phase.figures && pct !== null
-        ? formatPercent(pct, lang)
+        ? [formatPercent(pct, lang), layers].filter(Boolean).join(' · ')
         : '';
 
   // Preparing and finishing are activity, not progress: the bar stands full and still, hatched.
@@ -1331,12 +1367,15 @@ function renderActivePrintStrip(box, snapshot, queue) {
 
   const warning = describePrintWarning(snapshot, t);
   const warnEl = $('active-warn');
-  if (warning) {
+  // The run-out's own code says nothing the card does not say.
+  if (warning && !(runout && latestRunout.waiting && isRunoutCode(snapshot.print_error))) {
     warnEl.textContent = warning.text;
     warnEl.hidden = false;
   } else {
     warnEl.hidden = true;
   }
+
+  renderRunoutBoxes(runout);
 
   const pauseBtn = $('btn-pause-resume');
   const canPause = state === 'printing' || state === 'preparing';
@@ -1344,7 +1383,7 @@ function renderActivePrintStrip(box, snapshot, queue) {
   if (canResume) {
     pauseBtn.textContent = busy.pauseResume ? t.resuming : t.resume;
     pauseBtn.className = 'btn btn-primary top-btn';
-    pauseBtn.disabled = stopped || busy.pauseResume || busy.ignore || busy.cancel;
+    pauseBtn.disabled = stopped || busy.pauseResume || busy.ignore || busy.cancel || Boolean(runout?.blocked);
   } else {
     pauseBtn.textContent = busy.pauseResume ? t.pausing : t.pause;
     pauseBtn.className = 'btn btn-secondary top-btn';
@@ -1366,6 +1405,48 @@ function renderActivePrintStrip(box, snapshot, queue) {
   $('cancel-hint').textContent = `· ${t.holdHint}`;
   cancelBtn.disabled = stopped || !canCancel || busy.cancel;
   if (cancelBtn.disabled) resetHoldCancel();
+}
+
+/** Paints a spool ring: its colour, or the empty ring without one. */
+function renderRing(element, colorHex, size = '') {
+  element.className = ['spool', size, colorHex ? (isDarkColor(colorHex) ? 'is-dark' : '') : 'empty']
+    .filter(Boolean)
+    .join(' ');
+  if (colorHex) element.style.setProperty('--c', colorHex);
+  else element.style.removeProperty('--c');
+}
+
+/** The boxes of the run-out in the print card (`runoutView`), all hidden without one. */
+function renderRunoutBoxes(runout) {
+  const { ask = null, choose = null, other = null, line = null } = runout ?? {};
+  const words = t.runoutNow;
+  $('runout-ask').hidden = ask === null;
+  $('runout-ask-title').textContent = ask?.title ?? '';
+  $('runout-ask-hint').textContent = ask?.hint ?? '';
+  const asks = ask?.kind === 'question';
+  for (const [id, text, shown] of [
+    ['btn-runout-no', words.no, asks],
+    ['btn-runout-yes', words.yes, asks],
+    ['btn-runout-change', words.change, ask?.kind === 'answered'],
+  ]) {
+    $(id).textContent = text;
+    $(id).hidden = !shown;
+    $(id).disabled = stopped || busy.runout;
+  }
+
+  $('runout-choose').hidden = choose === null;
+  $('runout-choose-title').textContent = choose?.title ?? '';
+  $('runout-choose-hint').textContent = choose?.hint ?? '';
+  $('btn-runout-choose').textContent = words.chooseBtn;
+  $('btn-runout-choose').disabled = stopped || busy.slot;
+
+  $('runout-other').hidden = other === null;
+  $('runout-other-title').textContent = other?.title ?? '';
+  $('runout-other-hint').textContent = other?.hint ?? '';
+  renderRing($('runout-other-ring'), other?.colorHex ?? null);
+
+  $('runout-line').hidden = line === null;
+  $('runout-line').textContent = line ?? '';
 }
 
 function renderPlateGateStrip(box, snapshot, queue) {
@@ -3621,6 +3702,54 @@ async function switchPlug(state, { emergency = false } = {}) {
   }
 }
 
+/** Takes the run-out (`GET /api/runout`, the live `runout` message, an answer's reply); `null` without one. */
+function applyRunout(runout) {
+  latestRunout = runout !== null && typeof runout === 'object' ? runout : null;
+  if (latestRunout?.id !== runoutChanging) runoutChanging = null;
+  if (!isSleeping()) renderAll();
+}
+
+async function refreshRunout() {
+  if (stopped) return;
+  try {
+    applyRunout((await apiRequest('/api/runout'))?.runout ?? null);
+  } catch (error) {
+    if (refusal(error)) return;
+    // A bridge without the route or without print records knows of none; any other failure: the next read tells.
+    if (error?.status === 404 || error?.status === 503) applyRunout(null);
+  }
+}
+
+/** The answer to "was the spool empty?"; it can be changed until the print ends. */
+async function answerRunout(empty) {
+  const runout = latestRunout;
+  if (stopped || busy.runout || !runout) return;
+  busy.runout = true;
+  renderAll();
+  try {
+    const answer = await apiPut('/api/runout/answer', { id: runout.id, empty });
+    runoutChanging = null;
+    applyRunout(answer?.runout ?? null);
+    clearNotice('action');
+  } catch (error) {
+    if (!refusal(error)) {
+      showActionError(error);
+      void refreshRunout();
+    }
+  } finally {
+    busy.runout = false;
+    renderAll();
+  }
+}
+
+/** The spool that was pushed into the slot that ran out, chosen by hand: the slot's own picker. */
+function chooseRunoutSpool() {
+  const slot = latestRunout?.slot;
+  if (!slot || busy.slot) return;
+  openSlotDetails(slot.ams_id, slot.tray_id);
+  void openPicker();
+}
+
 async function refreshQueue(signal = undefined) {
   if (stopped) return;
   try {
@@ -4585,6 +4714,13 @@ $('modal-viewers').addEventListener('click', () => {
   renderAll();
 });
 $('btn-pause-resume').addEventListener('click', () => void togglePauseResume());
+$('btn-runout-no').addEventListener('click', () => void answerRunout(false));
+$('btn-runout-yes').addEventListener('click', () => void answerRunout(true));
+$('btn-runout-change').addEventListener('click', () => {
+  runoutChanging = latestRunout?.id ?? null;
+  renderAll();
+});
+$('btn-runout-choose').addEventListener('click', chooseRunoutSpool);
 $('btn-ignore').addEventListener('click', () => void ignoreWarningPause());
 
 document.addEventListener('keydown', (event) => {
@@ -4666,6 +4802,8 @@ async function pollLoop(generation) {
       applySnapshot(snapshot);
       // Without the live feed no `plug` messages arrive: read the plug with each snapshot.
       void refreshPlug();
+      // Nor `runout` messages.
+      void refreshRunout();
       // Nor `spool_load` messages: read the load window too, so a scan shows its banner while the panel polls.
       void pollLoad();
       // While polling: every BUILD_CHECK_MS, and at once when the bridge is back.
@@ -4747,6 +4885,10 @@ async function connectFeed() {
       applyPlug(message.plug);
       return;
     }
+    if (message.type === 'runout') {
+      applyRunout(message.runout);
+      return;
+    }
     if (message.type === 'camera_viewers') {
       applyViewers(message.viewers);
       return;
@@ -4773,6 +4915,8 @@ async function connectFeed() {
       feed.live = true;
       feed.attempt = 0;
       stopPolling();
+      // The feed names a run-out when it opens, but not that the one shown here is over.
+      void refreshRunout();
       // Every (re)connect: does the bridge serve another build of the panel now?
       maybeCheckBuild(true);
     }

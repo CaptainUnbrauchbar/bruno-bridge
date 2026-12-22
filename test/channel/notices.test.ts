@@ -32,6 +32,7 @@ import {
   type NoticeLook,
   type NoticeMemory,
   type NoticeWatch,
+  type RunoutNotice,
 } from '../../src/services/channel/notices.ts';
 import { createHmsCatalogue } from '../../src/services/hms/catalogue.ts';
 import { createOutbox, type OutboxEntryInput } from '../../src/services/outbox/service.ts';
@@ -511,6 +512,12 @@ describe('the cause of a pause', () => {
     ['a confirmation a minute before', { pauseAskedAt: iso(T0 - 60_000) }, 'unknown', null],
     ['the AMS in a filament change', { filamentChanging: true }, 'filament_change', null],
     ['a code before a person', { printError: 83_918_929, pauseAskedAt: at }, 'error', 83_918_929],
+    [
+      'a person, while the entry of an earlier run-out is still listed',
+      { pauseAskedAt: at, hms: [{ code: '0700-2100-0002-0001', severity: 'serious' }] },
+      'user',
+      null,
+    ],
     ['a person before a filament change', { pauseAskedAt: at, filamentChanging: true }, 'user', null],
     ['nothing to go by', {}, 'unknown', null],
     ['print_error 0 is none', { printError: 0 }, 'unknown', null],
@@ -973,6 +980,8 @@ describe('the notice watch', () => {
   let watch: NoticeWatch;
   let sink: ReturnType<typeof capture>;
   let clock: number;
+  /** What the print records know of the run-out of the print that runs. */
+  let ranOut: RunoutNotice | null;
 
   const STATE_OF: Record<string, PrinterStateName> = {
     IDLE: 'idle',
@@ -1011,6 +1020,7 @@ describe('the notice watch', () => {
       queue,
       reading: () => reading,
       hms: catalogue,
+      runout: () => ranOut,
       monotonicMs: () => Date.now(),
     });
     watch.start();
@@ -1020,6 +1030,7 @@ describe('the notice watch', () => {
     vi.setSystemTime(new Date('2026-12-18T14:00:00Z'));
     sink = capture();
     clock = 0;
+    ranOut = null;
     reading = {
       ...emptyReading(null),
       connection: { reachable: true, since: '2026-12-18T13:00:00Z', last_report_at: null },
@@ -1084,6 +1095,42 @@ describe('the notice watch', () => {
     });
     expect(sink.entries[2]).toMatchObject({ path: EVENTS_PATH, ttlMs: 6 * HOUR });
     expect(EventsBodySchema.safeParse(sink.entries[2]?.payload).success).toBe(true);
+  });
+
+  it('a run-out names the slot, the spool and how far the print is, for the text of the push', () => {
+    const id = startJob(7);
+    report('RUNNING');
+    ranOut = {
+      job_id: id,
+      slot: { ams_id: 0, tray_id: 1 },
+      spool: { id: 12, name: 'PLA Black' },
+      percent: 62,
+      layer: 142,
+    };
+    report('PAUSE', 'ref', { print_error: RUNOUT });
+    const { job_id: _job, ...told } = ranOut;
+    const paused = sink.notices().at(-1);
+    expect(paused).toMatchObject({
+      type: 'print_paused',
+      job: { id, request_id: 7 },
+      data: { cause: 'filament_runout', print_error: RUNOUT, runout: told },
+    });
+    expect(NoticeSchema.safeParse(paused).success).toBe(true);
+  });
+
+  it('a pause for something else, and a run-out of another job’s print, name none', () => {
+    const id = startJob(7);
+    report('RUNNING');
+    ranOut = { job_id: id, slot: { ams_id: 0, tray_id: 1 }, spool: null, percent: 62, layer: null };
+    report('PAUSE', 'ref', { print_error: 0x0300_8008 });
+    expect(sink.notices().at(-1)?.data).not.toHaveProperty('runout');
+    report('RUNNING', 'ref', { print_error: null });
+    clock += 120_000;
+    vi.advanceTimersByTime(120_000);
+    ranOut = { ...ranOut, job_id: id + 1 };
+    report('PAUSE', 'ref', { print_error: RUNOUT });
+    expect(sink.notices().at(-1)?.data).toMatchObject({ cause: 'filament_runout' });
+    expect(sink.notices().at(-1)?.data).not.toHaveProperty('runout');
   });
 
   it('a job without a request: no job event, a print_finished whose job has no request', () => {

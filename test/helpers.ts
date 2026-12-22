@@ -151,6 +151,8 @@ export function testApp(
     spoolLoad?: AppDeps['spoolLoad'];
     /** The print records; none unless given (`GET /api/history` answers 503). */
     history?: AppDeps['history'];
+    /** The run-out of the print that runs; none unless given (`GET /api/runout` answers 503). */
+    runout?: AppDeps['runout'];
     /** The outbox; none unless given (`GET /api/outbox` answers 503). */
     outbox?: AppDeps['outbox'];
     /** The smart plug; none unless given. */
@@ -202,6 +204,7 @@ export function testApp(
     slotMock: extra.slotMock === undefined ? (simulated?.slotControls ?? null) : extra.slotMock,
     spoolLoad: extra.spoolLoad,
     history: extra.history,
+    runout: extra.runout,
     outbox: extra.outbox,
     plug: extra.plug,
     hms: extra.hms,

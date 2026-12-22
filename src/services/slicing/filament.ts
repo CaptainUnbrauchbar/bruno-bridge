@@ -434,8 +434,10 @@ export function spoolPreset(input: {
   /** The names of the printer preset (its own and its system preset's). */
   machines: readonly string[];
   version: string | null;
+  /** Its number, where a print has several: OrcaSlicer knows a preset by its name. */
+  number?: number;
 }): Record<string, unknown> {
-  const { inherits, filament, machines, version } = input;
+  const { inherits, filament, machines, version, number } = input;
   const range =
     filament.nozzleTempMin !== null &&
     filament.nozzleTempMax !== null &&
@@ -443,7 +445,7 @@ export function spoolPreset(input: {
   return {
     type: 'filament',
     from: 'User',
-    name: SPOOL_PRESET_NAME,
+    name: number === undefined ? SPOOL_PRESET_NAME : `${SPOOL_PRESET_NAME} ${number}`,
     inherits,
     version: version ?? FALLBACK_PRESET_VERSION,
     ...(filament.filamentId ? { filament_id: filament.filamentId } : {}),

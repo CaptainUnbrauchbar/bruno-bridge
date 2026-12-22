@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EXAMPLE_PROJECTS } from '../../src/shared/example-projects.ts';
 import { startProxy } from './proxy.mjs';
 import { createBridge, Person, sleep, startApp, stlBox, until } from './stack.mjs';
 
@@ -74,12 +75,19 @@ export async function createWorld({ appDir, bridgeDir, basePort = 5320 }) {
         new Uint8Array(stlBox({ header: header ?? (delay ? `mock:delay=${delay}` : ''), size })),
       )
     ).id;
-  /** Asks for a slicing with the spool PETG Black; answers the call. */
-  w.ask = (person, { request = person.request, file = person.file, filament } = {}) =>
+  /** One of the made-up 3MF projects in place of the person's STL, as their model from now on. */
+  w.project = async (person, name) => {
+    const { bytes } = EXAMPLE_PROJECTS.find((example) => example.name === name);
+    const path = `/api/jobs/${person.request}/files?kind=model&name=${name}`;
+    person.file = (await person.ok('PUT', path, new Uint8Array(bytes()))).id;
+  };
+  /** Asks for a slicing with the spool PETG Black, or with a filament per colour of a project; answers the call. */
+  w.ask = (person, { request = person.request, file = person.file, filament, filaments, plate } = {}) =>
     person.call('POST', `/api/slicing/requests/${request}`, {
       file_id: file,
       profile_id: w.profile,
-      filament: filament ?? { kind: 'spool', spool_id: 7 },
+      ...(filaments ? { filaments } : { filament: filament ?? { kind: 'spool', spool_id: 7 } }),
+      ...(plate === undefined ? {} : { plate }),
     });
   w.slice = async (person, options) => {
     const res = await w.ask(person, options);
@@ -169,8 +177,8 @@ export async function createWorld({ appDir, bridgeDir, basePort = 5320 }) {
         if (row.preview_key && !previews.has(key)) found.push(`result ${row.id}: no preview in R2`);
         if (there && there.job_id !== row.job_id)
           found.push(`result ${row.id}: job ${row.job_id}, at the bridge ${there.job_id}`);
-        const file = `${row.request_id}/${row.file_id}`;
-        if (current.has(file)) found.push(`two current results for request/file ${file}`);
+        const file = `${row.request_id}/${row.file_id}/${row.plate ?? 'only'}`;
+        if (current.has(file)) found.push(`two current results for request/file/plate ${file}`);
         current.set(file, row);
       } else if (previews.has(key))
         found.push(`row ${row.id} (${row.status}, superseded ${row.superseded}): preview left in R2`);
@@ -184,7 +192,7 @@ export async function createWorld({ appDir, bridgeDir, basePort = 5320 }) {
       if (!from) continue;
       const ended = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(job.status);
       if (ended) continue;
-      const file = `${from.request_id}/${from.file_id}`;
+      const file = `${from.request_id}/${from.file_id}/${from.plate ?? 'only'}`;
       if (from.origin === 'app') {
         if (job.status === 'QUEUED' && job.on_hold) {
           const row = rows.find((r) => r.id === from.app_slicing_id);
@@ -195,7 +203,7 @@ export async function createWorld({ appDir, bridgeDir, basePort = 5320 }) {
             found.push(`job ${job.id} on hold: the app names job ${row.job_id}`);
         }
         if (open.has(file))
-          found.push(`two open jobs for request/file ${file}: ${open.get(file)}, ${job.id}`);
+          found.push(`two open jobs for request/file/plate ${file}: ${open.get(file)}, ${job.id}`);
       }
       open.set(file, job.id);
     }

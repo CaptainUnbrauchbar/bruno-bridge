@@ -21,6 +21,7 @@ export type LiveMessage =
   | { type: 'heartbeat' }
   | { type: 'slots'; slots: unknown[]; event: Record<string, unknown> | null; freshness: SlotFreshness }
   | { type: 'plug'; plug: Record<string, unknown> }
+  | { type: 'runout'; runout: Record<string, unknown> | null }
   | { type: 'camera_viewers'; viewers: unknown[] }
   | { type: 'nfc' | 'spool_load'; event: Record<string, unknown> | null; state: Record<string, unknown> }
   | { type: 'ignored' }
@@ -239,6 +240,31 @@ export function phaseView(
   t: Record<string, unknown>,
   activeJob?: Record<string, unknown> | null,
 ): { phase: PrinterPhase; word: string; name: string; detail: string | null; figures: boolean };
+export type RunoutBox = { title: string; hint: string };
+export type RunoutView = {
+  word: string | null;
+  since: string | null;
+  phase: { name: string; colorHex: string | null } | null;
+  blocked: boolean;
+  ask: (RunoutBox & { kind: 'question' | 'answered' }) | null;
+  choose: RunoutBox | null;
+  other: (RunoutBox & { colorHex: string | null }) | null;
+  line: string | null;
+};
+export function runoutView(
+  runout: unknown,
+  t: Record<string, unknown>,
+  lang: string,
+  clock: (iso: string) => string | null,
+  changing?: boolean,
+): RunoutView | null;
+export function runoutSlotHint(
+  runout: unknown,
+  amsId: number,
+  trayId: number,
+  t: Record<string, unknown>,
+): { waits: boolean; text: string; meta: string | null } | null;
+export function isRunoutCode(code: unknown): boolean;
 export function dryingView(
   unit: unknown,
   t: Record<string, unknown>,

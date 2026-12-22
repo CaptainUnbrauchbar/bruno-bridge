@@ -64,6 +64,7 @@ import {
 } from './services/printer/control.ts';
 import { createHeatHoldFile, HEAT_HOLDS_FILE } from './services/printer/heat-holds.ts';
 import { createPrinterLive } from './services/printer/live.ts';
+import { createRunoutService } from './services/runout/service.ts';
 import { createQueueRevision } from './services/queue/revision.ts';
 import { watchSlotValues } from './services/printer/slot-resync.ts';
 import { TRAY_READ_STATES } from './services/printer/model.ts';
@@ -470,6 +471,15 @@ const stopHistory = history.watch({
   reading: () => printerSource.current(),
   foreignPrints: !slotsReadOnly,
 });
+// The run-out of the print that runs, for the panel, the app and the push of its pause (to-do
+// `print-multi-spool-runout`): after the records' watch, which marks it first at every report.
+const runout = createRunoutService({
+  history,
+  reading: () => printerSource.current(),
+  slots,
+  spools,
+  booked: config.appSendBookings && appAccess.delivery !== null,
+});
 // The stills of prints (AP-48): pictures of the camera beside the print records, on this server only. It looks at the
 // records and the printer's state by itself and has no part in the queue; no route serves them.
 const stills = createPrintStills({
@@ -513,6 +523,7 @@ const notices =
         reading: () => printerSource.current(),
         hms,
         hints: noticeHints ?? undefined,
+        runout: () => runout.notice(),
       })
     : null;
 notices?.start();
@@ -700,6 +711,7 @@ const live = createPrinterLive({
   spoolLoad,
   queue: queueRevision,
   plug,
+  runout,
   viewers,
   slicing: slicing ? slicingLiveSource(slicing, config.defaultLanguage) : null,
 });
@@ -769,6 +781,7 @@ const app = createApp(config, {
   slotMock,
   spoolLoad,
   history,
+  runout,
   outbox,
   plug,
   hms,

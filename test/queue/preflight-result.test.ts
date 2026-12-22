@@ -212,6 +212,8 @@ describe('preflight_result on jobs', () => {
       [24, 'job_nozzle_flow'],
       [25, 'slicing_origin'],
       [26, 'slicing_imported_job'],
+      [27, 'spool_copy_code'],
+      [28, 'slicing_plate'],
     ]);
     openApp();
 

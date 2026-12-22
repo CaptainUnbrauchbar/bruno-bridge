@@ -13,11 +13,12 @@
 // Bookings it answers like the app (`answerOf`): taken off its spools, `unassigned` or `spool_missing`.
 //
 // For slicing (AP-60) every print request of the fake holds the same few model files (`FAKE_APP_MODELS`): two boxes
-// to slice, one the mock slicer fails on, and one that is no STL.
+// to slice, one the mock slicer fails on, two that are no models, and the example 3MF projects.
 
 import { writeFile } from 'node:fs/promises';
 import { isoNow } from '../../lib/time.ts';
 import { boxStl } from '../../services/slicing/stl.ts';
+import { EXAMPLE_PROJECTS } from '../../shared/example-projects.ts';
 import type { AppFailure } from '../../shared/spools.ts';
 import {
   APP_CHANNEL_CONTRACT,
@@ -159,13 +160,20 @@ export type FakeModel = { id: number; filename: string; data: Buffer };
 
 /**
  * The model files every print request of the fake holds: a flat box, a tall one, a box the mock slicer cannot
- * place (its header asks for OrcaSlicer's -50), and a file that is no STL.
+ * place (its header asks for OrcaSlicer's -50), two files that are no models, and the example 3MF projects.
  */
 export const FAKE_APP_MODELS: readonly FakeModel[] = [
   { id: 1, filename: 'box.stl', data: boxStl([40, 30, 10], 'bruno fake app: box') },
   { id: 2, filename: 'tower.stl', data: boxStl([20, 20, 60], 'bruno fake app: tower') },
   { id: 3, filename: 'unsliceable.stl', data: boxStl([20, 20, 10], 'mock:exit=206') },
-  { id: 4, filename: 'project.3mf', data: Buffer.from('PK\u0003\u0004 not a model the server slices') },
+  { id: 4, filename: 'broken.3mf', data: Buffer.from('PK\u0003\u0004 not a project') },
+  { id: 5, filename: 'notes.step', data: Buffer.from('no model the server slices') },
+  // The example projects: cut-outs, plates, colours, and those the bridge refuses.
+  ...EXAMPLE_PROJECTS.map(({ name, bytes }, index) => ({
+    id: 10 + index,
+    filename: name,
+    data: Buffer.from(bytes()),
+  })),
 ];
 
 export type FakeAppControls = {

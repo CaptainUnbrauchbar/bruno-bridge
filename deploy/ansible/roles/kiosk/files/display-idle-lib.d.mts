@@ -80,7 +80,13 @@ export function createOccurrenceLog(options?: { quietMs?: number; nowMs?: () => 
 };
 
 export type WakeEventKind =
-  'print_finished' | 'print_failed' | 'print_paused' | 'nfc_tag' | 'new_job' | 'camera_viewer';
+  | 'print_finished'
+  | 'print_failed'
+  | 'print_paused'
+  | 'print_runout'
+  | 'nfc_tag'
+  | 'new_job'
+  | 'camera_viewer';
 export const WAKE_EVENT_SWITCHES: Readonly<Record<WakeEventKind, string>>;
 export const WAKE_EVENT_KINDS: readonly WakeEventKind[];
 export const WAKE_ON_EVENTS_SWITCH: string;
@@ -100,6 +106,7 @@ export function parseWakeSwitches(env?: Record<string, string | undefined>): {
 export interface WakeEventDetector {
   readonly printerState: string | null;
   readonly highestJobId: number | null;
+  connected(atMs?: number): void;
   liveMessage(message: unknown): WakeEventKind[];
   queue(body: unknown): WakeEventKind[];
 }

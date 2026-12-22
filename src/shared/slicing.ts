@@ -1,8 +1,10 @@
 // Slicing on the server (AP-60): the process profiles, a slicing with its state and the preview of its result.
 // Pure zod, no Hono; the single source for the types and the OpenAPI document.
 //
-// A slicing takes one STL of a request in the app, one filament and one plate. Its result is an ordinary job of the
-// queue (`job_id`): on hold, with its pre-flight, started only after a person released it and confirmed the plate.
+// A slicing takes one model of a request in the app – an STL, or one plate of an unsliced 3MF project
+// (docs/SLICING_3MF.md of the main repository) –, a filament or one per colour of the project, and the plate on the
+// bed. Its result is an ordinary job of the queue (`job_id`): on hold, with its pre-flight, started only after a
+// person released it and confirmed the plate.
 import { z } from 'zod';
 import { PlateTypeSchema } from './plate.ts';
 import { FilamentTargetSchema } from './preflight.ts';
@@ -12,8 +14,14 @@ const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', exampl
 
 /** The largest model the bridge fetches from the app; the app itself takes models up to 50 MB. */
 export const SLICING_MAX_MODEL_BYTES = 64 * 1024 * 1024;
-/** What a slicing takes: STL only. A 3MF project carries settings of its own, which the slicing view does not offer. */
-export const SLICING_MODEL_FORMATS = ['stl'] as const;
+/** What a slicing takes, by the ending of the file: an STL, or an unsliced project of Bambu Studio or OrcaSlicer. */
+export const SLICING_MODEL_FORMATS = ['stl', '3mf'] as const;
+export type SlicingModelFormat = (typeof SLICING_MODEL_FORMATS)[number];
+/** The highest number of a colour (a project's filament) and of a plate a start can name. */
+export const SLICING_MAX_COLOUR = 64;
+export const SLICING_MAX_PLATE = 1000;
+/** Filaments per print where the slots are not known yet: one AMS. */
+export const SLICING_DEFAULT_FILAMENTS = 4;
 /** The id of a slicing, also the name of its work folder: a lower-case UUID. */
 export const SLICING_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -58,7 +66,13 @@ export type SlicingNozzleState = z.infer<typeof SlicingNozzleStateSchema>;
  * Why a slicing is refused before it begins, where a client acts on the reason: the code is `details[0].path` of the
  * 409 (`conflict`), as `slicing.<code>`.
  */
-export const SLICING_REFUSAL_CODES = ['nozzle_unknown', 'profile_wrong_nozzle'] as const;
+export const SLICING_REFUSAL_CODES = [
+  'nozzle_unknown',
+  'profile_wrong_nozzle',
+  'materials_mixed',
+  'too_many_filaments',
+  'external_one_colour',
+] as const;
 export type SlicingRefusalCode = (typeof SLICING_REFUSAL_CODES)[number];
 
 /** The variants a client from before `variant` knows, under their old name: the speed a profile prints at. */
@@ -183,7 +197,25 @@ export const SlicingProfileListSchema = z
       .number()
       .int()
       .meta({ description: 'The largest model file a slicing takes, in bytes' }),
-    formats: z.array(z.enum(SLICING_MODEL_FORMATS)).meta({ description: 'The model files a slicing takes' }),
+    formats: z.array(z.literal('stl')).meta({
+      description:
+        'Kept for clients from before 3MF projects, always `["stl"]`. Read `model_formats` instead',
+    }),
+    model_formats: z.array(z.enum(SLICING_MODEL_FORMATS)).meta({
+      description:
+        'The model files a slicing takes, by their ending: `stl`, and `3mf` for an unsliced project of Bambu ' +
+        'Studio or OrcaSlicer. Absent (an older bridge): `["stl"]`',
+    }),
+    max_filaments: z
+      .number()
+      .int()
+      .min(1)
+      .meta({
+        description:
+          'How many different filaments one print may have: as many as the AMS has slots (4 while the bridge has not ' +
+          'heard of them). Absent (an older bridge): 1',
+        example: 4,
+      }),
     mock: z.boolean().meta({
       description: 'A stand-in slices, not OrcaSlicer (a bridge with mock hardware): the results are made up',
     }),
@@ -208,6 +240,33 @@ export const SlicingRotationSchema = z
   });
 export type SlicingRotation = z.infer<typeof SlicingRotationSchema>;
 
+export const SlicingFilamentChoiceSchema = z
+  .discriminatedUnion('kind', [
+    z.object({ kind: z.literal('slot'), target: FilamentTargetSchema }),
+    z.object({ kind: z.literal('spool'), spool_id: z.number().int().positive() }),
+    z.object({
+      kind: z.literal('material'),
+      material: z.string().min(1).max(50),
+      color_hex: z
+        .string()
+        .regex(/^#[0-9A-Fa-f]{6}$/)
+        .nullable(),
+    }),
+  ])
+  .meta({
+    id: 'SlicingFilamentChoice',
+    description:
+      'What a colour is printed with: `slot` – what is in this slot; `spool` – a spool of the inventory, given its ' +
+      'slot when it is in one; `material` – a material and a colour, whose slot the pre-flight finds',
+  });
+
+export type SlicingFilamentChoice = z.infer<typeof SlicingFilamentChoiceSchema>;
+
+/** The project's filament number (from 1) and what to print it with. */
+const colourNumber = () => z.number().int().min(1).max(SLICING_MAX_COLOUR);
+export const coloursOnce = (list: readonly { colour: number }[]) =>
+  new Set(list.map((entry) => entry.colour)).size === list.length;
+
 export const StartSlicingBodySchema = z
   .object({
     request_id: z
@@ -215,13 +274,45 @@ export const StartSlicingBodySchema = z
       .int()
       .positive()
       .meta({ description: 'The print request in the app that holds the model' }),
-    file_id: z.number().int().positive().meta({ description: 'The model file of that request, an STL' }),
+    file_id: z
+      .number()
+      .int()
+      .positive()
+      .meta({ description: 'The model file of that request: an STL or an unsliced 3MF project' }),
+    plate: z
+      .number()
+      .int()
+      .min(1)
+      .max(SLICING_MAX_PLATE)
+      .nullable()
+      .optional()
+      .meta({
+        description:
+          'The plate of the 3MF project to slice, by its number there (`plater_id`). `null` or absent: the only ' +
+          'one; a project with several then fails (`plate_missing`)',
+        example: 2,
+      }),
     profile_id: z.string().min(1).max(300).meta({ description: 'A profile of `GET /api/slicing/profiles`' }),
-    target: FilamentTargetSchema.meta({
+    target: FilamentTargetSchema.optional().meta({
       description:
-        'The spool to print with: an AMS slot or the external holder. The model is sliced for its filament, and ' +
-        'the job is given this slot',
+        'The spool to print everything with, whatever colours a project has: an AMS slot or the external holder. ' +
+        'The model is sliced for its filament, and the job is given this slot. Exactly one of `target` and ' +
+        '`filaments` is given',
     }),
+    filaments: z
+      .array(z.object({ colour: colourNumber(), filament: SlicingFilamentChoiceSchema }))
+      .min(1)
+      .max(SLICING_MAX_COLOUR)
+      .refine(coloursOnce)
+      .optional()
+      .meta({
+        description:
+          'Instead of `target`: a filament for every colour the plate uses, by the project’s filament number, each ' +
+          'colour once. Colours given the same filament are printed as one. All of one material ' +
+          '(`slicing.materials_mixed`), at most `max_filaments` different ones (`slicing.too_many_filaments`), and ' +
+          'the external holder only when it is the only one (`slicing.external_one_colour`). A used colour that is ' +
+          'left out fails the slicing (`colours_missing`)',
+      }),
     rotate: SlicingRotationSchema.optional(),
     orient: z.boolean().default(false).meta({
       description: '`true`: OrcaSlicer lays the model down itself (auto-orient); `rotate` is then ignored',
@@ -246,6 +337,7 @@ export const StartSlicingBodySchema = z
         example: 17,
       }),
   })
+  .refine((body) => (body.target === undefined) !== (body.filaments === undefined), { path: ['filaments'] })
   .meta({ id: 'StartSlicingRequest' });
 export type StartSlicingBody = z.infer<typeof StartSlicingBodySchema>;
 
@@ -293,6 +385,17 @@ export const SLICING_ERROR_CODES = [
   'no_machine_preset',
   'plate_unknown',
   'queue_full',
+  // For a 3MF project (docs/SLICING_3MF.md of the main repository).
+  'project_invalid',
+  'project_unsupported',
+  'project_sliced',
+  'project_too_large',
+  'plate_missing',
+  'plate_unknown_in_project',
+  'colours_missing',
+  'materials_mixed',
+  'too_many_filaments',
+  'colours_lost',
 ] as const;
 export type SlicingErrorCode = (typeof SLICING_ERROR_CODES)[number];
 
@@ -303,6 +406,9 @@ export const SLICING_WARNING_CODES = [
   'slicer_warning',
   'no_preview',
   'replaced_job_kept',
+  // For a 3MF project.
+  'objects_set_down',
+  'objects_arranged',
 ] as const;
 export type SlicingWarningCode = (typeof SLICING_WARNING_CODES)[number];
 
@@ -326,8 +432,16 @@ export const SlicingErrorSchema = z
         'error of OrcaSlicer; `result_invalid`: the result is missing or cannot be read; `interrupted`: the ' +
         'bridge was restarted, or the slicer was stopped on the server; `internal`. Only for a slicing started ' +
         'through the app, refused before it began: `already_released` (the earlier result to replace was released ' +
-        'meanwhile), `sliced_by_admin` (an admin sliced this model, and that job has not ended), `spool_unknown`, `profile_unknown`, `profile_wrong_nozzle`, `nozzle_unknown`, ' +
-        '`no_machine_preset`, `plate_unknown`, `queue_full`',
+        'meanwhile), `sliced_by_admin` (an admin sliced this model, and that job has not ended), `spool_unknown`, ' +
+        '`profile_unknown`, `profile_wrong_nozzle`, `nozzle_unknown`, ' +
+        '`no_machine_preset`, `plate_unknown`, `queue_full`. For a 3MF project: `project_invalid` (no readable ' +
+        'project), `project_unsupported` (it holds something the bridge does not know or cannot slice as asked; ' +
+        '`detail` says what), `project_sliced` (sliced already: made for one printer, it belongs in the queue’s ' +
+        'upload), `project_too_large` (unpacked, or by its number of entries), `plate_missing` (several plates and ' +
+        'none named), `plate_unknown_in_project`, `colours_missing` (a colour the plate uses has no filament; ' +
+        '`detail` lists them), `materials_mixed`, `too_many_filaments`, `colours_lost` (OrcaSlicer’s result does ' +
+        'not use exactly the filaments given: nothing is queued; `detail` lists the project’s colours that left ' +
+        'nothing in it, e.g. `2, 3`)',
     }),
     message: z.string().meta({ description: 'In the language of the request (or of the live connection)' }),
     detail: z.string().nullable().meta({
@@ -360,7 +474,9 @@ export const SlicingWarningSchema = z
         'built, the job is unaffected; `replaced_job_kept`: the job named by `replaces_job_id` was not deleted, ' +
         'the new job is in the queue beside it (`detail`: `released` – it was released meanwhile, `started` – ' +
         'it is on its way to the printer or printing, `ended`, or `other_request` – it belongs to another ' +
-        'request or to none)',
+        'request or to none); `objects_set_down`: an object of a 3MF project floated above the bed or reached ' +
+        'below it and was set onto it; `objects_arranged`: the author’s arrangement of the objects was given up, ' +
+        'because it does not fit the bed or left the prime tower no room',
     }),
     message: z.string(),
     detail: z.string().nullable(),
@@ -410,6 +526,25 @@ export const SlicingFilamentSchema = z
   .meta({ id: 'SlicingFilament' });
 export type SlicingFilament = z.infer<typeof SlicingFilamentSchema>;
 
+/** One filament of a finished or running slicing, with the colours of the project printed in it. */
+export const SlicingUsedFilamentSchema = SlicingFilamentSchema.extend({
+  colours: z.array(z.number().int().min(1)).meta({
+    description: 'The colours of the project printed in it, by their filament numbers there; none for an STL',
+    example: [1, 3],
+  }),
+  spool_id: z.number().int().positive().nullable(),
+  target: FilamentTargetSchema.nullable().meta({
+    description: 'The slot the job’s filament was given; `null`: the pre-flight finds one',
+  }),
+  grams: z.number().min(0).nullable().meta({
+    description: 'Everything of it the print takes, `purged_grams` included; `null` until `done`',
+  }),
+  purged_grams: z.number().min(0).nullable().meta({
+    description: 'How much of `grams` is purged at changes or goes into the prime tower',
+  }),
+}).meta({ id: 'SlicingUsedFilament' });
+export type SlicingUsedFilament = z.infer<typeof SlicingUsedFilamentSchema>;
+
 export const SlicingSchema = z
   .object({
     id: z.string().meta({ example: '0f8fad5b-d9cb-469f-a165-70867728950e' }),
@@ -418,6 +553,10 @@ export const SlicingSchema = z
     filename: z.string().nullable().meta({
       description: 'The name of the model file in the app; `null` until the bridge has asked for it',
       example: 'bracket.stl',
+    }),
+    plate: z.number().int().min(1).nullable().meta({
+      description:
+        'The plate of a 3MF project: the one asked for, or once the project is read its only one; `null` for an STL',
     }),
     status: z.enum(SLICING_STATUSES).meta({
       description:
@@ -449,7 +588,18 @@ export const SlicingSchema = z
         'their own request started it through the app (the control channel)',
     }),
     filament: SlicingFilamentSchema.nullable().meta({
-      description: 'What the model is sliced with; `null` until the bridge has read the slot',
+      description:
+        'What the model is sliced with; `null` until the bridge has read the slot. With several, the first of ' +
+        '`filaments`',
+    }),
+    filaments: z.array(SlicingUsedFilamentSchema).meta({
+      description:
+        'Every filament of the print, each once, in the order of the job’s filaments; one for an STL and for a ' +
+        'project printed in one colour',
+    }),
+    filament_changes: z.number().int().min(0).nullable().meta({
+      description:
+        'How often the print changes the filament; `null` until `done` and where OrcaSlicer did not say',
     }),
     rotate: z.object({ x: z.number(), y: z.number(), z: z.number() }),
     orient: z.boolean(),

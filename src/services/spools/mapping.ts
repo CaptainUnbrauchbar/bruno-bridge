@@ -97,6 +97,11 @@ function presetNameOf(value: unknown): string | null {
   return name === '' || [...name].length > PRESET_NAME_MAX || control.test(name) ? null : name;
 }
 
+/** An inventory code of the app: letters and digits, short; `null` for anything else. */
+function codeOf(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Z0-9]{1,16}$/.test(value) ? value : null;
+}
+
 function trayInfoIdxOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const idx = value.trim();
@@ -130,6 +135,7 @@ export function copyRowOf(item: AppItem, syncedAt: string): CopyRow | null {
     filament_id: trayInfoIdxOf(item.filament_id) ?? trayInfoIdxOf(a.tray_info_idx),
     // Derived in the app from the item's category (inventory-orca-preset-name); absent from an older app.
     slicer_preset: presetNameOf(item.slicer_preset),
+    code: codeOf(item.code),
     updated_at: item.updated_at,
     synced_at: syncedAt,
   };

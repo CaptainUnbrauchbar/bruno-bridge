@@ -125,6 +125,14 @@ describe('copyRowOf', () => {
     expect(AppItemSchema.parse(item(2, {})).slicer_preset).toBeUndefined(); // an app without the field
   });
 
+  it('takes the inventory code; anything that is none counts as none', () => {
+    const codeOf = (code: unknown) =>
+      copyRowOf(AppItemSchema.parse({ ...item(1, { material: 'PLA' }), code }), 'now')?.code;
+    expect(codeOf('F004')).toBe('F004');
+    for (const none of [undefined, null, 42, '', 'f4 ', 'F004<b>', 'F'.repeat(40)])
+      expect(codeOf(none)).toBeNull();
+  });
+
   it('takes what scanning, loading and printing need', () => {
     const row = copyRowOf(
       item(7, {
@@ -163,6 +171,7 @@ describe('copyRowOf', () => {
       tray_info_idx: 'GFG99',
       filament_id: 'GFG99',
       slicer_preset: null, // an app without the field (v1.9.0)
+      code: null,
       updated_at: '2026-12-18T10:00:00Z',
       synced_at: '2026-12-18T11:00:00Z',
     });

@@ -42,7 +42,8 @@
 // - The cause of a pause, and of a failure: a runout by the printer's code (`print_error`, or an HMS runout entry); a
 //   prompt of the AMS or the external spool to load or unload (`xxxx-C0xx`) a filament change; any other code an
 //   error (a jam, the plate warnings); without a code an active HMS error, else a filament change while the AMS is in
-//   one, else `unknown`. The app picks the words; the notice carries the catalogue's text of the code.
+//   one, else `unknown`. The app picks the words; the notice carries the catalogue's text of the code – and for a
+//   runout of a queue job's print what the print records know of it (`runout`: the slot, its spool, the progress).
 // - A failure waits as well, for the signs of a stop: the stop's code `0300-400C`, a `stop` the printer confirmed
 //   shortly before (the panel, the app or the slicer in the network), or the queue's cancel of the job – then it
 //   sends nothing (a person did it). Another code sends it at once, none `FAIL_CODE_WAIT_MS` after the failure.
@@ -310,9 +311,10 @@ export function pauseCause(
 ): { cause: PauseCause; printError: number | null } {
   const code = codeOf(look);
   if (code !== null) return { cause: causeOfCode(code), printError: code };
+  // The entry of a run-out earlier in the print may still be listed when a person pauses.
+  if (askedNear(look.pauseAskedAt, since)) return { cause: 'user', printError: null };
   if (look.hms.some((entry) => isRunoutHms(entry.code)))
     return { cause: 'filament_runout', printError: null };
-  if (askedNear(look.pauseAskedAt, since)) return { cause: 'user', printError: null };
   if (hmsErrors(look).length > 0) return { cause: 'error', printError: null };
   if (look.filamentChanging) return { cause: 'filament_change', printError: null };
   return { cause: 'unknown', printError: null };
@@ -644,9 +646,16 @@ export type NoticeWatchDeps = {
   /** The texts of the HMS codes in both languages. */
   hms: Pick<HmsCatalogue, 'hms' | 'printError'>;
   hints?: NoticeHints;
+  /** The run-out the print that runs waits for, as the print records know it (../runout/service.ts); `null`: none. */
+  runout?: () => RunoutNotice | null;
   now?: () => string;
   /** The monotonic clock in milliseconds, for the waits. Default `performance.now()`. */
   monotonicMs?: () => number;
+};
+
+/** What a pause for a run-out tells beside its code, and the job it is about. */
+export type RunoutNotice = NonNullable<Extract<Notice, { type: 'print_paused' }>['data']['runout']> & {
+  job_id: number;
 };
 
 export type NoticeWatch = {
@@ -701,6 +710,7 @@ export function createNoticeWatch({
   reading,
   hms,
   hints,
+  runout = () => null,
   now = isoNow,
   monotonicMs = () => performance.now(),
 }: NoticeWatchDeps): NoticeWatch {
@@ -808,6 +818,15 @@ export function createNoticeWatch({
     return first === undefined ? null : messageOf(first);
   }
 
+  /** The run-out of a job's print, for a pause that is one; nothing when the print records know none. */
+  function runoutOf(cause: PauseCause, job: NoticeJob | null): { runout?: Omit<RunoutNotice, 'job_id'> } {
+    if (cause !== 'filament_runout' || !job) return {};
+    const known = runout();
+    if (known?.job_id !== job.id) return {};
+    const { slot, spool, percent, layer } = known;
+    return { runout: { slot: { ...slot }, spool: spool ? { ...spool } : null, percent, layer } };
+  }
+
   function noticeOf(draft: NoticeDraft, id: string): Notice {
     const printJob = jobOf(draft.printRef);
     const job = printJob ? noticeJob(printJob) : null;
@@ -844,6 +863,7 @@ export function createNoticeWatch({
             cause: draft.cause,
             print_error: draft.printError,
             message: causeMessage(draft.printError, draft.explained),
+            ...runoutOf(draft.cause, job),
           },
         };
       case 'hms_error':

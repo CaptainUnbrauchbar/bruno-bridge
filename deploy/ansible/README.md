@@ -531,7 +531,10 @@ the main repository.
   the idle timers then run as usual. The events, each with its switch (all `true`): a print that turns `finished`
   (`kiosk_wake_on_print_finished`) or `failed` (`kiosk_wake_on_print_failed`), so the plate gets cleared, or
   `paused` (`kiosk_wake_on_print_paused`: filament change, plate warning, HMS pause), all from the live WebSocket's
-  snapshots; a tag a person held to the NFC reader (`kiosk_wake_on_nfc_tag`, its `nfc` messages with
+  snapshots; a run-out the printer waits for (`kiosk_wake_on_print_runout`, the `runout` messages: once per run-out, not
+  when the AMS goes on from another slot by itself, and not for one that is there already when the daemon connects or
+  connects again) – a kind of its own beside the pause, so that it wakes the display although somebody paused and
+  resumed the print just before; a tag a person held to the NFC reader (`kiosk_wake_on_nfc_tag`, its `nfc` messages with
   `already_on_reader` `false` and `back_on_reader` `false` – or the reader empty for 1.5 s before it (`empty_ms`): the
   reader at the printer hangs at an angle, so a tag is tapped, taken away and tapped again –; a tag that lay there
   when the reader came up or one the reader lost for a moment wakes nothing); somebody, admin or not, who starts watching
@@ -582,7 +585,8 @@ Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_output_
 `kiosk_brightness_active` (80),
 `kiosk_brightness_dim` (24), `kiosk_brightness_standby` (10), `kiosk_off_mode` (`wlr-randr`),
 `kiosk_standby_image`, `kiosk_idle_input_match` (`Waveshare`), `kiosk_wake_on_events`,
-`kiosk_wake_on_print_finished`, `kiosk_wake_on_print_failed`, `kiosk_wake_on_print_paused`, `kiosk_wake_on_nfc_tag`,
+`kiosk_wake_on_print_finished`, `kiosk_wake_on_print_failed`, `kiosk_wake_on_print_paused`,
+`kiosk_wake_on_print_runout`, `kiosk_wake_on_nfc_tag`,
 `kiosk_wake_on_camera_viewer`, `kiosk_wake_on_new_job` (all `true`), `kiosk_wake_queue_poll_seconds` (15), `kiosk_hdmi_settle_ms` (1500), `kiosk_user`,
 `kiosk_chromium_policies`, `kiosk_packages` and the paths. **The scale:** the 1280x800 panel at 1.5 gives
 about 853x533 CSS pixels ("like a tablet"). Change it with `ansible-playbook site.yml --tags kiosk -e kiosk_scale=1.25`

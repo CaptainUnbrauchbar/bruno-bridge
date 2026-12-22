@@ -52,8 +52,16 @@ export const FULL_REPORT = {
 };
 
 export async function startFakePrinter(
-  options: { accessCode?: string; port?: number } = {},
+  options: {
+    accessCode?: string;
+    port?: number;
+    /** The loopback address it listens on; 127.0.0.1 unless given. */
+    host?: string;
+    /** The full report `pushall` is answered with; `FULL_REPORT` unless given. */
+    full?: () => unknown;
+  } = {},
 ): Promise<FakePrinter> {
+  const { host = '127.0.0.1', full = () => FULL_REPORT } = options;
   const accessCode = options.accessCode ?? ACCESS_CODE;
   const { key, cert } = await testCertificate();
   const broker = await Aedes.createBroker({
@@ -91,7 +99,7 @@ export async function startFakePrinter(
       return;
     }
     requests.push(message);
-    if (message.pushing?.command === 'pushall') report(FULL_REPORT);
+    if (message.pushing?.command === 'pushall') report(full());
     if (message.info?.command === 'get_version') {
       report({
         info: {
@@ -113,7 +121,7 @@ export async function startFakePrinter(
       socket.on('error', () => undefined);
       broker.handle(socket);
     });
-    await new Promise<void>((resolve) => tls.listen(port, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => tls.listen(port, host, resolve));
     port = (tls.address() as AddressInfo).port;
     server = tls;
   };
