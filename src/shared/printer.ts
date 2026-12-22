@@ -536,6 +536,23 @@ export const PrinterReadingSchema = z.object({
   external_spool: ExternalSpoolSchema.nullable().meta({
     description: 'The spool holder at the back; `null` when the printer does not report it',
   }),
+  stand_in_slots: z
+    .array(
+      z.array(
+        z.object({
+          unit: z.number().int().min(0).meta({ description: 'The AMS unit, as `ams[].id`' }),
+          slot: z.number().int().min(0).meta({ description: 'Its slot, as `ams[].trays[].slot`' }),
+        }),
+      ),
+    )
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'Groups of AMS slots the printer holds for interchangeable: set to the same filament ID and colour. With its ' +
+        'AMS auto refill on it is expected to go on from another slot of the group when one runs out; that was not ' +
+        `seen yet. Empty: no two slots match. Added after schema_version 1. ${unknownNote}`,
+    }),
   firmware: z.object({
     printer: z
       .string()

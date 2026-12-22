@@ -135,7 +135,8 @@ export function planUsage(record: PrintRecord): UsagePlan | null {
       if (part <= 0) continue;
       bookings.push({
         ...entry,
-        slot: entry.slot ? { ...entry.slot } : null,
+        // The slot that fed the span: another than the filament's own when the printer went on from there.
+        slot: span.fed_from ? { ...span.fed_from } : entry.slot ? { ...entry.slot } : null,
         spool_id: span.spool_id,
         spool_name: span.spool_name,
         grams: part,
@@ -144,6 +145,7 @@ export function planUsage(record: PrintRecord): UsagePlan | null {
           to_percent: span.to_percent,
           ...(byLayers ? { from_layer: span.from_layer as number, to_layer: span.to_layer as number } : {}),
           runout: span.runout,
+          ...(span.ran_out ? { ran_out: { ...span.ran_out } } : {}),
         },
       });
     }

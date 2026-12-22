@@ -36,6 +36,14 @@
 //     segment (`noteEmptied` keeps the progress of the latest such report on the segment, `emptied_percent`), the
 //     segment ends there (`runout`) and the spool takes only what came after; when the printer is paused, it ends at
 //     the progress of the moment (`spool_change`). What the unknown spool printed stays without a spool.
+//   - The printer may go on by itself from another slot set to the same filament ID and colour ("AMS auto refill"; to-do
+//     `ams-auto-refill-bookings`): then the slot's segment closes and the next one names the slot that really feeds
+//     (`fed_from`), with the spool in that one, and follows that slot's assignment from then on (`switchedFeed`,
+//     `switchFeed`). It is a run-out unless a person chose the slot during a pause without one. Seen in no recording
+//     yet: built on what the reports are known to say (which slot feeds, which are empty), never on the printer's
+//     setting.
+//   - A segment that ended by a run-out keeps the answer to "was the spool empty?" (`empty`), changeable until the
+//     print ends, and when the print went on (`resumed_at`). When the same spool prints on, the answer says nothing.
 
 import type { PrinterReading } from '../../shared/printer.ts';
 import type { RecordFilament, RecordSegment, SegmentEnd } from '../../shared/history.ts';
@@ -63,12 +71,26 @@ export function segmentsOfSlot(segments: readonly RecordSegment[], slot: Segment
   return segments.filter((segment) => sameSlot(segment.slot, slot));
 }
 
-/** The segments a record begins with: one per slot its filaments are mapped to, with the spool at the start. */
-export function segmentsAtStart(filaments: readonly RecordFilament[], at: string): RecordSegment[] {
+/** What a slot is set to: the printer's filament ID, material and colour of it. */
+export type SlotSetting = NonNullable<RecordSegment['setting']>;
+
+/** The slot a segment was really fed from: its own, or the one that stood in for it. */
+export const feedOf = (segment: RecordSegment): SegmentSlot => segment.fed_from ?? segment.slot;
+
+/**
+ * The segments a record begins with: one per slot its filaments are mapped to, with the spool at the start and what
+ * the slot is set to, where that is known.
+ */
+export function segmentsAtStart(
+  filaments: readonly RecordFilament[],
+  at: string,
+  settingOf: (slot: SegmentSlot) => SlotSetting | null = () => null,
+): RecordSegment[] {
   const segments: RecordSegment[] = [];
   for (const filament of filaments) {
     const slot = filament.slot;
     if (!slot || segments.some((segment) => sameSlot(segment.slot, slot))) continue;
+    const setting = settingOf(slot);
     segments.push({
       slot: { ...slot },
       spool_id: filament.spool_id,
@@ -80,9 +102,52 @@ export function segmentsAtStart(filaments: readonly RecordFilament[], at: string
       opened_at: at,
       closed_at: null,
       ended_by: null,
+      ...(setting ? { setting: { ...setting } } : {}),
     });
   }
   return segments;
+}
+
+/** What the segment after another one in the same slot keeps of it: where it feeds from and the slot's setting. */
+const carried = (segment: RecordSegment): Pick<RecordSegment, 'fed_from' | 'setting'> => ({
+  ...(segment.fed_from ? { fed_from: { ...segment.fed_from } } : {}),
+  ...(segment.setting ? { setting: { ...segment.setting } } : {}),
+});
+
+/** A copy to change: segments and their slots. */
+const copyOf = (segments: readonly RecordSegment[]): RecordSegment[] =>
+  segments.map((segment) => ({ ...segment, slot: { ...segment.slot } }));
+
+/** The slots the print feeds from now: per slot of the print the one its open segment is fed from. */
+export function feedSlots(segments: readonly RecordSegment[]): SegmentSlot[] {
+  const feeds: SegmentSlot[] = [];
+  for (const slot of segmentSlots(segments)) {
+    const index = openIndex(segments, slot);
+    if (index < 0) continue;
+    const feed = feedOf(segments[index] as RecordSegment);
+    if (!feeds.some((known) => sameSlot(known, feed))) feeds.push(feed);
+  }
+  return feeds;
+}
+
+/** The slots the print was fed from before and is not any more: they ran out, and another slot stands in for them. */
+export function pastFeeds(segments: readonly RecordSegment[]): SegmentSlot[] {
+  const now = feedSlots(segments);
+  const past: SegmentSlot[] = [];
+  for (const segment of segments) {
+    const feed = feedOf(segment);
+    if (![...now, ...past].some((known) => sameSlot(known, feed))) past.push(feed);
+  }
+  return past;
+}
+
+/** The slot of the print whose open segment is fed from `feed`; `null` when none is. */
+export function slotFedFrom(segments: readonly RecordSegment[], feed: SegmentSlot): SegmentSlot | null {
+  for (const slot of segmentSlots(segments)) {
+    const index = openIndex(segments, slot);
+    if (index >= 0 && sameSlot(feedOf(segments[index] as RecordSegment), feed)) return slot;
+  }
+  return null;
 }
 
 /** The position of a slot's open segment (its last one); -1 when the slot has none. */
@@ -163,12 +228,12 @@ export function followAssignment(
     const index = openIndex(list, slot);
     if (index < 0) continue;
     const open = list[index] as RecordSegment;
-    const spool = spoolIn(slot);
+    const spool = spoolIn(feedOf(open));
     if ((spool?.id ?? null) === open.spool_id) continue;
     const spanless = hasNoSpan(open, progress, layer);
     // No assignment any more: the spool keeps feeding, unless nothing was printed from it here or it sits elsewhere.
     if (spool === null && !spanless && !(open.spool_id !== null && elsewhere(open.spool_id))) continue;
-    next ??= segments.map((segment) => ({ ...segment, slot: { ...segment.slot } }));
+    next ??= copyOf(segments);
     const changed = { spool_id: spool?.id ?? null, spool_name: spool?.name ?? null };
     if (spanless) {
       next[index] = { ...open, ...changed, opened_at: at };
@@ -193,6 +258,7 @@ export function followAssignment(
       opened_at: at,
       closed_at: null,
       ended_by: null,
+      ...carried(open),
     });
   }
   return next;
@@ -218,9 +284,9 @@ export function noteEmptied(
     const index = openIndex(list, slot);
     if (index < 0) continue;
     const open = list[index] as RecordSegment;
-    if (open.spool_id !== null || !isEmpty(slot) || hasNoSpan(open, progress, layer)) continue;
+    if (open.spool_id !== null || !isEmpty(feedOf(open)) || hasNoSpan(open, progress, layer)) continue;
     if (open.emptied_percent === progress && (open.emptied_layer ?? null) === layer) continue;
-    next ??= segments.map((segment) => ({ ...segment, slot: { ...segment.slot } }));
+    next ??= copyOf(segments);
     next[index] = { ...open, emptied_percent: progress, emptied_layer: layer };
   }
   return next;
@@ -245,7 +311,6 @@ export function markRunout(
   const index = openIndex(segments, slot);
   if (index < 0) return null;
   const open = segments[index] as RecordSegment;
-  const copy = (): RecordSegment[] => segments.map((segment) => ({ ...segment, slot: { ...segment.slot } }));
 
   const spanless = hasNoSpan(open, progress, layer);
   if (spanless) {
@@ -255,7 +320,7 @@ export function markRunout(
     if (previous && previous.to_percent === open.from_percent) {
       if (previous.ended_by === 'runout') return null;
       // Also one without a spool that a spool assigned during this pause has just ended.
-      const next = copy();
+      const next = copyOf(segments);
       next[before] = { ...previous, ended_by: 'runout' };
       return next;
     }
@@ -263,7 +328,7 @@ export function markRunout(
   // A segment without a spool and without a span has nothing to end; one with a span ends here like any other: the
   // unknown spool ran out, and a spool assigned afterwards must not take what it printed.
   if (open.spool_id === null && spanless) return null;
-  const next = copy();
+  const next = copyOf(segments);
   next[index] = { ...open, to_percent: progress, to_layer: layer, closed_at: at, ended_by: 'runout' };
   next.push({
     slot: { ...slot },
@@ -276,6 +341,222 @@ export function markRunout(
     opened_at: at,
     closed_at: null,
     ended_by: null,
+    ...carried(open),
+  });
+  return next;
+}
+
+/** The position of the segment that follows another one in its slot; -1 when it is the last. */
+function followingIndex(segments: readonly RecordSegment[], index: number): number {
+  const slot = segments[index]?.slot;
+  if (!slot) return -1;
+  for (let after = index + 1; after < segments.length; after += 1) {
+    if (sameSlot((segments[after] as RecordSegment).slot, slot)) return after;
+  }
+  return -1;
+}
+
+/** The segment that follows another one in its slot; `null` when it is the last. */
+export function segmentAfter(segments: readonly RecordSegment[], index: number): RecordSegment | null {
+  const after = followingIndex(segments, index);
+  return after < 0 ? null : (segments[after] as RecordSegment);
+}
+
+/** The position of the segment that ended by the latest run-out of the print; -1 when none did. */
+export function latestRunout(segments: readonly RecordSegment[]): number {
+  let latest = -1;
+  for (const [index, segment] of segments.entries()) {
+    if (segment.ended_by !== 'runout') continue;
+    const best = latest < 0 ? null : (segments[latest] as RecordSegment);
+    if (best === null || (segment.closed_at ?? '') >= (best.closed_at ?? '')) latest = index;
+  }
+  return latest;
+}
+
+/**
+ * Whether the spool that ran out at the end of segment `index` prints on all the same: it was pushed in again, and
+ * something was printed from it since. The question whether it was empty has answered itself then.
+ */
+export function runoutGoesOn(
+  segments: readonly RecordSegment[],
+  index: number,
+  percent: number,
+  reachedLayer: number | null = null,
+): boolean {
+  const ended = segments[index];
+  const after = segmentAfter(segments, index);
+  if (!ended || !after || ended.spool_id === null || after.spool_id !== ended.spool_id) return false;
+  if (!sameSlot(feedOf(after), feedOf(ended))) return false;
+  return after.to_percent !== null || !hasNoSpan(after, clampPercent(percent), layerAt(reachedLayer));
+}
+
+/**
+ * The segments with the answer to "was the spool empty?" of the run-out that ended segment `index`; `null` when
+ * nothing changed: answered so already, or there is no such question (no run-out, no known spool).
+ */
+export function answerRunout(
+  segments: readonly RecordSegment[],
+  index: number,
+  empty: boolean,
+  at: string,
+): RecordSegment[] | null {
+  const segment = segments[index];
+  if (!segment || segment.ended_by !== 'runout' || segment.spool_id === null || segment.empty === empty)
+    return null;
+  const next = copyOf(segments);
+  next[index] = { ...segment, empty, answered_at: at };
+  return next;
+}
+
+/** The segments once the print goes on after a run-out: every one that ended by it keeps when. `null`: nothing new. */
+export function noteResumed(segments: readonly RecordSegment[], at: string): RecordSegment[] | null {
+  let next: RecordSegment[] | null = null;
+  for (const [index, segment] of segments.entries()) {
+    if (segment.ended_by !== 'runout' || (segment.resumed_at ?? null) !== null) continue;
+    next ??= copyOf(segments);
+    next[index] = { ...segment, resumed_at: at };
+  }
+  return next;
+}
+
+/**
+ * The segments when the printer pauses for the run-out of `slot` once more at the place where it did: it refused the
+ * resume, and the print did not go on after all. `null` when nothing changed.
+ */
+export function clearResumed(
+  segments: readonly RecordSegment[],
+  slot: SegmentSlot,
+  percent: number,
+  reachedLayer: number | null = null,
+): RecordSegment[] | null {
+  const index = openIndex(segments, slot);
+  if (index < 0) return null;
+  if (!hasNoSpan(segments[index] as RecordSegment, clampPercent(percent), layerAt(reachedLayer))) return null;
+  const before = previousIndex(segments, index);
+  const previous = before < 0 ? null : (segments[before] as RecordSegment);
+  if (previous?.ended_by !== 'runout' || (previous.resumed_at ?? null) === null) return null;
+  const next = copyOf(segments);
+  next[before] = { ...previous, resumed_at: null };
+  return next;
+}
+
+/** What the detection of another feeding slot reads of the printer. */
+export type FeedLook = Pick<PrinterReading, 'state' | 'ams'>;
+
+const settingText = (value: string | null | undefined): string => value?.trim().toUpperCase() ?? '';
+/** `#RRGGBB` of a colour with or without its alpha value, for comparing. */
+const colourOf = (hex: string | null | undefined): string => settingText(hex).slice(0, 7);
+
+/** Whether two slots are set to the same filament ID and colour, as the printer groups them; unknown is not the same. */
+export function sameSetting(a: SlotSetting | null | undefined, b: SlotSetting | null | undefined): boolean {
+  const id = settingText(a?.filament_id);
+  const colour = colourOf(a?.color_hex);
+  return (
+    id !== '' && colour !== '' && id === settingText(b?.filament_id) && colour === colourOf(b?.color_hex)
+  );
+}
+
+/**
+ * The slot of the print that the printer feeds from another one now (`feed`), by a look while it prints; `null` when
+ * it feeds from the slots it should, or when it does not tell which one was replaced. `emptied`: the slot it fed from
+ * until now is reported empty.
+ *
+ * Another slot feeding proves it only for a slot of the print that is empty now or that `seen` tells to have fed this
+ * print before: while a print begins, the spool of the print before is still loaded. With several slots of the print
+ * in question it is the one set to the same filament ID and colour, the empty one first.
+ */
+export function switchedFeed(
+  look: FeedLook,
+  segments: readonly RecordSegment[],
+  seen: (slot: SegmentSlot) => boolean,
+): { slot: SegmentSlot; feed: SegmentSlot; emptied: boolean } | null {
+  if (look.state !== 'printing') return null;
+  const trays = look.ams.flatMap((unit) =>
+    unit.trays.map((tray) => ({ slot: { ams_id: unit.id, tray_id: tray.slot }, tray })),
+  );
+  const feeding = trays.find(({ tray }) => tray.in_use);
+  if (!feeding || slotFedFrom(segments, feeding.slot)) return null;
+  const isEmpty = (slot: SegmentSlot): boolean =>
+    trays.some((entry) => sameSlot(entry.slot, slot) && entry.tray.present === false);
+  const open = segmentSlots(segments)
+    .map((slot) => segments[openIndex(segments, slot)])
+    .filter((segment) => segment !== undefined)
+    .map((segment) => ({ segment, emptied: isEmpty(feedOf(segment)) }));
+  const result = ({ segment, emptied }: (typeof open)[number]) => ({
+    slot: segment.slot,
+    feed: feeding.slot,
+    emptied,
+  });
+  // The print's own slot feeds again after another one stood in for it.
+  const own = open.find(({ segment }) => sameSlot(segment.slot, feeding.slot));
+  if (own) return result(own);
+  const possible = open.filter(({ segment, emptied }) => emptied || seen(feedOf(segment)));
+  if (open.length === 1) return possible[0] ? result(possible[0]) : null;
+  const { filament_id = null, material, color_hex } = feeding.tray;
+  const alike = possible.filter(({ segment }) =>
+    sameSetting(segment.setting, { filament_id, material, color_hex }),
+  );
+  const empty = alike.filter(({ emptied }) => emptied);
+  const chosen = empty.length > 0 ? empty : alike;
+  return chosen.length === 1 ? result(chosen[0] as (typeof open)[number]) : null;
+}
+
+/**
+ * The segments after the printer went on feeding a slot of the print from `feed` (`switchedFeed`), at `percent` and
+ * `layer`: the open segment closes – as a run-out, or with `runout` false as a change of the spool – and the next one
+ * holds the spool of the slot that feeds. An open segment without a span takes the other slot in place, and a run-out
+ * is marked on the one that ended there. `null` when it feeds from there already.
+ */
+export function switchFeed(
+  segments: readonly RecordSegment[],
+  slot: SegmentSlot,
+  feed: SegmentSlot,
+  spool: SegmentSpool,
+  percent: number,
+  at: string,
+  reachedLayer: number | null,
+  runout: boolean,
+): RecordSegment[] | null {
+  const progress = clampPercent(percent);
+  const layer = layerAt(reachedLayer);
+  const index = openIndex(segments, slot);
+  if (index < 0) return null;
+  const open = segments[index] as RecordSegment;
+  if (sameSlot(feedOf(open), feed)) return null;
+  const next = copyOf(segments);
+  const { fed_from: _before, emptied_percent: _percent, emptied_layer: _layer, ...rest } = open;
+  const taken = {
+    spool_id: spool?.id ?? null,
+    spool_name: spool?.name ?? null,
+    opened_at: at,
+    ...(sameSlot(feed, slot) ? {} : { fed_from: { ...feed } }),
+  };
+  if (hasNoSpan(open, progress, layer)) {
+    next[index] = { ...rest, slot: { ...slot }, ...taken };
+    const before = previousIndex(segments, index);
+    const previous = before < 0 ? null : (segments[before] as RecordSegment);
+    if (runout && previous && previous.to_percent === open.from_percent && previous.ended_by !== 'runout')
+      next[before] = { ...previous, ended_by: 'runout', resumed_at: at };
+    return next;
+  }
+  next[index] = {
+    ...open,
+    to_percent: progress,
+    to_layer: layer,
+    closed_at: at,
+    ended_by: runout ? 'runout' : 'spool_change',
+    ...(runout ? { resumed_at: at } : {}),
+  };
+  next.push({
+    slot: { ...slot },
+    ...taken,
+    from_percent: progress,
+    to_percent: null,
+    from_layer: layer,
+    to_layer: null,
+    closed_at: null,
+    ended_by: null,
+    ...(open.setting ? { setting: { ...open.setting } } : {}),
   });
   return next;
 }
@@ -301,16 +582,27 @@ export type RunoutLook = Pick<PrinterReading, 'state' | 'print_error' | 'hms' | 
  * The slot of the print whose filament ran out, by a look at the printer; `null` when the printer is not paused for
  * a run-out, or when it does not tell which of the print's slots it was. The run-out is the printer's code
  * (`print_error`, or an HMS run-out entry: the same rule as the notices', ../channel/notices.ts); the slot is the one
- * the HMS entry names, else the one the printer feeds from, else the print's only slot.
+ * the HMS entry names, else the one the printer feeds from, else the print's only slot. An entry of a slot in
+ * `before` – one that ran out earlier in this print and that another slot stands in for since – counts for nothing: the
+ * printer may list it on, and a pause for something else is not another run-out.
  *
  * Not seen at the printer yet (to-do `print-multi-spool-runout`): the codes are Bambu Lab's lists', and whether the
  * slot still counts as feeding while the print is paused is open.
  */
-export function runoutSlot(look: RunoutLook, slots: readonly SegmentSlot[]): SegmentSlot | null {
+export function runoutSlot(
+  look: RunoutLook,
+  slots: readonly SegmentSlot[],
+  before: readonly SegmentSlot[] = [],
+): SegmentSlot | null {
   if (look.state !== 'paused' || slots.length === 0) return null;
   const code = look.print_error ?? null;
-  const entries = (look.hms ?? []).filter((entry) => isRunoutHms(entry.code));
-  if (!(code !== null && code > 0 && isRunoutError(code)) && entries.length === 0) return null;
+  const entries = (look.hms ?? []).filter((entry) => {
+    if (!isRunoutHms(entry.code)) return false;
+    const slot = slotOfRunoutHms(entry.code);
+    return slot === null || !before.some((past) => sameSlot(past, slot));
+  });
+  const byError = code !== null && code > 0 && isRunoutError(code);
+  if (!byError && entries.length === 0) return null;
   const known = (slot: SegmentSlot | null): SegmentSlot | null =>
     slot === null ? null : (slots.find((candidate) => sameSlot(candidate, slot)) ?? null);
 
@@ -341,7 +633,38 @@ export type UsageSpan = {
   to_layer: number | null;
   /** The span's last segment ended by a run-out. */
   runout: boolean;
+  /** That run-out; left out when none did. */
+  ran_out?: SpanRunout;
+  /** The slot that stood in for the filament's own over the span; left out when its own fed. */
+  fed_from?: SegmentSlot;
 };
+
+/** The run-out at the end of a span: where, how long the print waited, and what a person answered. */
+export type SpanRunout = {
+  at: string;
+  percent: number;
+  layer: number | null;
+  /** When the print went on; `null` when it never did. */
+  resumed_at: string | null;
+  /** Whether the spool was empty; `null`: nobody answered. */
+  empty: boolean | null;
+  /** The slot the print went on from, when it was another one. */
+  went_on_from: SegmentSlot | null;
+};
+
+function spanRunout(segments: readonly RecordSegment[], segment: RecordSegment): SpanRunout | null {
+  if (segment.ended_by !== 'runout') return null;
+  const after = segmentAfter(segments, segments.indexOf(segment));
+  const feed = after ? feedOf(after) : null;
+  return {
+    at: segment.closed_at ?? segment.opened_at,
+    percent: segment.to_percent ?? segment.from_percent,
+    layer: segment.to_layer ?? null,
+    resumed_at: segment.resumed_at ?? null,
+    empty: segment.empty ?? null,
+    went_on_from: feed && !sameSlot(feed, feedOf(segment)) ? { ...feed } : null,
+  };
+}
 
 /**
  * Whether the segments of a slot can be split by layers up to `endLayer`, the layer the print reached (of
@@ -407,13 +730,21 @@ export function usageSpans(
     // The basis the split goes by: a segment without a span on it is left out.
     const [from, to] = byLayers ? [fromLayer as number, toLayer as number] : [fromPercent, toPercent];
     if (to <= from) continue;
-    const runout = segment.ended_by === 'runout';
+    const ranOut = spanRunout(segments, segment);
+    const feed = feedOf(segment);
     const last = spans.at(-1);
     const lastTo = last ? (byLayers ? last.to_layer : last.to_percent) : null;
-    if (last && last.spool_id === segment.spool_id && lastTo === from) {
+    if (
+      last &&
+      last.spool_id === segment.spool_id &&
+      sameSlot(last.fed_from ?? slot, feed) &&
+      lastTo === from
+    ) {
       last.to_percent = Math.max(last.to_percent, toPercent);
       last.to_layer = toLayer;
-      last.runout = runout;
+      last.runout = ranOut !== null;
+      if (ranOut) last.ran_out = ranOut;
+      else delete last.ran_out;
       continue;
     }
     spans.push({
@@ -423,7 +754,9 @@ export function usageSpans(
       to_percent: toPercent,
       from_layer: fromLayer,
       to_layer: toLayer,
-      runout,
+      runout: ranOut !== null,
+      ...(ranOut ? { ran_out: ranOut } : {}),
+      ...(sameSlot(feed, slot) ? {} : { fed_from: { ...feed } }),
     });
   }
   return spans;

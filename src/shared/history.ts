@@ -57,6 +57,8 @@ export const SEGMENT_ENDS = ['spool_change', 'runout'] as const;
 export type SegmentEnd = (typeof SEGMENT_ENDS)[number];
 
 const percent = () => z.number().min(0).max(100);
+const slotAddress = () =>
+  z.object({ ams_id: z.number().int().min(0).max(255), tray_id: z.number().int().min(0).max(254) });
 
 /**
  * One segment of a print (to-do `print-multi-spool-runout`): one spool – or none – in one slot the print feeds from,
@@ -127,6 +129,42 @@ export const RecordSegmentSchema = z
           'spool had closed at that very progress, and on one without a spool that a spool assigned later ended ' +
           'where its slot was last reported empty). `null`: not closed – it ended with the print',
       }),
+    fed_from: slotAddress()
+      .optional()
+      .meta({
+        description:
+          'The slot that really fed over this span, when it is not `slot`: the printer went on from another slot ' +
+          'with the same filament after a run-out. Left out when `slot` fed',
+      }),
+    setting: z
+      .object({
+        filament_id: z.string().nullable(),
+        material: z.string().nullable(),
+        color_hex: z.string().nullable(),
+      })
+      .optional()
+      .meta({
+        description:
+          'What the printer reported in `slot` when the print began; an empty slot says nothing any more. Left out ' +
+          'on a segment from before it was kept',
+      }),
+    resumed_at: timestamp()
+      .nullable()
+      .optional()
+      .meta({
+        description:
+          'Only with `runout`: when the print went on after it (at once when the printer went on by itself); `null` ' +
+          'again when it paused once more at the same place',
+      }),
+    empty: z
+      .boolean()
+      .optional()
+      .meta({
+        description:
+          'Only with `runout`: what a person answered to "was the spool empty?". Left out until somebody did; the ' +
+          'usage is booked normally then, and the app asks on',
+      }),
+    answered_at: timestamp().optional().meta({ description: 'When `empty` was answered last' }),
   })
   .meta({ id: 'RecordSegment' });
 export type RecordSegment = z.infer<typeof RecordSegmentSchema>;
@@ -140,9 +178,9 @@ export const RecordBookingSchema = z
     filament_id: z.number().int().min(1).meta({ description: '1-based filament of the file' }),
     material: z.string().nullable().meta({ example: 'PETG' }),
     color_hex: z.string().nullable().meta({ example: '#1A1A1A' }),
-    slot: z
-      .object({ ams_id: z.number().int().min(0).max(255), tray_id: z.number().int().min(0).max(254) })
-      .nullable(),
+    slot: slotAddress().nullable().meta({
+      description: 'The slot the filament came from; another than the mapped one when that one ran out',
+    }),
     spool_id: z
       .number()
       .int()
@@ -178,6 +216,26 @@ export const RecordBookingSchema = z
             'The span ended because the filament of the slot ran out (`ended_by` `runout` of its last segment), ' +
             'and what followed in the slot was another spool or none: this spool may be empty',
         }),
+        ran_out: z
+          .object({
+            at: timestamp(),
+            percent: percent(),
+            layer: z.number().int().min(0).nullable(),
+            resumed_at: timestamp().nullable().meta({
+              description: 'When the print went on; `null` when it did not',
+            }),
+            empty: z.boolean().nullable().meta({
+              description:
+                'What a person answered to "was the spool empty?" while the print ran; `null`: nobody did',
+            }),
+            went_on_from: slotAddress().nullable().meta({
+              description: 'The slot the print went on from when it was another one; `null`: the same slot',
+            }),
+          })
+          .optional()
+          .meta({
+            description: 'That run-out; left out without one, and on a record from before it was kept',
+          }),
       })
       .optional()
       .meta({

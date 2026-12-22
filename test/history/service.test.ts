@@ -833,6 +833,139 @@ describe('the segments of a print (to-do print-multi-spool-runout)', () => {
     });
   });
 
+  describe('the question whether the spool was empty, and another slot that stands in', () => {
+    const PLA = { material: 'PLA', filament_id: 'GFL99', color_hex: '#161616FF' };
+    const PETG = { material: 'PETG', filament_id: 'GFG99', color_hex: '#FF8800FF' };
+    const GONE = { present: false, material: null, filament_id: null, color_hex: null };
+    /** The trays of the one AMS, by their slot, and the slot the printer feeds from. */
+    function trays(held: Record<number, object>, feeds: number | null): void {
+      const unit = {
+        id: 0,
+        humidity_percent: null,
+        temperature: null,
+        firmware: null,
+        trays: [0, 1, 2, 3].map((slot) => ({
+          slot,
+          present: true,
+          name: null,
+          remain_percent: null,
+          bambu_spool: false,
+          ...PETG,
+          ...held[slot],
+          in_use: slot === feeds,
+        })),
+      };
+      reading = { ...reading, ams: [unit as AmsUnit] };
+    }
+    /** A print with filament 1 (12.5 g) from slot 2, spool 7, and filament 2 from slot 0, spool 5, at 40 %. */
+    function printing(): number {
+      putSpool(0, 2, 7, 'PLA Black');
+      putSpool(0, 0, 5, 'PETG Orange');
+      putSpool(0, 3, 9, 'PLA Black 2');
+      trays({ 2: PLA, 3: PLA }, 2);
+      readyJob();
+      const id = sendStart();
+      reading = { ...reading, state: 'printing' };
+      report('RUNNING', 'ref', { progress_percent: 40, layer_current: 10, layer_total: 38 });
+      return id;
+    }
+    const at = (percent: number, layer: number) => ({ progress_percent: percent, layer_current: layer });
+
+    it('keeps what the slots are set to when the print begins', () => {
+      const id = printing();
+      expect(history.byJob(id)?.segments.map((segment) => segment.setting)).toEqual([PLA, PETG]);
+    });
+
+    it('keeps the answer on the record, through a restart, until the print ends', () => {
+      const id = printing();
+      runout(62);
+      const record = history.open();
+      if (!record) throw new Error('no open record');
+      expect(history.answerRunout(record.id, 0, true)).toBe(true);
+      open();
+      expect(history.byJob(id)?.segments[0]).toMatchObject({ ended_by: 'runout', empty: true });
+      expect(history.answerRunout(record.id, 0, false)).toBe(true);
+      expect(history.answerRunout(record.id, 0, false)).toBe(true);
+      expect(history.byJob(id)?.segments[0]).toMatchObject({ empty: false });
+      expect(history.answerRunout(record.id, 1, true)).toBe(false);
+      expect(history.answerRunout(record.id + 1, 0, true)).toBe(false);
+      report('FAILED');
+      waitForCode();
+      report('FAILED');
+      expect(history.open()).toBeNull();
+      expect(history.answerRunout(record.id, 0, true)).toBe(false);
+    });
+
+    it('keeps when the print went on, and takes it back when the printer refuses the resume', () => {
+      const id = printing();
+      runout(62);
+      const first = () => history.byJob(id)?.segments[0];
+      expect(first()?.resumed_at).toBeUndefined();
+      resume(62);
+      const resumedAt = first()?.resumed_at;
+      expect(resumedAt).toEqual(expect.any(String));
+      runout(62);
+      expect(first()?.resumed_at).toBeNull();
+      expect(history.byJob(id)?.segments).toHaveLength(3);
+      resume(62);
+      expect(first()?.resumed_at).not.toBe(resumedAt);
+    });
+
+    it('the printer goes on from another slot: the rest is booked to the spool in that one', () => {
+      const id = printing();
+      trays({ 2: GONE, 3: PLA }, null);
+      report('RUNNING', 'ref', at(61, 19));
+      empty(0, 2);
+      trays({ 2: GONE, 3: PLA }, 3);
+      report('RUNNING', 'ref', at(61, 19));
+      expect(history.printsFrom(0, 3)).toBe(true);
+      expect(history.printsFrom(0, 2)).toBe(true);
+      expect(segments(id)?.filter(([tray]) => tray === 2)).toEqual([
+        [2, 7, 0, 61, 'runout'],
+        [2, 9, 61, null, null],
+      ]);
+      // A new spool in the empty slot changes nothing: the print feeds from the other one.
+      swap(0, 2, 11, 'PLA Black 3');
+      report('RUNNING', 'ref', at(80, 30));
+      report('FINISH', 'ref', at(100, 38));
+      const record = history.byJob(id);
+      if (!record) throw new Error('no record');
+      const taken = planUsage(record)?.bookings.filter((booking) => booking.filament_id === 1);
+      expect(taken).toEqual([
+        expect.objectContaining({ spool_id: 7, slot: { ams_id: 0, tray_id: 2 }, grams: 6.25 }),
+        expect.objectContaining({ spool_id: 9, slot: { ams_id: 0, tray_id: 3 }, grams: 6.25 }),
+      ]);
+      expect(taken?.[0]?.segment).toMatchObject({
+        runout: true,
+        ran_out: { layer: 19, empty: null, went_on_from: { ams_id: 0, tray_id: 3 } },
+      });
+    });
+
+    it('a slot a person chose in a pause without a run-out is a change of the spool', () => {
+      const id = printing();
+      reading = { ...reading, state: 'paused' };
+      report('PAUSE', 'ref', at(61, 19));
+      trays({ 2: PLA, 3: PLA }, 3);
+      reading = { ...reading, state: 'printing' };
+      report('RUNNING', 'ref', at(61, 19));
+      expect(segments(id)?.filter(([tray]) => tray === 2)).toEqual([
+        [2, 7, 0, 61, 'spool_change'],
+        [2, 9, 61, null, null],
+      ]);
+    });
+
+    it('the spool of the print before, still loaded at the start, is no other slot', () => {
+      putSpool(0, 2, 7, 'PLA Black');
+      trays({ 2: PLA, 3: PLA }, 3);
+      readyJob();
+      const id = sendStart();
+      reading = { ...reading, state: 'printing' };
+      report('RUNNING', 'ref', at(0, 0));
+      report('RUNNING', 'ref', at(3, 0));
+      expect(segments(id)?.filter(([tray]) => tray === 2)).toEqual([[2, 7, 0, null, null]]);
+    });
+  });
+
   it('keeps the segments through a restart of the bridge in the middle of a print', () => {
     putSpool(0, 2, 7, 'PLA Basic White');
     readyJob();

@@ -189,6 +189,8 @@ export type PrinterStatus = {
   ams: AmsUnit[];
   external_spool: ExternalSpool | null;
   feed: Feed;
+  /** The groups of slots that stand in for each other (`filam_bak`); `null` when the printer names none. */
+  stand_in_slots: StandInSlot[][] | null;
   usb_stick: boolean | null;
   usb_stick_space: { free_bytes: number; total_bytes: number } | null;
   door_open: boolean | null;
@@ -210,6 +212,9 @@ export type PrinterStatus = {
   /** Read from the report but not confirmed: never in the snapshot. */
   unverified: { chamber_temperature: number | null };
 };
+
+/** One AMS slot as the snapshot counts it. */
+export type StandInSlot = { unit: number; slot: number };
 
 /** The address of the external spool holder in the slot assignment (scope section 4 item 5). */
 export const EXTERNAL_AMS_ID = 255;
@@ -513,6 +518,31 @@ function namedFeed(p: JsonObject): Feed {
   if (trayNow === 255) return { kind: 'none' };
   if (trayNow === 254) return { kind: 'external' };
   return { kind: 'ams', unit: Math.floor(trayNow / 4), slot: trayNow % 4 };
+}
+
+/**
+ * The groups of slots the printer holds for interchangeable: `p.device.extruder.info[0].filam_bak`, a list of bit
+ * masks (bit = unit × 4 + slot; 3 = the first two slots of the first AMS). In the recordings a group appears the
+ * moment a slot reports the same filament ID and colour as another one (`slot-insert` 23:45:43) and goes when that
+ * slot is touched; a slot with the same colour and another filament ID is never grouped. That the printer switches to
+ * such a slot when one runs out ("AMS auto refill") was never recorded. A group of fewer than two is left out; `null`:
+ * the printer names no list, or not one of numbers.
+ */
+export function decodeStandInSlots(p: JsonObject): StandInSlot[][] | null {
+  const masks = at(p, 'device', 'extruder', 'info', 0, 'filam_bak');
+  if (!Array.isArray(masks)) return null;
+  const groups: StandInSlot[][] = [];
+  for (const raw of masks) {
+    const mask = int(raw);
+    if (mask === null || mask < 0) return null;
+    const group: StandInSlot[] = [];
+    // Four units of four slots; an AMS HT has no bit the recordings would show.
+    for (let bit = 0; bit < 16; bit += 1) {
+      if ((mask >> bit) & 1) group.push({ unit: bit >> 2, slot: bit & 3 });
+    }
+    if (group.length > 1) groups.push(group);
+  }
+  return groups;
 }
 
 /** The four bits of a unit in a per-slot bit field such as `tray_reading_bits`; `null` for an AMS HT or none. */
@@ -994,6 +1024,7 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
     ams: units,
     external_spool: decodeExternal(holder, feed),
     feed,
+    stand_in_slots: decodeStandInSlots(p),
     usb_stick: stick,
     usb_stick_space: usbStickSpace(p, stick),
     door_open: hexBit(p.stat, DOOR_BIT),

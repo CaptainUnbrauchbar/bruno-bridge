@@ -231,6 +231,7 @@ export function readingOf(state: PrinterState): PrinterReading {
       firmware: amsFirmware.get(unit.id) ?? unit.firmware,
     })),
     external_spool: structuredClone(status.external_spool),
+    stand_in_slots: structuredClone(status.stand_in_slots),
     firmware: {
       printer: printerFirmware,
       modules: firmware ? structuredClone(firmware) : null,

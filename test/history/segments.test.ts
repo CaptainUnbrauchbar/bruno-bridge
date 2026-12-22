@@ -562,6 +562,7 @@ describe('the spans of a slot for the bookings', () => {
         from_layer: null,
         to_layer: null,
         runout: true,
+        ran_out: { at: T1, percent: 62, layer: null, resumed_at: null, empty: null, went_on_from: null },
       },
       {
         spool_id: 9,
