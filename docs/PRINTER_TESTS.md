@@ -208,3 +208,86 @@ the kiosk proxy, which adds the panel token (no token in the shell).
 6. If the spool is still on the holder, assign it again from the panel (or
    `curl -s -X PUT http://127.0.0.1:8788/api/slots/255/254 -H 'Content-Type: application/json' -d
    '{"spool_id":<id from step 1>}'`), so that the printer and the bridge know it again.
+
+## The filament runs out during a print (built 2026-12-22, never seen at the printer)
+
+To-dos `print-multi-spool-runout` and `ams-auto-refill-bookings`; what is built: `docs/ARCHITECTURE.md`, "The run-out
+of a running print". No recording holds a run-out or a switch to another slot. One session answers both and the open
+question which way leads on from another slot: **one print, three cut filaments**, about two hours of printing (an
+estimate), at the printer for about 30 minutes of it. The bridge sends nothing but the resume in step 7; every trial
+is made at the printer's own screen, whose commands the recorder hears as well.
+
+### Before the session
+
+- **AMS auto refill is on** (the screen's AMS settings). Its bit is found out in test 1 of `docs/DETECTION_TESTS.md`,
+  not here.
+- **Slots**, set while the printer is idle and assigned at the panel: **A2** the spool the job prints with; **A4** a
+  second spool with the same filament ID and the same colour; **A1** a spool with the same filament ID and another
+  colour; A3 something else or empty.
+- **A print nobody needs**, one colour, 30 g or more of that filament, sliced for the plate that is on. Three times a
+  few grams are used up from the feed path after a cut, so a small part ends too early.
+- **The recorder** on the server: `~/detection-kit/detection/start.sh runout --no-stills` (it only listens; Ctrl+C
+  ends it, two hours at most: start it again as `runout2`). Without that kit:
+  `node printer/record.ts --label runout`, as for every session.
+- **A cut:** lid of the AMS open, cut the filament with side cutters between the spool and the feeder, wind the free
+  end back onto the spool. The spool stays usable. Note the time (UTC) of every cut and everything the screen shows.
+- Answer "War die Spule leer?" with **Nein** for a cut spool: it is not empty, and "Ja" sets the real one to 0 g.
+
+### A. With a slot that stands in (a switch is expected, no pause)
+
+1. Release the job and let it print. After about five layers save what the printer says of its slots:
+   `curl -s http://127.0.0.1:8788/api/printer > runout-start.json` (`stand_in_slots` should name A2 and A4).
+2. **Cut at A2.** Wait until the print has used up the path (some minutes). Expected: the printer goes on from A4
+   without a pause; the panel says "A2 leer · weiter aus A4" and asks about the spool; no push of a pause.
+   - **It pauses instead:** photograph the message, wait 30 s, go on with step 4, and take A2 for "the empty slot".
+
+### B. Without one (a pause is expected)
+
+3. After five more layers **cut at A4**. Expected: the printer pauses. Leave everything alone for 30 s, then
+   photograph **the printer's message with its buttons**. Check: the panel woke up and names the empty slot with the
+   right spool, *Fortsetzen* is off, A1 is named as the other colour, the push names slot, spool and progress.
+   `curl -s http://127.0.0.1:8788/api/runout > runout-pause.json`.
+
+### C. The ways on from another slot (at the printer's screen only)
+
+4. **The same settings:** in the screen's AMS menu give A1 the filament and the colour of the empty slot. Wait 20 s,
+   save `/api/printer` again (`stand_in_slots`), then press the resume on the **screen**. Does it print on from A1?
+5. **Only if it did not: the screen's own way.** If its message or its filament menu offers another slot or loading
+   A1, do that, then resume at the screen. Follow the screen when it asks to pull filament out.
+6. If 4 or 5 went on: let it print five layers (the panel should say "weiter aus A1"), then **cut at A1** for the
+   next pause. If neither did, go on right away.
+
+### D. A new spool
+
+7. Scan the spool from A2 (the printer has not fed from it since step 2) at the reader and push it into the slot
+   the printer waits for. Expected: the card turns green with its name, *Fortsetzen* becomes the filled button. Press
+   it at the panel as soon as the AMS has pulled the filament in. **If the printer pauses again at once**, wait 30 s and
+   press again, then try the screen; note which press worked and how long after pushing in.
+8. Let it finish. In the app the request's page shows one row per part with its spool, layers and grams, and the
+   run-outs with how long the print waited. Give A1 its own colour back (assign its spool at the panel), and check the
+   weights in the inventory.
+
+**Stop** the print at any time when the AMS grinds or filament hangs loose at the nozzle.
+
+### What the recording must show, and what it decides
+
+| Look for | It decides |
+| --- | --- |
+| Step 2: `tray_now`, `extruder.info[].snow`, `ams_status`, `tray_exist_bits`, `filam_bak` around the switch; `gcode_state` | Whether the bridge sees the switch when it happens (`switchedFeed`) and books both slots. Then the AMS block may say beforehand that A4 stands in for A2, and the pre-flight may count it (to-dos `ams-stand-in-hint`, `preflight-count-stand-in`) |
+| Step 3: `print_error` and `hms` at the pause, and whether the HMS entry names the slot | The codes `isRunoutError`/`isRunoutHms` go by (expected: `0700-8011`, `07xx-2s00-0002-0001`) |
+| Step 3: `tray_now` and `in_use` while it waits | Which slot the bridge takes for the empty one when the code names none |
+| Step 4: `filam_bak` after the change of A1's settings, and what fed after the resume | **"Weiter aus A1" by the same settings:** the bridge could write them (`ams_filament_setting`, which it sends today when a spool is assigned) and resume (to-do `runout-continue-from-other-slot`) |
+| Step 5: the echo of what the screen sent (`ams_change_filament` with `target`, `ams_control` with `param`, or another command) and the answer | The same button by the screen's own command. OpenBambuAPI documents both commands, not whether a paused print takes them |
+| Step 7: what the slot reports after pushing in (`state`, `tray_exist_bits`, tag), whether `print_error` stays, and which resume worked | Whether the resume may be offered at once or only after the AMS has finished |
+
+**If none of the ways in C goes on**, the card keeps naming the other spool without a button: take it out there and
+push it into the empty slot.
+
+| Step | Time (UTC) | Seen at the printer | Panel and app |
+| --- | --- | --- | --- |
+| 2 – cut A2 | | | |
+| 3 – cut A4 | | | |
+| 4 – same settings | | | |
+| 5 – the screen's way | | | |
+| 7 – new spool | | | |
+| 8 – end, weights | – | | |

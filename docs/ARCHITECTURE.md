@@ -348,7 +348,10 @@ when they need it. Read the section of the area you change; keep it current in t
   scan"); for the token kinds that may read the queue (admin
   and panel, `QUEUE_ROLES` of `src/routes/jobs.ts`; never the slicer's key, whose device-page ticket keeps the role
   `slicer`) `{"type":"queue","revision":"…","changed_at":"…","summary":{…}}` right after that and then whenever what
-  `GET /api/queue` answers changed, at most one a second (to-do `live-queue-message`). It is a **change marker, not
+  `GET /api/queue` answers changed, at most one a second (to-do `live-queue-message`). The admin and the
+  panel also get `{"type":"runout","runout":{…}}`, the answer of `GET /api/runout`: after the snapshot of a new
+  connection when the running print has a run-out, then at every change, at most one a second, and with `null` when it
+  is over (see "The run-out of a running print"). It is a **change marker, not
   the list**: each client asks `GET /api/queue` with its own `ended` and language, and a list with 50 ended jobs is
   large, while a marker cannot go stale – the client fetches when `revision` differs from the one it has (opaque,
   compared for equality, new after every start of the bridge). `summary` holds the plate's state, the active job's id,
@@ -775,6 +778,12 @@ when they need it. Read the section of the area you change; keep it current in t
   `../docs/DESIGN.md` variant A (matching `bruno-workshop` v1.5+/v1.6: `#242428` / `#2D2D31` greys, `#00675B` /
   `#4DB6AC` teal accent, `4/6/8/12 px` radii, Inter for UI and JetBrains Mono for figures, codes and `[state]` tags);
   bilingual English and German (`?lang=de|en`, browser fallback; every API request sends `Accept-Language`).
+  **The filament ran out** (owner's variant B, 2026-12-22; `runoutView`, `runoutSlotHint` in `logic.js`, fed by
+  `GET /api/runout` and the live `runout` message; "The run-out of a running print"): the print card says
+  `[filament leer]` and since when, which slot is empty and what was in it, and asks "War die Spule leer?" with two
+  buttons; below it the next step, a spool of the same filament in another slot, or "Welche Spule steckt in A2?" when
+  one was pushed in unscanned. **Fortsetzen** is off while the bridge would refuse it and the filled button once a
+  spool is in. The slot's row says what it takes, or "weiter aus A4" after a switch by the printer.
   Because the printer's own screen stands right beside the display, the layout focuses on what only the bridge knows:
   the left column is dedicated to **AMS management** (full-width slot cards with spool rings, preset/material/RFID
   metadata, remaining fill bars, multi-AMS/AMS-HT tabs, tap-for-details sheet, and external spool); the right column
@@ -2689,6 +2698,19 @@ when they need it. Read the section of the area you change; keep it current in t
       yet:** the codes are those of Bambu Lab's lists, and whether a paused slot still counts as feeding is open.
       A run-out the bridge does not recognise costs nothing but the mark: the new spool's assignment closes the
       old one's segment all the same, and one without a spool where its slot was seen empty (above).
+    - **The printer goes on from another slot by itself** ("AMS auto refill", wanted by the owner on 2026-12-20; to-do
+      `ams-auto-refill-bookings`; **seen in no recording yet**): the watch asks at every report of a printing
+      printer whether a slot feeds that is none of the print's (`switchedFeed`, from `in_use`), and takes it for a
+      stand-in only of a slot that is reported empty or has fed this print before (while a print begins, the spool of
+      the print before is still loaded); with several it is the one of the same filament ID and colour. Then the open segment closes as `runout` and
+      the next one keeps the print's slot as `slot` and names the feeding one in `fed_from`, with the spool assigned
+      there, and follows that slot's assignment from then on (`switchFeed`). It is decided by what feeds, never by
+      the printer's grouping (`stand_in_slots`, below) or its setting. A slot a person chose during a pause without a
+      run-out counts as a change of the spool. A slot that feeds another filament of the same print is no stand-in.
+    - **What the slot was set to** is kept with the segment (`setting`: filament ID, material, colour), since the
+      printer forgets it with the empty slot: it is what a new spool has to fit.
+    - **The answer to "was the spool empty?"** (`empty`) and when the print went on (`resumed_at`) are kept on the
+      segment the run-out ended (`answerRunout`, `noteResumed`), in the same JSON column: no migration.
     - **Kept through a restart:** every change is written to the record at once, in the savepoint of that write.
       The first look after a start compares the segments with the slots once more: a change the bridge did not see
       (it was down) is put at the progress it knew.
@@ -3020,6 +3042,36 @@ when they need it. Read the section of the area you change; keep it current in t
     on a print, names that print's job. For a job with a request the outbox keeps the order of `job_completed` before
     the `print_finished` of the same job: the app tells the request's owner from the job event and the admins from
     the notice, and an admin who owns the request hears it once (the app's rule).
+- The run-out of a running print (to-do `print-multi-spool-runout`, the owner's variant B of 2026-12-22): one answer
+  that the touch panel and the app show alike. **Built without the printer** (no recording holds a run-out); the steps
+  at the printer are in `docs/PRINTER_TESTS.md`.
+  - **`GET /api/runout`** (`{ runout: … | null }`, admin and panel; `src/shared/runout.ts`, `src/routes/runout.ts`):
+    the latest run-out of the open record, or `null`. `src/services/runout/rules.ts` is pure (`runoutOf`: the record,
+    the reading, the slots, the spool copy in; the view out), `service.ts` puts it together. It says which slot ran
+    out, when, at which percent and layer, whether the printer waits (`waiting`), whether a spool sits in the slot
+    (`slot_present`, `null` when the reports are not fresh), what the slot was set to, the spool and what the
+    inventory will have on it after the print (`left_g`: `takenByRunout` plans the finished print's bookings, so the
+    number is the one that will be booked), what the print goes on with (`next`; `by_itself` for a switch the printer
+    made), a spool nobody named (`choose_spool`), and the other slots with **the same filament ID** (`others`, the same
+    colour first). The same spool pushed in again ends it: the view is `null`.
+  - **The question** ("was the spool empty?", `question`) is asked at once and blocks nothing. It needs a known spool
+    and `APP_SEND_BOOKINGS`; without either an answer would lead nowhere. `PUT /api/runout/answer` (`{ id, empty }`,
+    admin and panel, strict) keeps it on the segment, changeable until the print ends, then 409; the `id` names the
+    record and the segment, so an answer never reaches a later run-out (409 as well). Whoever stands at the panel may
+    answer; in the app only admins have the bridge.
+  - **The resume waits** (`resume_blocked`, `requireResumable` in `POST /api/printer/resume`: 409 with the slot's name,
+    nothing sent) only while the bridge is certain that it could only pause again: the printer waits for the run-out,
+    a fresh report shows the slot empty, and no other slot holds the same filament in the same colour, from which the
+    printer might go on by itself. Never when the bridge does not know; the printer's own screen always works.
+    Nothing resumes by itself.
+  - **Another slot with a fitting spool** is named, without a button: how the printer goes on from it was never seen.
+    `stand_in_slots` of the snapshot tells what the printer itself says (`device.extruder.info[].filam_bak`, bit masks
+    of slots that back each other up, decoded by `decodeStandInSlots`; `docs/HARDWARE.md` of the main repository). No
+    rule decides by it yet.
+  - **The push** (`print_paused` with `cause` `filament_runout`) carries `runout`: slot, spool, percent, layer. The
+    display wakes on the pause as before.
+  - Tests: `test/runout/` (`rules`, `api`, and `entry`: the real process against the fake printer and app, from the
+    run-out to the bookings), `test/panel-runout.test.ts`.
 - Usage bookings (AP-34, to-do `usage-bookings-ap34`; built 2026-12-18 against the fake app; per segment since
   to-do `print-multi-spool-runout`): what a print took of each filament, for the spool that was in its slot while it
   was printed, by section 5 of the contract.
@@ -3079,12 +3131,18 @@ when they need it. Read the section of the area you change; keep it current in t
     | A moved to another slot at 20 % | 20 % to A, the rest without a spool |
     | a run-out of A at 62 %, A pushed in again | one booking for A, the whole amount |
     | a run-out of A at 62 %, then B; cancelled at 80 % | 62/80 of the cancelled amount to A (`segment.runout`), 18/80 to B |
+    | a run-out of A in A2 at 62 %, the printer goes on by itself from A4 with C | 62 % to A with slot A2, the rest to C with slot A4 |
     | the bridge restarts between the change and the end | the same: the segments are on the record |
 
   - **On the record** (`usage.bookings[]`): each booking with its `segment` – `from_percent`, `to_percent`,
     `from_layer` and `to_layer` when the split went by layers, and `runout` (its span ended because the slot's filament ran out, and another spool or none followed: this spool
-    may be empty). The mark is all there is of decision 2 so far: the question "Was the spool empty?" and what its
-    answer books are not built (to-do `print-multi-spool-runout`). The body sent to the app is unchanged.
+    may be empty), then with `ran_out`: when, at which percent and layer, when the print went on, from which other
+    slot, and the answer `empty`.
+  - **In the body** (`changeOf`; optional fields of the contract, section 5): `span` for a booking of a part of a print
+    and `runout` for the part a run-out ended, with how long the print waited (0: it went on by itself) and the
+    answer. `empty: true` makes the app take off what is left after the grams as well, in the same transaction; no
+    answer is a normal booking, and the app asks on. **`slot` is the slot that fed the part.** A whole print from one
+    spool is sent as before, without either field. An app that does not know them ignores them.
 
   - **The printed share** is the record's `progress_percent` (the printer's `mc_percent`, the highest seen) – the same
     share the job events send as `printed_share`. It follows the slicer's time estimate, not the filament: the start
