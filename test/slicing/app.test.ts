@@ -15,8 +15,13 @@ import { createJobFileStore } from '../../src/services/queue/files.ts';
 import { releasePreflightCheck } from '../../src/services/queue/intake.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { createAppSlicing, type AppSlicing } from '../../src/services/slicing/app.ts';
-import { createSlicingService, type SlicingService } from '../../src/services/slicing/service.ts';
+import {
+  ADMIN_FIRST_MS,
+  createSlicingService,
+  type SlicingService,
+} from '../../src/services/slicing/service.ts';
 import type { SlicingEndedData } from '../../src/shared/slicing-channel.ts';
+import type { SlicingNozzleState } from '../../src/shared/slicing.ts';
 import type { Spool } from '../../src/shared/spools.ts';
 import { capturingLogger } from '../helpers.ts';
 import { readyP2sSource } from '../upload-fixtures.ts';
@@ -34,6 +39,7 @@ import {
 
 const PROFILE = `server:${SERVER_PROFILE}`;
 const ID_A = '5b0f0a9e-6c1d-4b8e-9a51-0f2c3d4e5f60';
+const ID_C = '7d2f0a9e-6c1d-4b8e-9a51-0f2c3d4e5f62';
 const ID_B = '6c1f0a9e-6c1d-4b8e-9a51-0f2c3d4e5f61';
 
 let dirs: SlicingDirs;
@@ -47,6 +53,11 @@ let outbox: OutboxEntryInput[];
 let handlers: ChannelArea;
 let spools: Map<number, Spool>;
 let delayMs: number;
+let nozzle: SlicingNozzleState;
+/** What the service awaits before it has a row (`freshSpools`), and before it adds the job (the file's save). */
+let beforeRow: () => Promise<void>;
+let beforeJob: () => Promise<void>;
+let clock: () => Date;
 
 function setup(): void {
   const logs = capturingLogger();
@@ -60,6 +71,7 @@ function setup(): void {
     },
     now: () => '2026-12-20T10:05:00Z',
   });
+  const files = createJobFileStore(dirs.dataDir);
   const fake = createFakeApp();
   app = fake.controls;
   service = createSlicingService({
@@ -69,7 +81,15 @@ function setup(): void {
     runner: createMockSlicer({ ...dirs.slicer, delayMs }),
     models: fake.models,
     queue,
-    files: createJobFileStore(dirs.dataDir),
+    files: {
+      ...files,
+      saveNodeUpload: async (...args) => {
+        await beforeJob();
+        return files.saveNodeUpload(...args);
+      },
+    },
+    freshSpools: () => beforeRow(),
+    now: () => clock(),
     dataDir: dirs.dataDir,
     check: releasePreflightCheck(printer),
     slots: () => ({
@@ -81,7 +101,7 @@ function setup(): void {
       spools_synced_at: '2026-12-20T10:00:00Z',
     }),
     spool: (id) => spools.get(id) ?? null,
-    nozzle: () => ({ diameter_mm: 0.4, flow: 'standard', known: true }),
+    nozzle: () => nozzle,
   });
   void service.recover();
   const channel = (h: ChannelArea): Channel => {
@@ -122,6 +142,10 @@ beforeEach(() => {
   outbox = [];
   spools = new Map([[7, spool({ id: 7, material: 'PETG', color_hex: '#FF8800', filament_id: null })]]);
   delayMs = 0;
+  nozzle = { diameter_mm: 0.4, flow: 'standard', known: true };
+  beforeRow = async () => {};
+  beforeJob = async () => {};
+  clock = () => new Date();
   setup();
 });
 
@@ -348,6 +372,264 @@ describe('slicing through the app', () => {
     handlers.onMessage({ type: 'slicing.start', slicing_id: 'nope' });
     expect(sent).toEqual([]);
     expect(appSlicing.line()).toEqual([]);
+  });
+});
+
+/** A gate to hold the service at a point: `reached` once it stands there, `open` lets it on. */
+function gate() {
+  let open!: () => void;
+  let arrived = false;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return {
+    wait: () => {
+      arrived = true;
+      return opened;
+    },
+    reached: () => arrived,
+    open: () => open(),
+  };
+}
+
+const cancel = (id: string) => handlers.onMessage({ type: 'slicing.cancel', slicing_id: id });
+const discard = (id: string) => handlers.onMessage({ type: 'slicing.discard', slicing_id: id });
+const discarded = (id: string) => sent.some((m) => m.type === 'slicing.discarded' && m.slicing_id === id);
+const admin = () =>
+  service.start({
+    request_id: 12,
+    file_id: 1,
+    profile_id: PROFILE,
+    target: { kind: 'ams', unit: 0, slot: 0 },
+    orient: false,
+  });
+
+describe('a discard, whenever it comes', () => {
+  it('stops a slicing under way, and is confirmed once it has ended', async () => {
+    app.setDownloadsHang(true);
+    start(ID_A);
+    await until(() => service.findByAppId(ID_A)?.status === 'fetching', 'the run');
+    discard(ID_A);
+    expect(discarded(ID_A)).toBe(false);
+    await until(() => discarded(ID_A), 'the confirmation');
+    expect(service.findByAppId(ID_A)!.status).toBe('cancelled');
+    expect(endedOf(ID_A)).toMatchObject({ status: 'cancelled', job_id: null });
+    expect(queue.jobs()).toEqual([]);
+  });
+
+  it('deletes the job of one that was importing already, and never tells the app of a result', async () => {
+    const held = gate();
+    beforeJob = held.wait;
+    start(ID_A);
+    await until(held.reached, 'the import');
+    discard(ID_A);
+    expect(discarded(ID_A)).toBe(false);
+    held.open();
+    await until(() => discarded(ID_A), 'the confirmation');
+    await until(() => endedOf(ID_A) !== undefined, 'the end');
+    expect(queue.jobs()).toEqual([]);
+    expect(endedOf(ID_A)).toMatchObject({ status: 'cancelled', job_id: null, result: null });
+    expect(app.previews().size).toBe(0);
+  });
+
+  it('is confirmed for a waiting one, an ended one and one the bridge does not know', async () => {
+    app.setDownloadsHang(true);
+    start(ID_A);
+    start(ID_B);
+    discard(ID_B);
+    expect(discarded(ID_B)).toBe(true);
+    expect(appSlicing.line()).toEqual([]);
+    discard(ID_C);
+    expect(discarded(ID_C)).toBe(true);
+    cancel(ID_A);
+    await until(() => endedOf(ID_A) !== undefined, 'the end');
+    discard(ID_A);
+    expect(discarded(ID_A)).toBe(true);
+  });
+});
+
+describe('between the line and the row', () => {
+  it('a cancel is not lost', async () => {
+    const held = gate();
+    beforeRow = held.wait;
+    start(ID_A);
+    await until(held.reached, 'the beginning');
+    cancel(ID_A);
+    held.open();
+    await until(() => endedOf(ID_A) !== undefined, 'the end');
+    expect(endedOf(ID_A)!.status).toBe('cancelled');
+    expect(queue.jobs()).toEqual([]);
+  });
+
+  it('a discard is not lost', async () => {
+    const held = gate();
+    beforeRow = held.wait;
+    start(ID_A);
+    await until(held.reached, 'the beginning');
+    discard(ID_A);
+    held.open();
+    await until(() => discarded(ID_A), 'the confirmation');
+    expect(queue.jobs()).toEqual([]);
+  });
+
+  it('sync says waiting, and a repeated start changes nothing', async () => {
+    const held = gate();
+    beforeRow = held.wait;
+    start(ID_A);
+    await until(held.reached, 'the beginning');
+    sent = [];
+    handlers.onMessage({ type: 'slicing.sync', open: [ID_A] });
+    expect(states(ID_A)).toEqual(['waiting']);
+    start(ID_A);
+    expect(appSlicing.line()).toEqual([]);
+    held.open();
+    await until(() => endedOf(ID_A) !== undefined, 'the end');
+    await pause();
+    expect(ended().map((data) => data.status)).toEqual(['done']);
+  });
+});
+
+describe('one job per request and file, by the bridge’s own look', () => {
+  async function done(id: string, extra: Record<string, unknown> = {}): Promise<number> {
+    start(id, extra);
+    await until(() => endedOf(id) !== undefined, `the end of ${id}`);
+    expect(endedOf(id)!.status).toBe('done');
+    return endedOf(id)!.job_id!;
+  }
+  const release = (id: number) => db.run('UPDATE jobs SET on_hold = 0 WHERE id = ?', id);
+
+  it('replaces a job on hold the app did not name', async () => {
+    const first = await done(ID_A);
+    const second = await done(ID_B);
+    expect(queue.jobs().map((job) => job.id)).toEqual([second]);
+    expect(second).not.toBe(first);
+  });
+
+  it('replaces the job of an admin’s slicing of the same file', async () => {
+    const record = await admin();
+    await until(() => service.get(record.id).status === 'done', 'the admin’s');
+    const job = await done(ID_A);
+    expect(queue.jobs().map((entry) => entry.id)).toEqual([job]);
+  });
+
+  it('refuses beside a released job the app did not name', async () => {
+    const first = await done(ID_A);
+    release(first);
+    start(ID_B);
+    await until(() => endedOf(ID_B) !== undefined, 'the refusal');
+    expect(endedOf(ID_B)).toMatchObject({ status: 'failed', error: { code: 'already_released' } });
+    expect(queue.jobs().map((job) => job.id)).toEqual([first]);
+  });
+
+  it('refuses in the import when the earlier job was released while the new slicing ran', async () => {
+    const first = await done(ID_A);
+    const held = gate();
+    beforeJob = held.wait;
+    start(ID_B, { replaces_job_id: first });
+    await until(held.reached, 'the import');
+    release(first);
+    held.open();
+    await until(() => endedOf(ID_B) !== undefined, 'the refusal');
+    expect(endedOf(ID_B)).toMatchObject({
+      status: 'failed',
+      job_id: null,
+      error: { code: 'already_released' },
+    });
+    expect(queue.jobs().map((job) => job.id)).toEqual([first]);
+  });
+
+  it('slices again once the earlier job has ended, and leaves other files alone', async () => {
+    const first = await done(ID_A);
+    db.run("UPDATE jobs SET status = 'COMPLETED', on_hold = 0, queue_position = NULL WHERE id = ?", first);
+    const second = await done(ID_B);
+    expect(
+      queue
+        .jobs()
+        .map((job) => job.id)
+        .sort(),
+    ).toEqual([first, second].sort());
+  });
+});
+
+describe('texts for the app', () => {
+  it('cuts the final text of long warnings, and the event to what one call may carry', async () => {
+    start(ID_A);
+    await until(() => endedOf(ID_A) !== undefined, 'the end');
+    const record = service.findByAppId(ID_A)!;
+    // The same end once more, now with OrcaSlicer's longest text (as after a restart: not reported yet).
+    db.run(
+      'UPDATE slicings SET reported_at = NULL, warnings_json = ? WHERE id = ?',
+      JSON.stringify(
+        Array.from({ length: 30 }, () => ({ code: 'slicer_warning', detail: 'ü'.repeat(2500) })),
+      ),
+      record.id,
+    );
+    outbox = [];
+    appSlicing.close();
+    setup();
+    await until(() => endedOf(ID_A) !== undefined, 'the end once more');
+    const [warning] = endedOf(ID_A)!.warnings;
+    expect(warning!.message.en).toHaveLength(500);
+    expect(warning!.message.de).toHaveLength(500);
+    expect(warning!.detail).toHaveLength(1000);
+    expect(Buffer.byteLength(JSON.stringify(outbox[0]!.payload))).toBeLessThan(64 * 1024);
+  });
+});
+
+describe('an admin beside the line', () => {
+  it('goes before the next waiting one after a refused start', async () => {
+    const held = gate();
+    beforeJob = held.wait;
+    start(ID_A);
+    start(ID_B);
+    await until(held.reached, 'the first');
+    await expect(admin()).rejects.toMatchObject({ status: 409 });
+    beforeJob = async () => {};
+    held.open();
+    await until(() => endedOf(ID_A) !== undefined && !service.busy(), 'the end of the first');
+    await pause();
+    await pause();
+    // The line holds back for the admin …
+    expect(appSlicing.line()).toEqual([ID_B]);
+    const record = await admin();
+    expect(record.origin).toBe('admin');
+    // … and goes on after them.
+    await until(() => endedOf(ID_B) !== undefined, 'the second');
+    const order = service.list().slicings.map((entry) => entry.appSlicingId ?? 'admin');
+    expect(order).toEqual([ID_B, 'admin', ID_A]);
+  });
+
+  it('holds the line back for a while only', async () => {
+    const held = gate();
+    beforeJob = held.wait;
+    start(ID_A);
+    start(ID_B);
+    await until(held.reached, 'the first');
+    await expect(admin()).rejects.toMatchObject({ status: 409 });
+    beforeJob = async () => {};
+    held.open();
+    await until(() => endedOf(ID_A) !== undefined && !service.busy(), 'the end of the first');
+    await pause();
+    await pause();
+    expect(appSlicing.line()).toEqual([ID_B]);
+    clock = () => new Date(Date.now() + ADMIN_FIRST_MS + 1000);
+    await until(() => endedOf(ID_B) !== undefined, 'the second');
+  });
+});
+
+describe('the catalog', () => {
+  const catalogs = () => sent.filter((m) => m.type === 'slicing.catalog');
+
+  it('goes out at once after a change of the plate type or the nozzle', async () => {
+    queue.setPlateType(null);
+    nozzle = { diameter_mm: null, flow: null, known: false } as SlicingNozzleState;
+    handlers.onOpen();
+    await until(() => catalogs().length === 1, 'the first');
+    expect(catalogs()[0]).toMatchObject({ available: false, reason: 'nozzle_unknown' });
+    nozzle = { diameter_mm: 0.4, flow: 'standard', known: true };
+    await until(() => catalogs().length === 2, 'the nozzle');
+    expect(catalogs()[1]).toMatchObject({ available: false, reason: 'plate_unknown' });
+    queue.setPlateType('textured_plate');
+    await until(() => catalogs().length === 3, 'the plate type');
+    expect(catalogs()[2]).toMatchObject({ available: true });
   });
 });
 

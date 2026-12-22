@@ -375,7 +375,7 @@ export const en = {
     off: 'This bridge has no slicer set up (SLICER_ENABLED).',
     notFound: 'There is no such slicing.',
     noPreview: 'This slicing has no preview.',
-    busy: 'Another model is being sliced right now. Wait until it is done, or cancel it.',
+    busy: 'Another model is being sliced right now. Wait until it is done, or cancel it. Your start then goes before the slicings that wait.',
     noMachinePreset: (diameter: string, highFlow: boolean) =>
       `The server has no printer preset for the P2S with the ${diameter} mm ${highFlow ? 'high-flow ' : ''}nozzle, so nothing can be sliced for it.`,
     nozzleUnknown:

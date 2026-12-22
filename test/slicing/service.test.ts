@@ -1729,6 +1729,33 @@ describe('a start of the bridge', () => {
   });
 });
 
+describe('a power cut during the import', () => {
+  it('leaves the job and its slicing together: done, without a preview', async () => {
+    let cutOff!: () => void;
+    const standing = new Promise<void>((resolve) => (cutOff = resolve));
+    // The job is in the queue; the preview, the last step, never comes: here the power goes.
+    const first = create({ preview: () => new Promise<never>(() => cutOff()) });
+    const begun = await first.start(START);
+    await standing;
+    expect(first.get(begun.id).status).toBe('importing');
+    const [job] = queue.jobs();
+    expect(first.get(begun.id).importedJobId).toBe(job!.id);
+
+    const next = create();
+    await next.recover();
+
+    expect(next.get(begun.id)).toMatchObject({
+      status: 'done',
+      jobId: job!.id,
+      error: null,
+      previewPath: null,
+      warnings: [{ code: 'no_preview' }],
+      result: { print_time_seconds: job!.estimatedTimeSeconds, filament_grams: job!.weightGrams },
+    });
+    await next.close();
+  });
+});
+
 describe('the slicings the bridge keeps', () => {
   it('lists the newest first, all or of one request, and names the one under way', async () => {
     const first = await sliced();
@@ -1747,15 +1774,19 @@ describe('the slicings the bridge keeps', () => {
     expect(service.list({ requestId: 13 }).activeId).toBeNull();
   });
 
-  it(`are the ${SLICINGS_KEPT} latest ended ones: older rows go with their previews, their jobs stay`, async () => {
+  it(`are the ${SLICINGS_KEPT} latest ended ones and those whose job still waits: older previews go`, async () => {
     const oldest = await sliced();
     for (let count = 0; count < SLICINGS_KEPT; count += 1) await sliced({ file_id: 4 });
 
-    // The rows go once the last slicing has tidied up after itself.
-    await expect.poll(() => service.list().slicings.length).toBe(SLICINGS_KEPT);
-    expect(() => service.get(oldest.id)).toThrow(AppError);
+    // Its preview goes once the last slicing has tidied up; its row stays, for it ties the job to the model.
+    await expect.poll(() => service.get(oldest.id).previewPath).toBeNull();
     expect(existsSync(join(dirs.dataDir, oldest.previewPath!))).toBe(false);
     expect(queue.job(oldest.jobId!).status).toBe('QUEUED');
+
+    // Once the job is gone the row goes as well.
+    queue.remove(oldest.jobId!);
+    await sliced({ file_id: 4 });
+    await expect.poll(() => service.list().slicings.some((record) => record.id === oldest.id)).toBe(false);
   });
 
   it('know when the job of a slicing was deleted', async () => {

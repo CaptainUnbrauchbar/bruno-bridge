@@ -4,12 +4,17 @@
 // A person who may slice their own request asks through the app; the app's Durable Object sends `slicing.start`.
 // Such a slicing waits in a short line here (in memory: after a restart the app starts again what never began,
 // `slicing.sync`), and begins whenever no slicing runs – an admin's slicing in the slicing view never waits behind
-// the line, only behind the one that runs. It is the admin's slicing with a spool or a material in place of a slot
+// the line, only behind the one that runs: once it was refused for one of the line, the line holds back for it
+// (`SlicingService.adminFirst`). It is the admin's slicing with a spool or a material in place of a slot
 // and the server's presets only (`SlicingService.begin`); its job waits on hold for an admin to release it.
 //
 // Every slicing that ends – through the app or the admin's – becomes a `slicing_ended` in the outbox (the app pushes
 // it), after the preview of one through the app was uploaded. Its row notes when (`reported_at`), so that one a
 // restart cut off between the end and the outbox is written at the next start.
+//
+// A slicing between the line and its row is `beginning`: cancel, discard, sync and a repeated start all see it. A
+// discard ends whatever there is of a slicing – waiting, running or its job on hold – and is then confirmed
+// (`slicing.discarded`); one that comes while the result is imported takes effect the moment the job is there.
 
 import { randomUUID } from 'node:crypto';
 import type { AppModels } from '../../adapters/app/client.ts';
@@ -20,6 +25,7 @@ import { API_MESSAGES } from '../../shared/i18n/api/index.ts';
 import { isActiveSlicing, type SlicingErrorCode } from '../../shared/slicing.ts';
 import {
   SLICING_ENDED_EVENT,
+  SLICING_ENDED_MAX,
   SLICING_ENDED_TTL_MS,
   SLICING_LINE_MAX,
   SlicingAppMessageSchema,
@@ -37,10 +43,10 @@ import { errorText, warningText } from './serialize.ts';
 import { refusalCodeOf, type SlicingService } from './service.ts';
 import type { SlicingRecord, StoredError } from './store.ts';
 
-/** How often the catalog is looked at for a change. */
+/** How often the catalog is read anew for a change of the presets. */
 export const CATALOG_EVERY_MS = 30_000;
-/** At most so long of a detail goes into the event. */
-const DETAIL_MAX = 2000;
+/** How often the nozzle and the plate type are looked at (in memory), and the line for its next. */
+export const TICK_MS = 1000;
 
 export type AppSlicingDeps = {
   log: Logger;
@@ -61,20 +67,30 @@ export type AppSlicing = {
 
 type Waiting = { message: SlicingStartMessage; since: string };
 
-const both = (text: (m: (typeof API_MESSAGES)['en']) => string): BothLanguages => ({
-  en: text(API_MESSAGES.en),
-  de: text(API_MESSAGES.de),
-});
+const cut = <T extends string | null>(text: T, max: number) =>
+  (text === null ? text : text.slice(0, max)) as T;
 
-const cut = (text: string | null) => (text === null ? null : text.slice(0, DETAIL_MAX));
+const both = (text: (m: (typeof API_MESSAGES)['en']) => string): BothLanguages => ({
+  en: cut(text(API_MESSAGES.en), SLICING_ENDED_MAX.message),
+  de: cut(text(API_MESSAGES.de), SLICING_ENDED_MAX.message),
+});
 
 export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
   const { log, slicing, outbox, previews } = deps;
   const now = deps.now ?? (() => new Date());
   const line: Waiting[] = [];
   const finishing = new Set<string>();
+  /** Slicings under way whose result is no longer wanted: discarded the moment they end. */
+  const discarding = new Set<string>();
+  /** Taken from the line, without a row yet; `stop`: what was asked of it meanwhile. */
+  let beginning: (Waiting & { stop: 'cancel' | 'discard' | null }) | null = null;
   let lastCatalog: string | null = null;
-  let catalogTimer: NodeJS.Timeout | null = null;
+  let lastKey: string | null = null;
+  /** Whether the last catalog said that a slicing can start. */
+  let available = false;
+  let catalogRun: Promise<void> | null = null;
+  let catalogAgain = false;
+  let timers: NodeJS.Timeout[] = [];
   let pumping = false;
   let closed = false;
 
@@ -82,7 +98,7 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
     ? deps.channel({
         onOpen() {
           lastCatalog = null;
-          void sendCatalog();
+          sendCatalog();
         },
         onClose() {},
         onMessage: (message) => onMessage(message),
@@ -93,10 +109,26 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
     channel?.send(message);
   }
 
-  async function sendCatalog(): Promise<void> {
+  /** One at a time, so that an older reading never arrives after a newer one. */
+  function sendCatalog(): void {
+    if (catalogRun) {
+      catalogAgain = true;
+      return;
+    }
+    catalogRun = readCatalog().finally(() => {
+      catalogRun = null;
+      if (!catalogAgain || closed) return;
+      catalogAgain = false;
+      sendCatalog();
+    });
+  }
+
+  async function readCatalog(): Promise<void> {
     if (!channel?.connected()) return;
     try {
+      lastKey = slicing.catalogKey();
       const catalog: SlicingCatalogMessage = { type: 'slicing.catalog', ...(await slicing.catalog()) };
+      available = catalog.available;
       const text = JSON.stringify(catalog);
       if (text === lastCatalog) return;
       if (channel.send(catalog)) lastCatalog = text;
@@ -105,18 +137,21 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
     }
   }
 
+  function sendWaiting(entry: Waiting, position: number): void {
+    send({
+      type: 'slicing.state',
+      slicing_id: entry.message.slicing_id,
+      status: 'waiting',
+      position,
+      status_since: entry.since,
+      fetched_bytes: null,
+      total_bytes: null,
+    });
+  }
+
   function sendLine(): void {
-    line.forEach((entry, index) =>
-      send({
-        type: 'slicing.state',
-        slicing_id: entry.message.slicing_id,
-        status: 'waiting',
-        position: index + 1,
-        status_since: entry.since,
-        fetched_bytes: null,
-        total_bytes: null,
-      }),
-    );
+    if (beginning && !slicing.findByAppId(beginning.message.slicing_id)) sendWaiting(beginning, 1);
+    line.forEach((entry, index) => sendWaiting(entry, index + 1));
   }
 
   function sendRecord(record: SlicingRecord): void {
@@ -210,13 +245,22 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
     });
   }
 
-  /** Uploads the preview of a slicing through the app (when it has one) and writes its end into the outbox. */
-  async function finish(record: SlicingRecord): Promise<void> {
+  /**
+   * Uploads the preview of a slicing through the app (when it has one) and writes its end into the outbox. One whose
+   * result was discarded while it ran has `cancelled` for the app, however far it came.
+   */
+  async function finish(record: SlicingRecord, unwanted = false): Promise<void> {
     if (finishing.has(record.id) || record.reportedAt !== null || isActiveSlicing(record.status)) return;
     finishing.add(record.id);
     try {
       let preview = false;
-      if (record.origin === 'app' && record.appSlicingId && record.status === 'done' && record.previewPath) {
+      if (
+        !unwanted &&
+        record.origin === 'app' &&
+        record.appSlicingId &&
+        record.status === 'done' &&
+        record.previewPath
+      ) {
         try {
           const file = await slicing.preview(record.id);
           if (!previews) throw new Error('no app access');
@@ -227,7 +271,8 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
         }
       }
       const { params, error } = record;
-      const status = record.status as SlicingEndedData['status'];
+      const dropped = unwanted && record.status === 'done';
+      const status = dropped ? 'cancelled' : (record.status as SlicingEndedData['status']);
       enqueue(
         {
           slicing_id: record.id,
@@ -235,29 +280,33 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
           origin: record.origin,
           request_id: record.requestId,
           file_id: record.fileId,
-          filename: record.filename,
+          filename: cut(record.filename, SLICING_ENDED_MAX.filename),
           status,
           error: error
-            ? { code: error.code, message: both((m) => errorText(error, m)), detail: cut(error.detail) }
+            ? {
+                code: error.code,
+                message: both((m) => errorText(error, m)),
+                detail: cut(error.detail, SLICING_ENDED_MAX.detail),
+              }
             : null,
-          warnings: record.warnings.slice(0, 20).map((warning) => ({
+          warnings: record.warnings.slice(0, SLICING_ENDED_MAX.warnings).map((warning) => ({
             code: warning.code,
             message: both((m) => warningText(warning, m)),
-            detail: cut(warning.detail),
+            detail: cut(warning.detail, SLICING_ENDED_MAX.warningDetail),
           })),
-          result: record.result ? { ...record.result, preview } : null,
+          result: record.result && !dropped ? { ...record.result, preview } : null,
           profile: params.profile.id ? params.profile : null,
           filament: params.filament
             ? {
-                preset: params.filament.preset,
-                material: params.filament.material,
+                preset: cut(params.filament.preset, SLICING_ENDED_MAX.preset),
+                material: cut(params.filament.material, SLICING_ENDED_MAX.material),
                 color_hex: params.filament.color_hex,
                 spool_id: params.spoolId,
               }
             : null,
           nozzle: params.nozzle ?? null,
           plate_type: params.plateType,
-          job_id: record.jobId,
+          job_id: dropped ? null : record.jobId,
         },
         record.endedAt ?? isoNow(now()),
       );
@@ -272,10 +321,14 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
   async function pump(): Promise<void> {
     if (pumping || closed) return;
     pumping = true;
+    let moved = false;
     try {
-      while (!closed && line.length > 0 && !slicing.busy()) {
+      while (!closed && line.length > 0 && !slicing.busy() && !slicing.adminFirst()) {
         const next = line.shift()!;
         const m = next.message;
+        const entry: NonNullable<typeof beginning> = { ...next, stop: null };
+        beginning = entry;
+        moved = true;
         try {
           await slicing.begin({
             requestId: m.request_id,
@@ -292,7 +345,19 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
             appSlicingId: m.slicing_id,
             requestedBy: m.user_id,
           });
+          beginning = null;
+          if (entry.stop === 'cancel') cancel(m.slicing_id);
+          if (entry.stop === 'discard') discard(m.slicing_id);
         } catch (error) {
+          beginning = null;
+          if (entry.stop === 'cancel') {
+            endWaiting(m, 'cancelled');
+            continue;
+          }
+          if (entry.stop === 'discard') {
+            discard(m.slicing_id);
+            continue;
+          }
           const code = refusalCodeOf(error);
           // Another slicing began meanwhile (the admin's): this one waits for it, first in the line.
           if (code === 'busy') {
@@ -305,8 +370,57 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
       }
     } finally {
       pumping = false;
-      sendLine();
+      if (moved) sendLine();
     }
+  }
+
+  const stopRun = (record: SlicingRecord) =>
+    slicing.cancel(record.id).catch((err: unknown) => {
+      log.warn('A slicing through the app could not be cancelled', { slicing: record.id, err });
+    });
+
+  /** Cancels a slicing that waits, begins or runs; one that imports becomes its job. */
+  function cancel(id: string): void {
+    const index = line.findIndex((entry) => entry.message.slicing_id === id);
+    if (index >= 0) {
+      const [entry] = line.splice(index, 1);
+      endWaiting(entry!.message, 'cancelled');
+      sendLine();
+      return;
+    }
+    const record = slicing.findByAppId(id);
+    if (record) {
+      if (isActiveSlicing(record.status) && record.status !== 'importing') void stopRun(record);
+      return;
+    }
+    if (beginning?.message.slicing_id === id) beginning.stop ??= 'cancel';
+  }
+
+  const confirmDiscard = (id: string) => send({ type: 'slicing.discarded', slicing_id: id });
+
+  /** Ends whatever there is of a slicing nobody wants any more, and confirms it once that is so. */
+  function discard(id: string): void {
+    const index = line.findIndex((entry) => entry.message.slicing_id === id);
+    if (index >= 0) {
+      line.splice(index, 1);
+      confirmDiscard(id);
+      sendLine();
+      return;
+    }
+    const record = slicing.findByAppId(id);
+    if (!record) {
+      if (beginning?.message.slicing_id === id) beginning.stop = 'discard';
+      else confirmDiscard(id);
+      return;
+    }
+    if (isActiveSlicing(record.status)) {
+      // Its end (below) deletes the job, should it have one by then.
+      discarding.add(id);
+      if (record.status !== 'importing') void stopRun(record);
+      return;
+    }
+    slicing.discardResult(id);
+    confirmDiscard(id);
   }
 
   function onMessage(raw: Record<string, unknown>): void {
@@ -323,6 +437,7 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
         if (line.some((entry) => entry.message.slicing_id === id)) return sendLine();
         const known = slicing.findByAppId(id);
         if (known) return sendRecord(known);
+        if (beginning?.message.slicing_id === id) return sendLine();
         if (line.length >= SLICING_LINE_MAX) return endWaiting(message, 'failed', 'queue_full');
         line.push({ message, since: isoNow(now()) });
         log.info('A slicing through the app waits', { app_slicing: id, request_id: message.request_id });
@@ -330,38 +445,16 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
         void pump();
         return;
       }
-      case 'slicing.cancel': {
-        const index = line.findIndex((entry) => entry.message.slicing_id === message.slicing_id);
-        if (index >= 0) {
-          const [entry] = line.splice(index, 1);
-          endWaiting(entry!.message, 'cancelled');
-          sendLine();
-          return;
-        }
-        const record = slicing.findByAppId(message.slicing_id);
-        if (record && isActiveSlicing(record.status) && record.status !== 'importing') {
-          slicing.cancel(record.id).catch((err: unknown) => {
-            log.warn('A slicing through the app could not be cancelled', { slicing: record.id, err });
-          });
-        }
-        return;
-      }
-      case 'slicing.discard': {
-        const index = line.findIndex((entry) => entry.message.slicing_id === message.slicing_id);
-        if (index >= 0) {
-          line.splice(index, 1);
-          sendLine();
-          return;
-        }
-        slicing.discardResult(message.slicing_id);
-        return;
-      }
+      case 'slicing.cancel':
+        return cancel(message.slicing_id);
+      case 'slicing.discard':
+        return discard(message.slicing_id);
       case 'slicing.sync': {
         for (const id of message.open) {
           if (line.some((entry) => entry.message.slicing_id === id)) continue;
           const record = slicing.findByAppId(id);
           if (record) sendRecord(record);
-          else sendUnknown(id);
+          else if (beginning?.message.slicing_id !== id) sendUnknown(id);
         }
         sendLine();
         return;
@@ -372,7 +465,11 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
   const unsubscribe = slicing.subscribe((record) => {
     if (record.origin === 'app') sendRecord(record);
     if (!isActiveSlicing(record.status)) {
-      void finish(record);
+      const id = record.appSlicingId;
+      const unwanted = id !== null && discarding.delete(id);
+      if (unwanted) slicing.discardResult(id);
+      void finish(record, unwanted);
+      if (unwanted) confirmDiscard(id);
       // The slicer is free: the next of the line, once the run has let go of it.
       setTimeout(() => void pump(), 0).unref();
     }
@@ -384,16 +481,21 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
       void slicing.recover().then(() => {
         for (const record of slicing.unreported()) void finish(record);
       });
-      catalogTimer = setInterval(() => {
-        void sendCatalog();
-        void pump();
-      }, CATALOG_EVERY_MS);
-      catalogTimer.unref();
+      timers = [
+        setInterval(() => sendCatalog(), CATALOG_EVERY_MS),
+        setInterval(() => {
+          // The nozzle is known a moment after the start of the bridge, and a plate type is set in between: nobody
+          // waits for the next full look. While nothing can be sliced, the presets are read as often too.
+          if (channel?.connected() && (!available || slicing.catalogKey() !== lastKey)) sendCatalog();
+          void pump();
+        }, TICK_MS),
+      ];
+      for (const timer of timers) timer.unref();
     },
     close() {
       closed = true;
-      if (catalogTimer) clearInterval(catalogTimer);
-      catalogTimer = null;
+      for (const timer of timers) clearInterval(timer);
+      timers = [];
       unsubscribe();
     },
     line: () => line.map((entry) => entry.message.slicing_id),

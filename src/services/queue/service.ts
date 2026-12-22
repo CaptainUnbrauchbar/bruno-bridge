@@ -135,6 +135,14 @@ export type Replacement =
   /** It stays, for this reason; `gone`: there is no such job any more, so there was nothing to replace. */
   | { replaced: false; reason: 'gone' | ReplacementKept };
 
+/** What else happens inside the transaction of `addReplacing`: what throws there undoes all of it. */
+export type AddReplacingOptions = {
+  /** Called for a job that stays (not for one that is gone): a caller that wants no second job beside it throws. */
+  onKept?: (reason: ReplacementKept) => void;
+  /** Called with the job added, to store what belongs together with it. */
+  onAdded?: (job: JobRecord) => void;
+};
+
 export type QueueService = {
   // What is there
   /** The jobs in the order of `listJobs`; with `ended`, only that many of the ended ones, the latest. */
@@ -170,9 +178,14 @@ export type QueueService = {
    * slicing the same model again. Only a job that still waits on hold and belongs to the new job's request goes: one
    * that was released or started meanwhile, has ended, or is of another request (or of none) stays, and the new job
    * simply joins the queue. The new job takes the place of the one it replaces. Never refuses for the old job's
-   * sake; nothing is released or started.
+   * sake; nothing is released or started. Several ids replace several jobs (`replacements`, in their order;
+   * `replacement` is the first one's), none adds the job as `add` does.
    */
-  addReplacing(job: NewJob, replacesId: number): { job: JobRecord; replacement: Replacement };
+  addReplacing(
+    job: NewJob,
+    replaces: number | readonly number[],
+    options?: AddReplacingOptions,
+  ): { job: JobRecord; replacement: Replacement; replacements: Replacement[] };
   /**
    * Releases a queued job whose pre-flight passed. With `check` the pre-flight runs again first and its result is
    * kept whatever comes of the release: a job that is now blocked, or whose filament mapping changed, is refused
@@ -719,7 +732,7 @@ export function createQueueService({
         ),
       ),
 
-    addReplacing: (job, replacesId) =>
+    addReplacing: (job, replaces, { onKept, onAdded } = {}) =>
       db.transaction(() => {
         const added = insertJob(
           db,
@@ -733,34 +746,48 @@ export function createQueueService({
           },
           now(),
         );
-        const old = findJob(db, replacesId, corrupt);
-        if (!old || old.id === added.id)
-          return { job: added, replacement: { replaced: false, reason: 'gone' } };
         // Decided here, in the transaction that adds the new job: what a person did to the old one a moment ago
         // (a release at the panel) is seen, and nothing can come between this look and the delete.
-        const kept: ReplacementKept | null = isFinal(old.status)
-          ? 'ended'
-          : old.status !== 'QUEUED'
-            ? 'started'
-            : !old.onHold
-              ? 'released'
-              : old.requestId === null || old.requestId !== added.requestId
-                ? 'other_request'
-                : null;
-        if (kept !== null) return { job: added, replacement: { replaced: false, reason: kept } };
-        allowed(canDelete(core(old)));
-        // The new job takes the place of the one it replaces.
-        const order = listQueuedJobs(db, corrupt)
-          .map((queued) => queued.id)
-          .filter((id) => id !== added.id);
-        deleteJob(db, old.id);
-        jobDeleted(old);
-        setQueueOrder(
-          db,
-          order.flatMap((id) => (id === old.id ? [added.id] : [id])),
-        );
-        log.info('Job replaced by a newly sliced one', { job: old.id, replaced_by: added.id });
-        return { job: mustFind(added.id), replacement: { replaced: true, job: old } };
+        let placed = false;
+        const replaceOne = (id: number): Replacement => {
+          const old = findJob(db, id, corrupt);
+          if (!old || old.id === added.id) return { replaced: false, reason: 'gone' };
+          const kept: ReplacementKept | null = isFinal(old.status)
+            ? 'ended'
+            : old.status !== 'QUEUED'
+              ? 'started'
+              : !old.onHold
+                ? 'released'
+                : old.requestId === null || old.requestId !== added.requestId
+                  ? 'other_request'
+                  : null;
+          if (kept !== null) {
+            onKept?.(kept);
+            return { replaced: false, reason: kept };
+          }
+          allowed(canDelete(core(old)));
+          // The new job takes the place of the (first) one it replaces.
+          const order = listQueuedJobs(db, corrupt).map((queued) => queued.id);
+          deleteJob(db, old.id);
+          jobDeleted(old);
+          setQueueOrder(
+            db,
+            placed
+              ? order.filter((id) => id !== old.id)
+              : order.filter((id) => id !== added.id).map((id) => (id === old.id ? added.id : id)),
+          );
+          placed = true;
+          log.info('Job replaced by a newly sliced one', { job: old.id, replaced_by: added.id });
+          return { replaced: true, job: old };
+        };
+        const replacements = (typeof replaces === 'number' ? [replaces] : replaces).map(replaceOne);
+        const result = mustFind(added.id);
+        onAdded?.(result);
+        return {
+          job: result,
+          replacement: replacements[0] ?? { replaced: false, reason: 'gone' },
+          replacements,
+        };
       }),
 
     release: (id: number, check?: PreflightCheck, seen?: string, options: ReleaseOptions = {}) => {

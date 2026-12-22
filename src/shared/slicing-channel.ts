@@ -14,6 +14,19 @@ export const SLICING_LINE_MAX = 8;
 export const SLICING_SYNC_MAX = 50;
 /** How long an ended slicing is worth telling the app (`expires_at` of `slicing_ended`). */
 export const SLICING_ENDED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * The longest texts the app takes in `slicing_ended`; the bridge cuts what is longer. The app takes at most 64 KiB per
+ * call as well, so the warnings are fewer and their details shorter than it would allow for each.
+ */
+export const SLICING_ENDED_MAX = {
+  message: 500,
+  detail: 2000,
+  warnings: 10,
+  warningDetail: 1000,
+  filename: 255,
+  preset: 300,
+  material: 50,
+} as const;
 /** The event type of an ended slicing. */
 export const SLICING_ENDED_EVENT = 'slicing_ended';
 
@@ -84,7 +97,13 @@ export type SlicingCatalogMessage = {
   }[];
 };
 
-export type SlicingBridgeMessage = SlicingStateMessage | SlicingCatalogMessage;
+/**
+ * The answer to every `slicing.discard`, once nothing of the slicing runs any more and its job, if it waited on hold,
+ * is deleted. The app repeats a discard after every `hello` until it has this.
+ */
+export type SlicingDiscardedMessage = { type: 'slicing.discarded'; slicing_id: string };
+
+export type SlicingBridgeMessage = SlicingStateMessage | SlicingCatalogMessage | SlicingDiscardedMessage;
 
 /** A text in both languages of the app. */
 export type BothLanguages = { en: string; de: string };

@@ -196,6 +196,35 @@ describe('adding a job that replaces another', () => {
     expect(queue.jobs()).toHaveLength(5);
   });
 
+  it('replaces several jobs by one, in the place of the first', () => {
+    const one = held('one');
+    held('between', 6);
+    const two = held('two');
+
+    const { replacements } = queue.addReplacing({ ...file('new'), requestId: 5 }, [one.id, two.id]);
+
+    expect(replacements.map((entry) => entry.replaced)).toEqual([true, true]);
+    expect(order()).toEqual(['1:new', '2:between']);
+  });
+
+  it('undoes everything when the caller wants no second job beside one that stays', () => {
+    const one = held('one');
+    const released = held('released');
+    queue.setPreflight(released.id, 'passed');
+    queue.release(released.id);
+    const before = order();
+
+    expect(() =>
+      queue.addReplacing({ ...file('new'), requestId: 5 }, [one.id, released.id], {
+        onKept: (reason) => {
+          throw new Error(reason);
+        },
+      }),
+    ).toThrow('released');
+
+    expect(order()).toEqual(before);
+  });
+
   it('adds the job when there is no such job to replace, and never deletes itself', () => {
     const { job, replacement } = queue.addReplacing({ ...file('new'), requestId: 5 }, 99);
 

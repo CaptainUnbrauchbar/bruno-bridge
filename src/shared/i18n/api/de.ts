@@ -395,7 +395,7 @@ export const de = {
     off: 'Auf dieser Bridge ist kein Slicer eingerichtet (SLICER_ENABLED).',
     notFound: 'Diesen Slicing-Vorgang gibt es nicht.',
     noPreview: 'Zu diesem Slicing-Vorgang gibt es keine Vorschau.',
-    busy: 'Gerade wird ein anderes Modell geslict. Warte, bis es fertig ist, oder brich es ab.',
+    busy: 'Gerade wird ein anderes Modell geslict. Warte, bis es fertig ist, oder brich es ab. Dein Start kommt dann vor den wartenden Slicing-Vorgängen.',
     noMachinePreset: (diameter: string, highFlow: boolean) =>
       `Auf dem Server fehlt das Druckerprofil für den P2S mit der ${diameter.replace('.', ',')}-mm-${highFlow ? 'High-Flow-' : ''}Düse, deshalb kann dafür nichts geslict werden.`,
     nozzleUnknown:
