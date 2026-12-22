@@ -251,6 +251,15 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
     // The hardened steel standard nozzle the P2S comes with, as it reports it.
     nozzle_type: 'HS01',
     nozzle_flow: 'standard',
+    // The pause of the camera checks is off, so that the app has its note to show.
+    camera_checks: {
+      spaghetti_detector: true,
+      print_halt: false,
+      halt_print_sensitivity: 'medium',
+      printing_monitor: true,
+      first_layer_inspector: true,
+      buildplate_marker_detector: true,
+    },
     ...activity(state, at, nozzle),
   };
 }

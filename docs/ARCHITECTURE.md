@@ -214,7 +214,13 @@ when they need it. Read the section of the area you change; keep it current in t
   now always `name: unknown` with the code ("Unknown mode (1)"): the P2S sent 1 in every recorded report, idle and
   printing alike, so the recordings cannot confirm ha-bambulab's names (0 cooling, 1 heating). The names are ready
   in `model.ts` and are switched on once someone has read the mode on the printer's screen while the snapshot shows
-  1 (to-do `snapshot-fans-airduct-recording`). `update` – `{ running, module }`, the **firmware update** of the printer
+  1 (to-do `snapshot-fans-airduct-recording`). `camera_checks` – `{ spaghetti_detector, print_halt,
+  halt_print_sensitivity, printing_monitor, first_layer_inspector, buildplate_marker_detector }`, the switches of the
+  printer's own **camera checks** as `print.xcam` names them (`decodeCameraChecks`, AP-48), each `null` when the report
+  leaves it out and the whole `null` for a printer that reports none; all on and `medium` in every recording. Read
+  only: the bridge never sends `xcam_control_set`, the switches are changed at the printer's screen; the app warns when
+  the spaghetti detector or its pause is off. `xcam.cfg` is not decoded until docs/DETECTION_TESTS.md, test 1, says what
+  its bits mean. `update` – `{ running, module }`, the **firmware update** of the printer
   or an AMS from `print.upgrade_state` (`decodeUpdate` in `model.ts`; added for the plug's safety, below): `running` is
   true while `dis_state` is 2 or `status` is set and none of `IDLE`, `*_SUCCESS` or a name with `FAIL` in it –
   `DOWNLOADING`, `FLASHING`, `UPGRADE_REQUEST`, anything unseen: unsure counts as running –, false when it says so, `null`
