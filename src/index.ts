@@ -603,6 +603,7 @@ function openSlicing(): SlicingService | null {
     check: releasePreflightCheck(printer),
     slots: () => slots.list(),
     freshSpools: () => spools.fresh(),
+    spool: (id) => spools.find(id),
     nozzle: () => nozzleMemory.current(reportedNozzle()),
   });
   // What a restart left behind goes first, and at once: a slicing started from now on waits for it instead of being
