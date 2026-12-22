@@ -2,6 +2,7 @@
 // without the bridge's environment and with a small heap, runs behind everything else on the server, and is the first
 // to go when the bridge's unit runs out of memory.
 
+import { answerOnce } from '../../../lib/limited-process.ts';
 import { writeCleanCopy } from './copy.ts';
 import { ProjectError } from './error.ts';
 import { colourMapOf, type CopyAnswer, type CopyInput } from './process.ts';
@@ -20,8 +21,4 @@ async function copy({ filaments, ...input }: CopyInput): Promise<CopyAnswer> {
   }
 }
 
-// The bridge is gone: nobody waits for the copy.
-process.on('disconnect', () => process.exit(1));
-process.once('message', (input) => {
-  void copy(input as CopyInput).then((answer) => process.send?.(answer, () => process.exit(0)));
-});
+answerOnce(copy);

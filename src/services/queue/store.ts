@@ -21,10 +21,15 @@ export const PRINT_OUTCOMES = ['good', 'bad'] as const;
 /** What a person said about a print when confirming the plate. */
 export type PrintOutcome = (typeof PRINT_OUTCOMES)[number];
 
+/** `failed`: none can be drawn, the file's own stays. */
+export type JobPicture = 'drawn' | 'failed';
+
 /** Parsed `.gcode.3mf` metadata stored with a job (AP-20). */
 export type JobMetadata = {
   /** Where the extracted thumbnail PNG lies, relative to the data folder. Never leaves the bridge. */
   thumbnailPath: string | null;
+  /** Whose picture that is: `drawn` from the G-code, or the file's own, `null` until that was tried (migration 0029). */
+  picture: JobPicture | null;
   estimatedTimeSeconds: number | null;
   weightGrams: number | null;
   plateType: string | null;
@@ -40,6 +45,7 @@ export type JobMetadata = {
 
 export const EMPTY_JOB_METADATA: JobMetadata = {
   thumbnailPath: null,
+  picture: null,
   estimatedTimeSeconds: null,
   weightGrams: null,
   plateType: null,
@@ -136,6 +142,7 @@ type JobRow = {
   sliced_plate: number | null;
   sliced_by: SlicingOrigin | null;
   thumbnail_path: string | null;
+  picture: string | null;
   estimated_time_s: number | null;
   weight_grams: number | null;
   plate_type: string | null;
@@ -271,6 +278,7 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
         ? null
         : { fileId: row.sliced_file_id, plate: row.sliced_plate, by: row.sliced_by },
     thumbnailPath: row.thumbnail_path,
+    picture: row.picture as JobPicture | null,
     estimatedTimeSeconds: row.estimated_time_s,
     weightGrams: row.weight_grams,
     plateType: row.plate_type,
@@ -318,17 +326,18 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
   const meta: JobMetadata = { ...EMPTY_JOB_METADATA, ...fields.metadata };
   const { lastInsertRowid } = db.run(
     `INSERT INTO jobs (request_id, filename, file_path, plate, status, queue_position, requeued_from,
-                       thumbnail_path, estimated_time_s, weight_grams, plate_type, nozzle_diameter, nozzle_flow,
+                       thumbnail_path, picture, estimated_time_s, weight_grams, plate_type, nozzle_diameter, nozzle_flow,
                        printer_model_id, printer_model, md5, filaments_json, objects_json,
                        sliced_file_id, sliced_plate, sliced_by, created_at, updated_at)
      VALUES (?, ?, ?, ?, 'QUEUED', (SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs), ?,
-             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     fields.requestId,
     fields.filename,
     fields.filePath,
     fields.plate,
     fields.requeuedFrom,
     meta.thumbnailPath,
+    meta.picture,
     meta.estimatedTimeSeconds,
     meta.weightGrams,
     meta.plateType,
@@ -360,6 +369,28 @@ export function fillNozzleFlow(db: Database, id: number, flow: NozzleFlow, now: 
     id,
   );
   return changes > 0;
+}
+
+/**
+ * Keeps the picture drawn for a plate of a file (`null`: none can be drawn) at every job of it that has none yet.
+ * Returns how many those are.
+ */
+export function setPicture(
+  db: Database,
+  filePath: string,
+  plate: number,
+  thumbnailPath: string | null,
+  now: string,
+): number {
+  return db.run(
+    `UPDATE jobs SET picture = ?, thumbnail_path = COALESCE(?, thumbnail_path), updated_at = ?
+     WHERE file_path = ? AND plate = ? AND picture IS NULL`,
+    thumbnailPath === null ? 'failed' : 'drawn',
+    thumbnailPath,
+    now,
+    filePath,
+    plate,
+  ).changes;
 }
 
 export function findJob(db: Database, id: number, corrupt?: CorruptColumn): JobRecord | undefined {

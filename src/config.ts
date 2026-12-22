@@ -161,6 +161,11 @@ export type Config = {
    */
   slicingForUsers: boolean;
   /**
+   * The printer's own screen shows the picture the bridge drew from the G-code: it is put into the copy of the file that
+   * is sent, the stored file stays as it is. Off until a print has shown that the printer takes such a file.
+   */
+  printerPicture: boolean;
+  /**
    * The files of ended jobs that stay on the disk (`docs/QUEUE.md`, "The files of ended jobs"): those of the newest
    * `keep` ended jobs (`ENDED_JOB_FILES_KEEP`, default 100), together at most `maxBytes`
    * (`ENDED_JOB_FILES_MAX_GIB`, default 20 GiB). The files of queued and active jobs are never removed.
@@ -373,6 +378,7 @@ const EnvSchema = z.object({
   APP_SEND_BOOKINGS: z.enum(['true', 'false'], { error: 'must be true or false' }).default('false'),
   CAMERA_REALTIME: z.enum(['true', 'false'], { error: 'must be true or false' }).default('true'),
   SLICING_FOR_USERS: z.enum(['true', 'false'], { error: 'must be true or false' }).default('true'),
+  PRINTER_PICTURE: z.enum(['true', 'false'], { error: 'must be true or false' }).default('false'),
   ENDED_JOB_FILES_KEEP: z.coerce
     .number({ error: ENDED_KEEP_FORM })
     .int({ error: ENDED_KEEP_FORM })
@@ -525,6 +531,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     // The camera for viewers outside the VPN needs both the app access and a camera.
     cameraRealtime:
       data.CAMERA_REALTIME === 'true' && go2rtc !== null && Boolean(data.APP_URL && data.APP_API_TOKEN),
+    printerPicture: data.PRINTER_PICTURE === 'true',
     slicingForUsers:
       data.SLICING_FOR_USERS === 'true' &&
       slicerConfig(data, mockHardware) !== null &&

@@ -1,6 +1,7 @@
 // Maps internal queue records to public snake_case API shapes (never exposing internal file paths). Texts for
 // people (the pre-flight's blockers and warnings) are built here, in the language of the request.
 
+import { createHash } from 'node:crypto';
 import type { Language } from '../../shared/i18n/core.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import {
@@ -16,6 +17,10 @@ import { preflightFingerprint, type FingerprintSource } from '../preflight/finge
 import { formatStartWarning } from '../printer/kprofile.ts';
 import type { Decision } from './machine.ts';
 import type { JobRecord, PlateRecord } from './store.ts';
+
+/** Another value for every picture; the path itself stays in the bridge. */
+export const thumbnailVersion = (path: string | null): string | null =>
+  path === null ? null : createHash('sha256').update(path).digest('hex').slice(0, 12);
 
 export function serializePlate(plate: PlateRecord): PlateStatus {
   return {
@@ -112,6 +117,7 @@ export function serializeJob(
     outcome: job.outcome,
     requeued_from: job.requeuedFrom,
     has_thumbnail: job.thumbnailPath !== null,
+    thumbnail_version: thumbnailVersion(job.thumbnailPath),
     has_file: hasFile,
     estimated_time_s: job.estimatedTimeSeconds,
     weight_grams: job.weightGrams,

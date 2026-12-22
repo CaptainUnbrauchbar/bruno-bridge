@@ -72,6 +72,7 @@ import {
   readPlate,
   saveJob,
   savePlate,
+  setPicture,
   setQueueOrder,
   type JobMetadata,
   type CorruptColumn,
@@ -279,6 +280,11 @@ export type QueueService = {
    * the job. The job's pre-flight is not run by it.
    */
   fillNozzleFlow(id: number, flow: NozzleFlow): boolean;
+  /**
+   * Keeps the picture drawn from the G-code of a plate (its path, `null`: none can be drawn) at every job of that file
+   * and plate that has none yet (`src/services/pictures/`). Returns how many jobs it changed.
+   */
+  setPicture(filePath: string, plate: number, thumbnailPath: string | null): number;
 };
 
 /**
@@ -954,6 +960,7 @@ export function createQueueService({
             sliced: job.sliced,
             metadata: {
               thumbnailPath: job.thumbnailPath,
+              picture: job.picture,
               estimatedTimeSeconds: job.estimatedTimeSeconds,
               weightGrams: job.weightGrams,
               plateType: job.plateType,
@@ -1075,6 +1082,7 @@ export function createQueueService({
     startTimedOut: (id) => db.transaction(() => apply(mustFind(id), { type: 'start_timed_out' })),
 
     fillNozzleFlow: (id, flow) => fillNozzleFlow(db, id, flow, now()),
+    setPicture: (filePath, plate, thumbnailPath) => setPicture(db, filePath, plate, thumbnailPath, now()),
   };
 
   // Every change is told to the listeners once its transaction is over (reading is not a change).
@@ -1100,6 +1108,7 @@ export function createQueueService({
     'startSent',
     'startTimedOut',
     'fillNozzleFlow',
+    'setPicture',
   ] as const satisfies readonly (keyof QueueService)[];
   const notified: Record<string, unknown> = { ...service };
   for (const name of MUTATIONS) notified[name] = changing(service[name] as (...args: unknown[]) => unknown);

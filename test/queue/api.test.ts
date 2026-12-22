@@ -301,6 +301,18 @@ describe('Job upload and thumbnail API (POST /api/jobs, GET /api/jobs/{id}/thumb
     expect(thumb.status).toBe(200);
     expect(thumb.headers.get('Content-Type')).toBe('image/png');
     expect(Buffer.from(await thumb.arrayBuffer())).toEqual(TINY_PNG);
+
+    // Asked again, it is sent only when it is another one: the picture drawn from the G-code.
+    const version = (raw as { thumbnail_version: string }).thumbnail_version;
+    expect(thumb.headers.get('ETag')).toBe(`"${version}"`);
+    expect(thumb.headers.get('Cache-Control')).toBe('private, no-cache');
+    const again = { headers: as('panel', { 'If-None-Match': `"${version}"` }) };
+    expect((await app.request('/api/jobs/1/thumbnail', again)).status).toBe(304);
+    const { filePath, plate } = queue.job(1);
+    queue.setPicture(filePath, plate, jobFiles.saveThumbnail(Buffer.from('another')));
+    const changed = await app.request('/api/jobs/1/thumbnail', again);
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get('ETag')).not.toBe(`"${version}"`);
   });
 
   it('requires plate selection on multi-plate files, accepts explicit plate, and cleans up files on error', async () => {

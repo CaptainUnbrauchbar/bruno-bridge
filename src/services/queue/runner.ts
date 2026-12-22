@@ -51,6 +51,7 @@ import {
   type PrinterControlService,
 } from '../printer/control.ts';
 import type { SpoolRemainingInfo } from '../preflight/mapping.ts';
+import type { PictureService, PrinterFile } from '../pictures/service.ts';
 import type { JobFileStore } from './files.ts';
 import type { HoldReason } from './machine.ts';
 import type { QueueService } from './service.ts';
@@ -86,6 +87,8 @@ export type QueueRunnerOptions = {
   control: PrinterControlService;
   uploader: PrinterFileUploader;
   files: Pick<JobFileStore, 'resolvePath'>;
+  /** What is sent for a job, when it is not its file as it is (`PictureService.printerFile`); it never throws. */
+  printerFile?: PictureService['printerFile'];
   printer: () => PrinterLook;
   /**
    * What is left on the spools in the slots, for the start's pre-flight (its low-filament warning, never a reason
@@ -155,6 +158,7 @@ export function createQueueRunner({
   uploader,
   files,
   printer,
+  printerFile,
   spools = () => [],
   log,
   autostart = true,
@@ -588,10 +592,12 @@ export function createQueueRunner({
     }
     log.info('Starting a job of the queue', { job: job.id, remote_name: remoteName });
 
+    let file: PrinterFile | null = null;
     try {
+      file = printerFile ? await printerFile(job) : null;
       const current = printer();
       await uploader.upload({
-        localPath: files.resolvePath(job.filePath),
+        localPath: file?.path ?? files.resolvePath(job.filePath),
         remoteName,
         stick: stickOf(current),
         printer: activity(current),
@@ -602,6 +608,8 @@ export function createQueueRunner({
       });
     } catch (error) {
       return abort(job, 'upload_failed', error);
+    } finally {
+      file?.done();
     }
 
     // The file is on the stick: a busy control – or reports since a reconnect that have not yet carried what the

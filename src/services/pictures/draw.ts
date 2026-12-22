@@ -14,7 +14,7 @@ const HALF = Math.SQRT1_2;
 /** The corners of the print's space fill the square up to this share, as in OrcaSlicer's pictures. */
 const FILL = 1 / 1.05;
 /** Drawn this many times finer in each direction, and averaged at the end. */
-const FINER = 3;
+const FINER = 5;
 
 /** How bright a face is by where it looks: read off OrcaSlicer's pictures of a box. */
 const LIGHT = { side: 0.36, top: 0.92, left: 0.27, front: 0.18 };
@@ -24,14 +24,30 @@ const rightOf = (x: number, y: number) => (x - y) * HALF;
 const downOf = (x: number, y: number, z: number) => (-(x + y) * HALF - z) * HALF;
 const nearOf = (x: number, y: number, z: number) => (-(x + y) * HALF + z) * HALF;
 
-/** `#RRGGBB` as it is drawn: a dark filament lighter than it is, or nothing of the object could be told apart. */
-export function drawnColour(hex: string, lightest = 0.42): Colour {
+/** Colours darker than this are lifted, the darkest to `DARKEST`: just enough to be told from a dark card. */
+const LIFTED_BELOW = 0.45;
+const DARKEST = 0.36;
+
+/**
+ * `#RRGGBB` as it is drawn. A dark filament is lighter than it is, or nothing of the object could be told apart on the
+ * panel's cards; a darker one stays darker than a lighter one, so that black and grey in one print still differ.
+ */
+export function drawnColour(hex: string): Colour {
   const value = Number.parseInt(hex.slice(1, 7), 16);
   const rgb = [(value >> 16) & 255, (value >> 8) & 255, value & 255] as const;
-  const brightness = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
-  const lift = Math.max(0, lightest - brightness) * 255;
+  // Half by its strongest part: a pure blue or red is seen well, though it is no light colour.
+  const light = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+  const brightness = (light + Math.max(...rgb)) / 2 / 255;
+  const lift = DARKEST * Math.max(0, 1 - brightness / LIFTED_BELOW) * 255;
   return [Math.min(255, rgb[0] + lift), Math.min(255, rgb[1] + lift), Math.min(255, rgb[2] + lift)];
 }
+
+/**
+ * Where within a fine row its points are looked at, from 0 to 1: another place in every row (steps of the golden
+ * ratio). In the same place each time, layers about as high as a row would fall in step with the rows and leave rings
+ * and bands on round surfaces.
+ */
+const rowOffset = (row: number) => (row * 0.6180339887) % 1;
 
 /** How far, in halves of a width, two bars go on past the corner between them, so that their outer edges meet. */
 function past(ax: number, ay: number, bx: number, by: number): number {
@@ -44,25 +60,21 @@ function past(ax: number, ay: number, bx: number, by: number): number {
 
 export class Drawing {
   private readonly out: number;
-  private readonly colours: readonly Colour[];
   private readonly size: number;
   private readonly scale: number;
   private readonly left: number;
   private readonly over: number;
   private readonly depth: Float32Array;
-  /** How bright each fine pixel is, and whose filament it shows, from 1. */
-  private readonly light: Float32Array;
+  /** How bright each fine pixel is (255: as its colour), and whose filament it shows, from 1 (below 64). */
+  private readonly light: Uint8Array;
   private readonly shown: Uint8Array;
 
   constructor(
     bounds: Bounds,
     /** Width and height of the picture. */
     out: number,
-    /** By filament. */
-    colours: readonly Colour[],
   ) {
     this.out = out;
-    this.colours = colours;
     const { min, max } = bounds;
     this.size = out * FINER;
     const minU = rightOf(min[0], max[1]);
@@ -73,13 +85,13 @@ export class Drawing {
     this.left = this.size / 2 - ((minU + maxU) / 2) * this.scale;
     this.over = this.size / 2 - ((minV + maxV) / 2) * this.scale;
     this.depth = new Float32Array(this.size * this.size).fill(-Infinity);
-    this.light = new Float32Array(this.size * this.size);
+    this.light = new Uint8Array(this.size * this.size);
     this.shown = new Uint8Array(this.size * this.size);
   }
 
   /** A path `[x0, y0, x1, y1, …]`, its line `width` wide, from `top - height` up to `top`. */
   path(points: ArrayLike<number>, width: number, top: number, height: number, filament: number): void {
-    const own = (filament < this.colours.length ? filament : 0) + 1;
+    const own = filament + 1;
     const last = points.length - 2;
     const closed = last > 2 && points[0] === points[last] && points[1] === points[last + 1];
     const half = width / 2;
@@ -161,6 +173,7 @@ export class Drawing {
     const fv = downOf(fx, fy, fz) * scale;
     const det = eu * fv - ev * fu;
     if (Math.abs(det) < 1e-9) return;
+    const bright = Math.round(light * 255);
     const near = nearOf(x, y, z);
     const nearE = nearOf(ex, ey, 0);
     const nearF = nearOf(fx, fy, fz);
@@ -168,10 +181,10 @@ export class Drawing {
     const sStep = fv / det;
     const tStep = -ev / det;
     const nearStep = sStep * nearE + tStep * nearF;
-    const first = Math.max(0, Math.ceil(pv + Math.min(0, ev) + Math.min(0, fv) - 0.5));
-    const lastRow = Math.min(size - 1, Math.floor(pv + Math.max(0, ev) + Math.max(0, fv) - 0.5));
+    const first = Math.max(0, Math.floor(pv + Math.min(0, ev) + Math.min(0, fv)));
+    const lastRow = Math.min(size - 1, Math.floor(pv + Math.max(0, ev) + Math.max(0, fv)));
     for (let row = first; row <= lastRow; row += 1) {
-      const dv = row + 0.5 - pv;
+      const dv = row + rowOffset(row) - pv;
       // At the left edge of the picture, then where both lie between 0 and 1.
       const s0 = ((0.5 - pu) * fv - dv * fu) / det;
       const t0 = (eu * dv - ev * (0.5 - pu)) / det;
@@ -195,7 +208,7 @@ export class Drawing {
       for (let at = row * size + from, end = row * size + to; at <= end; at += 1, here += nearStep) {
         if (here <= depth[at]!) continue;
         depth[at] = here;
-        this.light[at] = light;
+        this.light[at] = bright;
         this.shown[at] = filament;
       }
     }
@@ -205,13 +218,13 @@ export class Drawing {
    * Evens out the light over about a pixel of the picture, only within a surface: the steps of the layers are finer
    * than a pixel and would make patterns on a sloping wall that are none of the object's.
    */
-  private smooth(): Float32Array {
+  private smooth(): Uint8Array {
     const { size, depth, scale, shown } = this;
     // A surface comes nearer by about as much as it goes along; what jumps by more is another one.
     const jump = (2.5 * FINER) / scale;
     let from = this.light;
     for (const step of [1, size]) {
-      const to = new Float32Array(from.length);
+      const to = new Uint8Array(from.length);
       for (let at = 0; at < from.length; at += 1) {
         if (shown[at] === 0) continue;
         let sum = from[at]!;
@@ -223,16 +236,16 @@ export class Drawing {
             count += 1;
           }
         }
-        to[at] = sum / count;
+        to[at] = Math.round(sum / count);
       }
       from = to;
     }
     return from;
   }
 
-  /** The picture, RGBA. */
-  finish(): Uint8Array {
-    const { out, size, shown, colours } = this;
+  /** The picture, RGBA. `colours`: by filament, known only once the G-code is read to its end. */
+  finish(colours: readonly Colour[]): Uint8Array {
+    const { out, size, shown } = this;
     const light = this.smooth();
     const picture = new Uint8Array(out * out * 4);
     for (let row = 0; row < out; row += 1) {
@@ -243,8 +256,9 @@ export class Drawing {
           const at = (row * FINER + Math.floor(fine / FINER)) * size + column * FINER + (fine % FINER);
           if (shown[at] === 0) continue;
           covered += 1;
-          const colour = colours[shown[at]! - 1] ?? GREY;
-          for (let channel = 0; channel < 3; channel += 1) sum[channel]! += colour[channel]! * light[at]!;
+          const colour = colours[shown[at]! - 1] ?? colours[0] ?? GREY;
+          for (let channel = 0; channel < 3; channel += 1)
+            sum[channel]! += (colour[channel]! * light[at]!) / 255;
         }
         if (covered === 0) continue;
         const to = (row * out + column) * 4;

@@ -269,7 +269,7 @@ export async function writeCleanCopy(input: {
         const turn = single && vertices.some((value, index) => value !== IDENTITY[index]) ? vertices : null;
         ids.set(part.mesh.id, { mesh: part.mesh, id, turn });
         // About what they take in the copy.
-        bytes += part.mesh.vertices * (turn ? 65 : 50) + part.mesh.triangles * 45;
+        bytes += part.mesh.vertices * (turn ? 65 : 50) + part.mesh.triangles * 45 + part.mesh.paintChars;
         return {
           ...part,
           matrix: single ? left : place,

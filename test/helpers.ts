@@ -45,6 +45,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     appSendBookings: false,
     cameraRealtime: false,
     slicingForUsers: false,
+    printerPicture: false,
     endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
     printStills: { enabled: false, everyMs: 30_000, maxBytes: 10 * 1024 ** 3 },
     plug: null,

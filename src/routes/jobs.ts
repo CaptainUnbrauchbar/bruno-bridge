@@ -45,7 +45,12 @@ import {
   releasePreflightCheck,
   releaseRunoutForecast,
 } from '../services/queue/intake.ts';
-import { serializeDecision, serializeJob, serializePlate } from '../services/queue/serialize.ts';
+import {
+  thumbnailVersion,
+  serializeDecision,
+  serializeJob,
+  serializePlate,
+} from '../services/queue/serialize.ts';
 import type { JobEdit, QueueService } from '../services/queue/service.ts';
 import type { JobRecord } from '../services/queue/store.ts';
 import { hasStoredFile } from '../services/retention/service.ts';
@@ -307,7 +312,9 @@ export function jobRoutes({
       ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Job thumbnail image',
-      description: 'Returns the extracted plate thumbnail PNG for the job, or 404 when the job has none.',
+      description:
+        'The picture of the plate as a PNG: drawn by the bridge from the G-code, until that is done the one from the ' +
+        'file; 404 when the job has none. `thumbnail_version` of the job changes with it, and it is the ETag.',
       request: { params: JobIdParams },
       responses: {
         200: {
@@ -324,10 +331,11 @@ export function jobRoutes({
       if (!job.thumbnailPath) throw notFound((m) => m.queue.thumbnailNotFound(id));
       const bytes = files.readThumbnail(job.thumbnailPath);
       if (!bytes) throw notFound((m) => m.queue.thumbnailNotFound(id));
-      return c.body(new Uint8Array(bytes), 200, {
-        'Content-Type': 'image/png',
-        'Cache-Control': 'private, max-age=3600',
-      });
+      // Asked every time and sent only when it is another one: the picture of a job changes once, soon after its upload.
+      const etag = `"${thumbnailVersion(job.thumbnailPath)}"`;
+      const headers = { ETag: etag, 'Cache-Control': 'private, no-cache' };
+      if (c.req.header('If-None-Match') === etag) return c.body(null, 304, headers);
+      return c.body(new Uint8Array(bytes), 200, { ...headers, 'Content-Type': 'image/png' });
     },
   );
 

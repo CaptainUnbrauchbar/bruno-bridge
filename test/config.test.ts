@@ -49,6 +49,7 @@ describe('loadConfig', () => {
       appSendBookings: false,
       cameraRealtime: false,
       slicingForUsers: false,
+      printerPicture: false,
       endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
       printStills: { enabled: true, everyMs: 30_000, maxBytes: 10 * 1024 ** 3 },
       plug: null,
@@ -155,6 +156,14 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: 'true' }).appSendBookings).toBe(true);
     expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: 'false' }).appSendBookings).toBe(false);
     expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: '' }).appSendBookings).toBe(false);
+  });
+
+  it('puts its picture into the file for the printer only with PRINTER_PICTURE=true', () => {
+    expect(loadConfig({ ...PRINTER, PRINTER_PICTURE: 'true' }).printerPicture).toBe(true);
+    expect(loadConfig({ ...PRINTER, PRINTER_PICTURE: 'false' }).printerPicture).toBe(false);
+    expect(problemsOf({ ...PRINTER, PRINTER_PICTURE: 'on' })).toEqual([
+      'PRINTER_PICTURE: must be true or false',
+    ]);
   });
 
   it('slices for users with the app access and the slicer, unless SLICING_FOR_USERS=false', () => {

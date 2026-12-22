@@ -1287,7 +1287,7 @@ function renderActivePrintStrip(box, snapshot, queue) {
 
   const thumb = $('active-thumb');
   if (activeJob?.has_thumbnail) {
-    const url = `/api/jobs/${activeJob.id}/thumbnail`;
+    const url = thumbnailUrl(activeJob);
     if (thumb.getAttribute('src') !== url) thumb.setAttribute('src', url);
     thumb.hidden = false;
   } else {
@@ -1599,13 +1599,16 @@ function buildCardLine(text, tone) {
   return line;
 }
 
+/** With the version of the picture: the bridge draws another one some seconds after an upload. */
+const thumbnailUrl = (job) => `/api/jobs/${job.id}/thumbnail?v=${job.thumbnail_version ?? ''}`;
+
 function buildJobThumb(job, position) {
   const thumbCol = document.createElement('div');
   thumbCol.className = 'q-thumb-col';
   if (job.has_thumbnail) {
     const img = document.createElement('img');
     img.className = 'job-thumb';
-    img.src = `/api/jobs/${job.id}/thumbnail`;
+    img.src = thumbnailUrl(job);
     img.alt = '';
     thumbCol.append(img);
   } else {
@@ -3142,7 +3145,7 @@ function renderJobModal() {
   modal.hidden = false;
   const thumb = $('mj-thumb');
   if (job.has_thumbnail) {
-    const url = `/api/jobs/${job.id}/thumbnail`;
+    const url = thumbnailUrl(job);
     if (thumb.getAttribute('src') !== url) thumb.setAttribute('src', url);
     thumb.hidden = false;
   } else {
