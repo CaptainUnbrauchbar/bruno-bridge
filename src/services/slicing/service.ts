@@ -201,7 +201,7 @@ export type SlicingServiceOptions = {
   /** Brings the spools' copy up to the app's state before a slot is read (`SpoolService.fresh`). */
   freshSpools?: () => Promise<unknown>;
   /** A spool of the app's copy (`SpoolService.find`), for a slicing through the app; read after `freshSpools`. */
-  spool?: (id: number) => Spool | null;
+  spool: (id: number) => Spool | null;
   /** Builds the preview from a plate's G-code; `buildPreview` unless given. */
   preview?: PreviewBuilder;
   now?: () => Date;
@@ -904,7 +904,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         if (filament === 'empty') throw conflict((m) => m.slicing.slotEmpty);
         if (filament === 'material_unknown') throw conflict((m) => m.slicing.slotMaterialUnknown);
       } else if (source.kind === 'spool') {
-        const spool = options.spool?.(source.spoolId) ?? null;
+        const spool = options.spool(source.spoolId);
         filament = spool ? spoolFilament(spool) : 'material_unknown';
         if (filament === 'material_unknown')
           throw tagged(

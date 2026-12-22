@@ -90,6 +90,7 @@ beforeEach(() => {
       spools_stale: false,
       spools_synced_at: null,
     }),
+    spool: () => null,
     nozzle: () => nozzle,
   });
   app = testApp({}, undefined, printer, { queue, jobFiles, slicing });

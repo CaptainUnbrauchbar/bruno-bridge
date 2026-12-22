@@ -122,6 +122,7 @@ function create(overrides: Partial<SlicingServiceOptions> = {}): SlicingService 
     dataDir: dirs.dataDir,
     check: releasePreflightCheck(printer),
     slots: listOf,
+    spool: () => null,
     nozzle: () => nozzle,
     ...overrides,
   });
