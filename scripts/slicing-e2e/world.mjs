@@ -44,6 +44,12 @@ export async function createWorld({ appDir, bridgeDir, basePort = 5320 }) {
     w.profile = (await w.catalog()).profiles[0].id;
   };
   await w.start();
+  // The spool the friends slice for lies in the AMS, assigned as a person does it: a job waits for its chosen spool.
+  await until(
+    'PETG Black is in A2',
+    async () => (await bridge.call('PUT', '/api/slots/0/1', { spool_id: 7 })).status === 200,
+    { ms: 30_000, every: 500 },
+  );
 
   /** A new person with `slicing.own`, a waiting request of theirs and a model whose slicing takes `delay` ms. */
   w.friend = async ({ delay = 0, size } = {}) => {
