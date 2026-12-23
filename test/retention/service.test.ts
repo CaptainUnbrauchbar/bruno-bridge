@@ -27,6 +27,7 @@ function job(id: number, status: JobStatus, file: string, ended: string | null =
     id,
     requestId: null,
     filamentOverrides: [],
+    filamentSpools: [],
     printOptions: DEFAULT_PRINT_OPTIONS,
     powerOffAfter: false,
     printError: null,

@@ -7,7 +7,7 @@
 //   POST   /api/jobs/{id}/preflight  run the release pre-flight of a queued job again (admin, panel)
 //   POST   /api/jobs/{id}/release    run the release pre-flight again; release the job if it passed (admin, panel)
 //   POST   /api/jobs/{id}/hold       put a queued job on hold (admin, panel)
-//   PATCH  /api/jobs/{id}            change the slots chosen by hand or the print options of a job on hold (admin, panel)
+//   PATCH  /api/jobs/{id}            change the spools, the hand-chosen slots or the print options of a job on hold (admin, panel)
 //   PUT    /api/jobs/{id}/request    link a job on hold to a print request of the app, or remove the link (admin)
 //   PUT    /api/jobs/{id}/power-off-after  power off after the print, until the job ends (admin, panel)
 //   POST   /api/jobs/{id}/move       move a queued job in the queue (admin, panel)
@@ -55,6 +55,7 @@ import type { JobEdit, QueueService } from '../services/queue/service.ts';
 import type { JobRecord } from '../services/queue/store.ts';
 import { hasStoredFile } from '../services/retention/service.ts';
 import type { Language } from '../shared/i18n/core.ts';
+import type { ChosenSpool } from '../shared/preflight.ts';
 import {
   DEFAULT_ENDED_JOBS,
   EditJobRequestSchema,
@@ -69,6 +70,7 @@ import {
   ReleaseJobRequestSchema,
 } from '../shared/queue.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
+import type { Spool } from '../shared/spools.ts';
 
 export type JobRouteDeps = {
   queue: QueueService;
@@ -86,6 +88,8 @@ export type JobRouteDeps = {
    * the copy while the app cannot be reached), so that its weights and the run-out forecast are the app's.
    */
   freshSpools?: () => Promise<unknown>;
+  /** A spool of the copy, for one a person chooses for a job; none is known unless given. */
+  spool?: (id: number) => Pick<Spool, 'id' | 'name' | 'code' | 'filament_id'> | null;
   /** Where a file that cannot be read again is said (a requeued job's kind of nozzle); silent unless given. */
   log?: Logger;
 };
@@ -130,6 +134,7 @@ export function jobRoutes({
   hms,
   cancel = async (id) => queue.cancel(id),
   freshSpools = async () => undefined,
+  spool = () => null,
   log = silentLogger,
 }: JobRouteDeps) {
   const app = createRouter();
@@ -141,6 +146,18 @@ export function jobRoutes({
   };
   const check = releasePreflightCheck(printer);
   const forecast = releaseRunoutForecast(printer);
+  /** A spool of the inventory as a job keeps it, with the slot it is in at this moment. */
+  const chosenSpool = (given: { filament_id: number; spool_id: number }): ChosenSpool => {
+    const found = spool(given.spool_id);
+    if (!found) throw validationError((m) => m.queue.spoolUnknown(given.spool_id));
+    return {
+      ...given,
+      name: found.name,
+      code: found.code ?? null,
+      tray_info_idx: found.filament_id,
+      target: printer.spoolPlaces().find((place) => place.spool_id === found.id)?.target ?? null,
+    };
+  };
 
   // The body of an upload is read in memory before the form is parsed: refuse it at the limit, also when it comes
   // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved. A body
@@ -504,17 +521,18 @@ export function jobRoutes({
       path: '/api/jobs/{id}',
       ...allow('admin', 'panel'),
       tags: ['Queue'],
-      summary: 'Change the slots chosen by hand or the print options of a job on hold',
+      summary: 'Change the spools, the slots chosen by hand or the print options of a job on hold',
       description:
         'For a job that is `QUEUED` and on hold (hold a released job first). `filament_overrides` replaces the ' +
         'slots chosen by hand (`null` or `[]`: every filament automatic again); every pre-flight of the job – the ' +
         'release, the start and the automatic re-check – then maps those filaments there: a slot with another ' +
         'material blocks (`filament_material_mismatch`), an empty one too (`filament_target_empty`), a strongly ' +
-        'different colour only warns. `print_options` changes bed levelling, flow calibration or timelapse for ' +
+        'different colour only warns. `filament_spools` chooses another spool of the inventory for a filament: it is ' +
+        'looked up in the slots by every pre-flight. `print_options` changes bed levelling, flow calibration or timelapse for ' +
         'the start. The release pre-flight runs right after the change and its result is kept, so the answer ' +
         'shows the new `preflight_result` and `preflight_fingerprint`. Never releases or starts the job. 409 for ' +
         'a job that is not on hold; 400 for a slot given to a filament the print does not use (0 g counts as ' +
-        'unused), or twice.',
+        'unused), or twice, and for a spool that is not in the inventory.',
       request: { params: JobIdParams, body: jsonBody(EditJobRequestSchema) },
       responses: {
         200: jsonContent(JobSchema, 'The changed job with its new pre-flight result'),
@@ -529,6 +547,9 @@ export function jobRoutes({
       const change: JobEdit = {
         ...(body.filament_overrides !== undefined
           ? { filamentOverrides: body.filament_overrides ?? [] }
+          : {}),
+        ...(body.filament_spools !== undefined
+          ? { filamentSpools: body.filament_spools.map(chosenSpool) }
           : {}),
         ...(body.print_options !== undefined ? { printOptions: body.print_options } : {}),
       };

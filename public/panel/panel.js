@@ -175,6 +175,7 @@ import {
   tagWritePlan,
   SELF_WAKE_ABSORB_MS,
   startOutlook,
+  spoolPlacesKey,
   summarizePreflightChecks,
   TAP_ABSORB_MS,
   TEXTS,
@@ -305,9 +306,9 @@ function timeLimit(ms) {
   return typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
 }
 
-async function apiPut(path, body) {
+async function apiPut(path, body, method = 'PUT') {
   return apiRequest(path, {
-    method: 'PUT',
+    method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
@@ -3260,7 +3261,7 @@ function renderJobModal() {
       const mark = document.createElement('span');
       mark.className = 'check-mark';
       mark.setAttribute('aria-hidden', 'true');
-      mark.textContent = item.tone === 'pass' ? '✓' : item.tone === 'warn' ? '!' : '×';
+      mark.textContent = { pass: '✓', note: 'i', warn: '!', fail: '×' }[item.tone];
       const text = document.createElement('span');
       text.className = 'check-text';
       text.textContent = item.text;
@@ -3271,6 +3272,7 @@ function renderJobModal() {
         dot.style.setProperty('--c', item.colorHex);
         li.append(dot);
       }
+      if (item.takes) li.append(buildSpoolTakes(job, item.takes));
       checkList.append(li);
     }
   }
@@ -3328,6 +3330,43 @@ function renderJobModal() {
   deleteBtn.textContent = t.deleteJob;
   deleteBtn.disabled = locked;
   // Close stays usable while an action runs: it gives the action up (`abandonShownJobAction`).
+}
+
+/** Under a missing spool: a button for each loaded one of the same filament and colour (`spoolTakes`). */
+function buildSpoolTakes(job, takes) {
+  const row = document.createElement('div');
+  row.className = 'check-takes';
+  for (const take of takes) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-secondary';
+    btn.textContent = take.label;
+    btn.disabled = stopped || !job.on_hold || busy.job !== null || busy.recheckJobId !== null;
+    btn.addEventListener('click', () => void takeSpool(job.id, take));
+    row.append(btn);
+  }
+  return row;
+}
+
+/**
+ * Takes a loaded spool for one that is in no slot, as a person chose it (`PATCH /api/jobs/{id}`): the bridge runs the
+ * pre-flight with it and answers with the job, still on hold.
+ */
+async function takeSpool(jobId, { filamentId, spoolId }) {
+  if (stopped || busy.job !== null || busy.recheckJobId !== null) return;
+  busy.recheckJobId = jobId;
+  renderAll();
+  try {
+    const change = { filament_spools: [{ filament_id: filamentId, spool_id: spoolId }] };
+    latestQueue = withJob(latestQueue, await apiPut(`/api/jobs/${jobId}`, change, 'PATCH'));
+    clearNotice('action');
+  } catch (error) {
+    if (!refusal(error)) showActionError(error);
+    void refreshQueue();
+  } finally {
+    busy.recheckJobId = null;
+    renderAll();
+  }
 }
 
 /**
@@ -3825,6 +3864,8 @@ async function refreshAppAccess() {
 
 /** Takes the slot list of a live `slots` message; notes a release the panel did not ask for on the open slot. */
 function applySlots(slots, event, freshness, spools) {
+  // A spool assigned elsewhere: the bridge checks the jobs it was chosen for again.
+  if (slotsAvailable && spoolPlacesKey(slots) !== spoolPlacesKey(latestSlots)) readQueueAfterRecheck();
   latestSlots = slots;
   slotsAvailable = true;
   slotsFreshness = freshness ?? slotFreshness(null);
@@ -4755,6 +4796,14 @@ const feed = {
 };
 let pollGeneration = 0;
 
+/** Reads the queue when the bridge's re-check has run (it waits for the changes to settle). */
+function readQueueAfterRecheck() {
+  clearTimeout(recheckReadTimer);
+  recheckReadTimer = setTimeout(() => {
+    if (!stopped && !isSleeping()) void refreshQueue();
+  }, RECHECK_SETTLE_MS);
+}
+
 function applySnapshot(snapshot) {
   if (checkVersion(snapshot) !== 'ok') {
     setNotice('unsupported', t.unsupported(String(snapshot?.schema_version ?? '?')), { error: true });
@@ -4784,13 +4833,7 @@ function applySnapshot(snapshot) {
     lastQueueKey = queueKey;
     void refreshQueue();
   }
-  if (recheckChanged) {
-    // Once more when the re-check has run (it waits for the reports to settle).
-    clearTimeout(recheckReadTimer);
-    recheckReadTimer = setTimeout(() => {
-      if (!stopped && !isSleeping()) void refreshQueue();
-    }, RECHECK_SETTLE_MS);
-  }
+  if (recheckChanged) readQueueAfterRecheck();
 
   renderAll();
 }

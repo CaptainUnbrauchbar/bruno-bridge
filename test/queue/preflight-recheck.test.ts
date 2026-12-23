@@ -14,7 +14,7 @@ import {
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { type PrinterWiring, wirePrinterStoreToQueue } from '../../src/services/queue/wiring.ts';
 import { preflightFingerprint } from '../../src/services/preflight/fingerprint.ts';
-import type { SpoolRemainingInfo } from '../../src/services/preflight/mapping.ts';
+import type { ChosenSpool, SpoolPlace, SpoolRemainingInfo } from '../../src/services/preflight/mapping.ts';
 import type { PrintAmsMapping } from '../../src/shared/preflight.ts';
 import type { ParsedFilament } from '../../src/shared/threemf.ts';
 import { capturingLogger } from '../helpers.ts';
@@ -93,6 +93,7 @@ function setup(
     startRechecker?: boolean;
     inFlux?: () => boolean;
     spools?: () => readonly SpoolRemainingInfo[];
+    spoolPlaces?: () => readonly SpoolPlace[];
     spoolChanges?: (listener: () => void) => () => void;
   } = {},
 ) {
@@ -112,6 +113,7 @@ function setup(
     },
     now: () => isoNow(new Date(nowMs)),
     spoolRemaining: options.spools,
+    spoolPlaces: options.spoolPlaces,
   });
   rechecker =
     options.startRechecker === false
@@ -162,12 +164,14 @@ function addJob(
     nozzleFlow?: 'standard' | 'high_flow' | null;
     printerModelId?: string | null;
     printerModel?: string | null;
+    filamentSpools?: ChosenSpool[];
   } = {},
 ) {
   return queue.add({
     filename: `${name}.gcode.3mf`,
     filePath: `files/${name}.gcode.3mf`,
     plate: 1,
+    filamentSpools: overrides.filamentSpools,
     metadata: {
       md5: '6C196557369032C6C4DD846594A41BD5',
       printerModelId: overrides.printerModelId === undefined ? 'N7' : overrides.printerModelId,
@@ -820,6 +824,67 @@ describe('automatic release pre-flight re-check', () => {
     await wait;
     expect(done).toBe(true);
     expect(queue.job(job.id).preflight).toBe('passed');
+  });
+});
+
+describe('the places of the chosen spools in the re-check (to-do slicing-spool-slot-at-release)', () => {
+  it('re-checks when a spool is assigned to another slot, though the printer reports the same as before', () => {
+    let places: SpoolPlace[] = [];
+    const listeners = new Set<() => void>();
+    const inSlot = (spool: number, slot: number): SpoolPlace => ({
+      spool_id: spool,
+      name: 'PLA White',
+      code: `F00${spool}`,
+      target: { kind: 'ams', unit: 0, slot },
+      read: true,
+    });
+    const now = (...next: SpoolPlace[]) => {
+      places = next;
+      for (const listener of listeners) listener();
+      advance(200);
+    };
+    setup({
+      spoolPlaces: () => places,
+      spoolChanges: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    queue.setPlateType('textured_plate');
+    const white = (id: string) => ({
+      id,
+      tray_type: 'PLA',
+      tray_color: 'FFFFFFFF',
+      tray_info_idx: 'GFA00',
+      state: 11,
+    });
+    connect();
+    send(statusReport({ ams: amsWith([white('0'), white('1')], '3') }));
+    send(P2S_VERSION);
+    const job = addJob('white', {
+      filamentSpools: [
+        {
+          filament_id: 1,
+          spool_id: 4,
+          name: 'PLA White',
+          code: 'F004',
+          tray_info_idx: 'GFA00',
+          target: null,
+        },
+      ],
+    });
+    advance(200);
+    expect(queue.job(job.id).preflightResult?.blockers.map((b) => b.code)).toEqual(['spool_not_loaded']);
+
+    // Assigned: no printer report tells of it.
+    now(inSlot(4, 0), inSlot(7, 1));
+    expect(queue.job(job.id)).toMatchObject({ preflight: 'passed', onHold: true, printMapping: SLOT_0 });
+    queue.release(job.id);
+
+    // The two white ones change places: the released job goes back on hold.
+    now(inSlot(7, 0), inSlot(4, 1));
+    expect(queue.job(job.id)).toMatchObject({ onHold: true, holdReason: 'mapping_changed' });
+    expect(queue.job(job.id).printMapping?.ams_mapping).toEqual([1]);
   });
 });
 

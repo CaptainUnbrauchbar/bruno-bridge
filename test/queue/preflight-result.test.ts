@@ -215,6 +215,7 @@ describe('preflight_result on jobs', () => {
       [27, 'spool_copy_code'],
       [28, 'slicing_plate'],
       [29, 'job_picture'],
+      [30, 'job_spools'],
     ]);
     openApp();
 

@@ -61,6 +61,8 @@ export const de = {
     overrideNotUsed: (filamentId: number) =>
       `Filament ${filamentId} wird in diesem Druck nicht verwendet, deshalb kann ihm kein Fach zugewiesen werden.`,
     overrideTwice: (filamentId: number) => `Filament ${filamentId} wurde mehr als ein Fach zugewiesen.`,
+    spoolTwice: (filamentId: number) => `Filament ${filamentId} wurde mehr als eine Spule zugewiesen.`,
+    spoolUnknown: (spoolId: number) => `Spule ${spoolId} ist nicht im Inventar.`,
     resultChanged:
       'Das Ergebnis der Vorabprüfung hat sich geändert, seit es angezeigt wurde. Sieh dir den Auftrag erneut an und gib ihn frei.',
     fileGone:
@@ -319,6 +321,14 @@ export const de = {
     notBridgeFile: 'Vom USB-Stick lassen sich nur Dateien löschen, die die Bridge hochgeladen hat.',
   },
   preflight: {
+    inSlot: (label: string) => `in Fach ${label}`,
+    onHolder: 'auf dem externen Halter',
+    holderShort: 'externer Halter',
+    both: (one: string, other: string) => `${one} und ${other}`,
+    notes: {
+      spool_moved: (spool: string, now: string, from: string) =>
+        `${spool} liegt jetzt ${now} statt ${from}. Der Druck nimmt sie von dort.`,
+    },
     blockers: {
       printer_unreachable: 'Die Bridge hat keine Verbindung zum Drucker.',
       printer_busy: 'Der Drucker ist gerade mit einem anderen Druck beschäftigt.',
@@ -357,6 +367,12 @@ export const de = {
         `Im gewählten Slot für Filament ${filamentId} ist keine Spule geladen.`,
       ams_reading: (filamentId: string) =>
         `Das AMS liest gerade noch eine Spule ein, Filament ${filamentId} lässt sich noch nicht zuordnen. Versuche es gleich noch einmal.`,
+      spool_not_loaded: (spool: string, substitute: boolean) =>
+        `${spool} ist in keinem Fach. ${substitute ? 'Leg sie ein, oder nimm eine gleiche, die schon geladen ist.' : 'Leg sie ein und weise sie ihrem Fach zu.'}`,
+      spool_in_two_slots: (spool: string, slots: string) =>
+        `${spool} wird in zwei Fächern gemeldet: ${slots}. Lies beide im AMS neu ein.`,
+      spool_slot_unverified: (spool: string, place: string) =>
+        `Ob ${spool} ${place} liegt, ist nicht sicher: Das AMS hat das Fach nicht mehr gelesen, seit es leer war. Lies es neu ein.`,
       external_spool_multi_filament:
         'Die externe Spule kann nur für Drucke mit einem einzelnen Filament genutzt werden.',
     },
@@ -377,6 +393,8 @@ export const de = {
         `Filament ${filamentId} wird auf dieser Platte nicht verwendet. Der dafür gewählte Slot wird ignoriert.`,
       spool_color_mismatch: (slot: string, spoolColor: string, slotColor: string) =>
         `Die zugewiesene Spule (${slot}) ist ${spoolColor}, das Fach meldet aber ${slotColor}, und der Drucker richtet sich nach dem Fach. Wahrscheinlich kam sie während eines Drucks hinein, und das stellt das Fach nicht ein: Prüf die Spule und weise sie erneut zu, wenn kein Druck läuft.`,
+      other_spool_in_slot: (filamentId: string, chosen: string, place: string, there: string) =>
+        `Filament ${filamentId}: ${place} (von Hand gewählt) liegt ${there}, nicht ${chosen}.`,
       amsSlot: (label: string) => `Slot ${label}`,
       externalHolder: 'externer Halter',
     },

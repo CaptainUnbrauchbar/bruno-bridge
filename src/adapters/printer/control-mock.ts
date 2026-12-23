@@ -51,6 +51,7 @@ import {
   type PrinterControlService,
 } from '../../services/printer/control.ts';
 import { spoolIdsOfSlots } from '../../services/preflight/check.ts';
+import type { SpoolPlace } from '../../services/preflight/mapping.ts';
 import { DEFAULT_CALI_IDX, kProfileTarget, type KProfile } from '../../services/printer/kprofile.ts';
 import {
   EXTERNAL_AMS_ID,
@@ -337,6 +338,8 @@ export type SimulatedControlOptions = {
    * always refuse, as the real control does.
    */
   queueActive?: () => boolean;
+  /** Where the spools are now, as for the real control. */
+  spoolPlaces?: () => readonly SpoolPlace[];
   /** How long the mock's filament change takes. */
   filamentTimeline?: { loadMs: number; unloadMs: number };
   /** Every how many confirmed extended commands one comes too late (504); 0 never. */
@@ -371,6 +374,7 @@ export function createSimulatedPrinterControl({
   slotTimeline = MOCK_SLOT_TIMELINE,
   sleep = realSleep,
   queueActive = () => true,
+  spoolPlaces = () => [],
   filamentTimeline,
   controlLateEvery,
 }: SimulatedControlOptions): {
@@ -675,6 +679,7 @@ export function createSimulatedPrinterControl({
         plate: plate(),
         filamentChanging: extended.filamentChanging(),
         spoolIds: spoolIdsOfSlots(slotsOfReading(reading)),
+        spoolPlaces: spoolPlaces(),
       });
       // The simulated printer keeps the K profiles the mock selected: none to select again, nothing to warn of.
       beforeSend({ warnings: [] });

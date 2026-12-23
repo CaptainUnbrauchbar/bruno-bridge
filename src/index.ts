@@ -328,6 +328,8 @@ function openPrinter(): {
       // The slot assignment is made after the control (it uses it); a start calls this long after both exist.
       assignedSlots: () => slots.assignedProfiles(),
       keepKProfile: (address, caliIdx, nozzle) => slots.keepKProfile(address, caliIdx, nozzle),
+      // The start looks up again where the spools chosen for the job are.
+      spoolPlaces: () => slots.spoolPlaces(),
       log,
     });
     // Says so and asks again when the reports of a connection do not carry the slot values.
@@ -373,6 +375,7 @@ function openPrinter(): {
     source: power.source,
     plate: () => queue.plate(),
     queueActive: () => queue.activeJob() !== null,
+    spoolPlaces: () => slots.spoolPlaces(),
     log,
   });
   // A power cut takes what ran on the printer with it.
@@ -466,6 +469,8 @@ const printer = createPrinterService({
   // What is left on the spools in the slots, for the pre-flight's low-filament warning: from the copy of the app's
   // spools, never in the snapshot.
   spoolRemaining: () => slots.spoolRemaining(),
+  // Where the spools are, for the ones a person chose for a job.
+  spoolPlaces: () => slots.spoolPlaces(),
 });
 // Running prints and prints from the printer's screen for the print records. The replay's prints are no printer's now.
 const stopHistory = history.watch({

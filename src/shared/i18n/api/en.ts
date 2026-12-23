@@ -52,6 +52,8 @@ export const en = {
     overrideNotUsed: (filamentId: number) =>
       `Filament ${filamentId} is not used by this print, so it cannot be given a slot.`,
     overrideTwice: (filamentId: number) => `Filament ${filamentId} was given more than one slot.`,
+    spoolTwice: (filamentId: number) => `Filament ${filamentId} was given more than one spool.`,
+    spoolUnknown: (spoolId: number) => `Spool ${spoolId} is not in the inventory.`,
     resultChanged:
       "The pre-flight check's result changed since it was shown. Look at the job again and release it.",
     fileGone:
@@ -298,6 +300,16 @@ export const en = {
     notBridgeFile: 'Only files the bridge uploaded can be deleted from the USB stick.',
   },
   preflight: {
+    /** A place in a sentence. */
+    inSlot: (label: string) => `in slot ${label}`,
+    onHolder: 'on the external holder',
+    holderShort: 'the external holder',
+    both: (one: string, other: string) => `${one} and ${other}`,
+    notes: {
+      /** `now` with its preposition; `from` too, but between two slots of the AMS the slot alone. */
+      spool_moved: (spool: string, now: string, from: string) =>
+        `${spool} is ${now} now instead of ${from}. The print takes it from there.`,
+    },
     blockers: {
       printer_unreachable: 'The bridge has no connection to the printer.',
       printer_busy: 'The printer is busy with another print.',
@@ -335,6 +347,12 @@ export const en = {
         `The chosen slot for filament ${filamentId} has no spool loaded.`,
       ams_reading: (filamentId: string) =>
         `The AMS is still reading a spool, so filament ${filamentId} cannot be matched yet. Try again in a moment.`,
+      spool_not_loaded: (spool: string, substitute: boolean) =>
+        `${spool} is in no slot. ${substitute ? 'Load it, or take one of the same kind that is loaded.' : 'Load it and assign it to its slot.'}`,
+      spool_in_two_slots: (spool: string, slots: string) =>
+        `${spool} is reported in two slots: ${slots}. Read both again in the AMS.`,
+      spool_slot_unverified: (spool: string, place: string) =>
+        `It is not certain that ${spool} is ${place}: the AMS has not read the slot since it was empty. Read it again.`,
       external_spool_multi_filament: 'The external spool can only be used for single-filament prints.',
     },
     warnings: {
@@ -354,7 +372,9 @@ export const en = {
         `Filament ${filamentId} is not used on this plate. The slot chosen for it is ignored.`,
       spool_color_mismatch: (slot: string, spoolColor: string, slotColor: string) =>
         `The spool assigned to ${slot} is ${spoolColor}, but the slot reports ${slotColor}, and the printer goes by the slot. It was likely put in during a print, which does not set the slot: check the spool, and assign it again while no print runs.`,
-      /** The slot in the text above: `slot A2`, or the external holder. */
+      other_spool_in_slot: (filamentId: string, chosen: string, place: string, there: string) =>
+        `Filament ${filamentId}: ${there} is ${place} (set by hand), not ${chosen}.`,
+      /** The slot in a text above: `slot A2`, or the external holder. */
       amsSlot: (label: string) => `slot ${label}`,
       externalHolder: 'the external holder',
     },

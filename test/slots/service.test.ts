@@ -1441,6 +1441,88 @@ describe('what is left on the spools in the slots (to-do preflight-spool-remaini
   });
 });
 
+describe('where the spools are (to-do slicing-spool-slot-at-release)', () => {
+  const places = (service: Awaited<ReturnType<typeof setup>>['service']) =>
+    service.spoolPlaces().map((place) => [place.spool_id, place.target, place.read]);
+  const A = (trayId: number) => ({ kind: 'ams', unit: 0, slot: trayId });
+  const empty = (trayId: number) =>
+    slot(0, trayId, { state: 10, present: false, tray_type: null, bambu: null });
+  const white = (trayId: number, change: Partial<SlotDetail> = {}) =>
+    slot(0, trayId, { bambu: true, tray_uuid: WHITE_UUID, tag_uid: '1122334455667788', ...change });
+
+  it('names each assigned spool with its slot, as the inventory names it', async () => {
+    const { service } = await setup();
+    service.start();
+    await service.assign(at(0, 0), PETG);
+    expect(places(service)).toEqual([
+      [PETG, A(0), true],
+      [WHITE, A(1), true],
+    ]);
+    const { name, code } = service.list().slots[0]!.spool!;
+    expect(service.spoolPlaces()[0]).toMatchObject({ name, code: code ?? null });
+    await service.assign(at(255, 254), PETG);
+    expect(places(service)).toEqual([
+      [WHITE, A(1), true],
+      [PETG, { kind: 'external' }, true],
+    ]);
+    service.stop();
+  });
+
+  it('knows no place of a spool that was pulled out, and of one put back only once it is assigned', async () => {
+    const { service, feed } = await setup();
+    service.start();
+    await service.assign(at(0, 0), PETG);
+    feed.report([empty(0), ...SLOTS.slice(1)]);
+    expect(places(service)).toEqual([[WHITE, A(1), true]]);
+    feed.report([slot(0, 0, { state: 1 }), ...SLOTS.slice(1)]);
+    feed.report(SLOTS);
+    expect(places(service)).toEqual([[WHITE, A(1), true]]);
+    service.stop();
+  });
+
+  it('says when the AMS has not read the slot since it was empty', async () => {
+    const { service, feed } = await setup();
+    service.start();
+    feed.report([empty(0), ...SLOTS.slice(1)]);
+    // Filled again without a read, and assigned by a person.
+    feed.report(SLOTS);
+    await service.assign(at(0, 0), PETG);
+    expect(places(service)).toEqual([
+      [PETG, A(0), false],
+      [WHITE, A(1), true],
+    ]);
+    service.stop();
+  });
+
+  it('gives both slots of a Bambu spool that two slots show, and never the one its assignment is about to leave', async () => {
+    const { service, feed } = await setup();
+    service.start();
+    // Between pulling and pushing, two slots show its tag.
+    feed.report([white(0), ...SLOTS.slice(1)]);
+    expect(places(service)).toEqual([
+      [WHITE, A(1), true],
+      [WHITE, A(0), true],
+    ]);
+    // The watcher has not seen this report yet: slot 1 shows another tag, so the spool is not there any more.
+    feed.replace([white(0), white(1, { tray_uuid: OTHER_UUID }), ...SLOTS.slice(2)]);
+    expect(places(service)).toEqual([[WHITE, A(0), true]]);
+    // Not by a tag of a slot that is being read.
+    feed.replace([white(0, { state: 5, reading: true }), white(1, { tray_uuid: OTHER_UUID })]);
+    expect(places(service)).toEqual([]);
+    service.stop();
+  });
+
+  it('keeps what was last known while the printer is off, and knows nothing before the first report or in a replay', async () => {
+    const { service, feed, db } = await setup();
+    service.start();
+    feed.report(SLOTS, false);
+    expect(places(service)).toEqual([[WHITE, A(1), true]]);
+    service.stop();
+    expect(places((await setup({ db, readOnly: true })).service)).toEqual([]);
+    expect(places((await setup({ slots: null })).service)).toEqual([]);
+  });
+});
+
 describe('the copy behind the slots (to-do spool-copy-stale-weight)', () => {
   const quantityIn = (service: Awaited<ReturnType<typeof setup>>['service'], trayId: number) =>
     service.list().slots.find((s) => s.ams_id === 0 && s.tray_id === trayId)?.spool?.quantity_g;

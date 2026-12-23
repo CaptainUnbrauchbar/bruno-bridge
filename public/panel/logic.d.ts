@@ -428,7 +428,14 @@ export type JobFilamentChip = {
   slot: string | null;
 };
 export function jobFilamentChips(job: unknown, t: Record<string, unknown>, lang: string): JobFilamentChip[];
-export type PreflightCheckLine = { tone: 'pass' | 'warn' | 'fail'; text: string; colorHex: string | null };
+export type PreflightCheckLine = {
+  tone: 'pass' | 'note' | 'warn' | 'fail';
+  /** With `spool_not_loaded`: the loaded spools a person may take instead. */
+  takes?: { filamentId: number; spoolId: number; label: string }[];
+  text: string;
+  colorHex: string | null;
+};
+export function spoolPlacesKey(slots: unknown): string;
 export function summarizePreflightChecks(
   job: unknown,
   plateType: string | null | undefined,

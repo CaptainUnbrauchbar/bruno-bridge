@@ -19,7 +19,7 @@ import { createQueueRunner, type QueueRunner } from '../../src/services/queue/ru
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { wirePrinterStoreToQueue } from '../../src/services/queue/wiring.ts';
 import type { AssignedSlotProfile } from '../../src/services/printer/kprofile.ts';
-import type { SpoolRemainingInfo } from '../../src/services/preflight/mapping.ts';
+import type { ChosenSpool, SpoolPlace, SpoolRemainingInfo } from '../../src/services/preflight/mapping.ts';
 import type { Job } from '../../src/shared/queue.ts';
 import type { PrintAmsMapping } from '../../src/shared/preflight.ts';
 import type { ParsedFilament } from '../../src/shared/threemf.ts';
@@ -104,6 +104,8 @@ async function harness(
     startTimeoutMs?: number;
     /** The slots with a spool the bridge wrote, for the start's K-profile re-selection (AP-33 step 3). */
     assignedSlots?: () => AssignedSlotProfile[];
+    /** Where the spools are (the control's `spoolPlaces`). */
+    spoolPlaces?: () => SpoolPlace[];
     /** The tries of a failed `startAborted` (see the runner's options). */
     abortTries?: number;
     abortRetryMs?: number;
@@ -147,6 +149,7 @@ async function harness(
     nowMs,
     startTimeoutMs: options.startTimeoutMs ?? START_TIMEOUT_MS,
     assignedSlots: options.assignedSlots,
+    spoolPlaces: options.spoolPlaces,
     kProfileReplyTimeoutMs: 300,
     kProfileSelectTimeoutMs: 300,
   });
@@ -268,12 +271,14 @@ async function harness(
       mapping = SLOT_0,
       nozzleDiameter = 0.4,
       nozzleFlow = 'standard',
+      filamentSpools,
     }: {
       filaments?: ParsedFilament[];
       mapping?: PrintAmsMapping;
       /** The nozzle the file is sliced for: 0.4 mm, standard, unless given. */
       nozzleDiameter?: number | null;
       nozzleFlow?: 'standard' | 'high_flow' | null;
+      filamentSpools?: ChosenSpool[];
     } = {},
   ) => {
     fileCount += 1;
@@ -284,6 +289,7 @@ async function harness(
       filename: `${name}.gcode.3mf`,
       filePath,
       plate: 1,
+      filamentSpools,
       metadata: {
         md5: VALID_MD5,
         printerModel: 'Fake P2S',
@@ -756,6 +762,40 @@ describe('a start that fails before the send', () => {
       status: 'QUEUED',
       printMapping: SLOT_0,
       preflightResult: { phase: 'start', status: 'passed', print_mapping: { ams_mapping: [1] } },
+    });
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.queue.plate().state).toBe('clear');
+  });
+
+  it('puts the job back on hold when its chosen spool changed slots during the upload, though both look the same', async () => {
+    const inSlot = (slot: number): SpoolPlace => ({
+      spool_id: 4,
+      name: 'PLA White',
+      code: 'F004',
+      target: { kind: 'ams', unit: 0, slot },
+      read: true,
+    });
+    let place = inSlot(0);
+    const h = await harness({ spoolPlaces: () => [place] });
+    const white = (id: string) => ({ id, tray_type: 'PLA', tray_color: 'FFFFFFFF', state: 11 });
+    h.fake.report(
+      readyReport({ ams: { tray_exist_bits: '3', ams: [{ id: '0', tray: [white('0'), white('1')] }] } }),
+    );
+    await waitFor(() => expect(h.store.current().ams[0]?.trays[1]?.present).toBe(true));
+    const { target, read: _read, ...spool } = place;
+    const job = h.releasedJob('cube', {
+      filamentSpools: [{ ...spool, filament_id: 1, tray_info_idx: null, target }],
+    });
+    const letGo = h.holdUploads();
+    h.confirmPlate();
+    await waitFor(() => expect(h.uploads).toHaveLength(1));
+    place = inSlot(1);
+    letGo();
+
+    await waitFor(() => expect(h.queue.job(job.id).holdReason).toBe('mapping_changed'));
+    expect(h.queue.job(job.id).preflightResult).toMatchObject({
+      phase: 'start',
+      notes: [{ code: 'spool_moved' }],
     });
     expect(h.projectFiles()).toEqual([]);
     expect(h.queue.plate().state).toBe('clear');

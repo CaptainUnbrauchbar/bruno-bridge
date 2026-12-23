@@ -96,7 +96,7 @@ when they need it. Read the section of the area you change; keep it current in t
   re-check of all `QUEUED` jobs on the first fresh report after start, when the printer returns to sight (reconnect
   or silent gap > `REPORT_STALE_MS`), or when `preflightInputFingerprint` changes (plate type, AMS and
   external-spool trays, nozzle, printer model, the spools' tag ids, and what the copy says is left on the spools in
-  the slots – a booking, a weighing or an assignment tells the re-checker through `spoolChanges`, the slot service's
+  the slots, and which spool is in which slot – a booking, a weighing or an assignment tells the re-checker through `spoolChanges`, the slot service's
   `subscribe`, since no printer report brings it), plus any newly queued `pending` jobs while the printer is in sight –
   never running while the printer is out of sight or its model is not known yet (no `get_version` answer), so a
   switched-off printer or a missing model never revokes releases. The texts of `preflight_result` are built per
@@ -911,7 +911,7 @@ when they need it. Read the section of the area you change; keep it current in t
   released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details).
   **The panel runs the queue** (to-do `panel-queue-control`, owner 2026-12-18; the panel token may release, hold,
   move, queue again and delete, and change a job on hold – slots chosen by hand, print options:
-  `PATCH /api/jobs/{id}`, not on the panel's screen yet –, never upload or link a print request): a queued job on hold whose pre-flight passed without warnings carries
+  `PATCH /api/jobs/{id}`, on the panel's screen only to take another spool, below –, never upload or link a print request): a queued job on hold whose pre-flight passed without warnings carries
   one main button on its card – **Start** when the release would start it right away (no active job, printer in
   sight and idle or ended, plate `clear`, no released job ahead: `startOutlook` over `GET /api/queue`'s decision
   and plate and the live snapshot; never while the printer reports no USB stick), otherwise **Release**, with the
@@ -960,9 +960,14 @@ when they need it. Read the section of the area you change; keep it current in t
   after the window: Chromium hit-tests a touch's click at the lift, where the shield may be gone (`createTapGuard`,
   by pointer id in the capture phase; `pointerup` passes, as only the ends of holds listen to it). The queue is read
   again when an input of the bridge's automatic re-check changes – plate type, nozzle, AMS trays (`recheckKey`; once
-  more 1.5 s later, after the re-check) –, so a card shows the result and mapping its Start releases. Why the
+  more 1.5 s later, after the re-check), or a spool assigned to another slot (`spoolPlacesKey`, 1.5 s later) –, so a card shows the result and mapping its Start releases. Why the
   bridge put a job back on hold (`hold_reason`) is a line on the card and a sentence in the details
-  (`holdReasonText`; a reason added later reads generically). A segmented control **Queue | History** in the
+  (`holdReasonText`; a reason added later reads generically). **Chosen spools in the details**
+  (to-do `slicing-spool-slot-at-release`): the checks name the spool with its slot (“PLA Black (F004) → A3”), a grey “i”
+  line says that it moved, and under a missing one stands a button per loaded spool of the same filament and colour
+  (`spoolTakes`, `PATCH /api/jobs/{id}`); the job stays on hold. While a job waits for a chosen spool only
+  (`waitsForSpoolOnly`), the chips show each filament's own slot and what passed stays above the blocker; with any other
+  blocker the details list the blockers alone. A segmented control **Queue | History** in the
   card's head switches to the ended jobs (`selectHistoryJobs`: `COMPLETED`, `FAILED`, `CANCELLED` from the same
   overview, the latest 20 first, each with thumbnail, name, `[state]`, end time and the failure reason; a
   `FAILED` job with the printer's `print_error` shows its code beside the state word, `[fehlgeschlagen] 0300-8014`,
@@ -1387,6 +1392,13 @@ when they need it. Read the section of the area you change; keep it current in t
      `PATCH /api/jobs/{id}` while it is on hold, to-do `bridge-job-edit-api`; `docs/QUEUE.md`, "Editing a job on
      hold"), and every pre-flight of the job passes them: the release (`evaluateJobReleasePreflight`, also for the
      automatic re-check) and the start (`startInputForJob`), so the start's mapping meets the released one.
+     **Chosen spools (to-do `slicing-spool-slot-at-release`):** a filament with a spool a person chose
+     (`chosen_spools`, `jobs.filament_spools_json`) is mapped to the slot that spool is in now, after an override and
+     before any automatic matching, and the slot is taken out of the pool. The places come from the slot service
+     (`spoolPlaces()`: the assignments the watcher is not about to end, plus the slots whose Bambu tag is a spool's of the
+     copy; `read: false` for an `unverified` slot), through `PrinterService.spoolPlaces()` for the release and the
+     re-check and the control's `spoolPlaces` for the start. A control or service without them knows no place, so a
+     chosen spool blocks: the safe side. The rules in a table: `docs/QUEUE.md`, "Chosen spools".
      **Remaining weight (to-do `preflight-spool-remaining`):** per mapped slot the grams of all filaments mapped
      there together are compared with what is left on its spool; no more left than the grams plus a **reserve of
      20 g** – exactly the reserve to spare counts (the owner's example: 200 g left, a print of 180 g) (`LOW_FILAMENT_BUFFER_GRAMS`; owner, 2026-12-19: the slicer's grams and the app's weight are both
@@ -3683,8 +3695,9 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Result → job:** the one `.gcode.3mf` in `out/` is stored like an upload (`JobFileStore.saveNodeUpload`, named
     after the model: `bracket.stl` → `bracket.gcode.3mf`), parsed and queued by `queueSavedThreeMf` with the
     request's id – on hold, pre-flight pending, its thumbnail extracted (the unit slices with pictures). Then
-    `queue.edit` sets the job's one used filament to the chosen slot (`filament_overrides`) and runs the release
-    pre-flight; if that fails the job stays, pending. From there it is a job like any other: the app's request
+    the release pre-flight runs. The spools the filaments were chosen by, also through a slot, go into the queue with the
+    job (`filament_spools`), and the pre-flight looks up where they are; a slot without a known spool becomes the job's
+    hand-set one (`queue.edit`, `filament_overrides`). If the pre-flight fails the job stays, pending. From there it is a job like any other: the app's request
     hears of it through the job events, a person releases it and confirms the plate. A cancel is refused once
     `importing` began: delete the job instead.
   - **Slicing a model again** (`replaces_job_id` of the start, to-do `slicing-service-followups`): the job of the
@@ -3814,9 +3827,9 @@ when they need it. Read the section of the area you change; keep it current in t
     - **Several filaments:** a filament per colour of the plate (`filaments` of the start); the same slot, spool or
       material and colour for two colours is one filament. All of one material, at most as many as the AMS has slots,
       never the external holder beside another. Each has its own preset (`in/filament-1.json`, …), and all go on to
-      their next candidate together when OrcaSlicer cannot load one, as it does not say which. A chosen slot, or the
-      slot a chosen spool is in when the result is imported, becomes the job's override; the rest is mapped by the
-      release pre-flight.
+      their next candidate together when OrcaSlicer cannot load one, as it does not say which. The job keeps each
+      chosen spool, also one chosen by its slot, and the release pre-flight finds its slot; the rest is mapped by
+      material and colour.
     - **What OrcaSlicer 2.5.4 does without a word, found in trials on 2026-12-22, and what the bridge does about it:**
       a colour without a filament is printed in the first one, so after every run each colour that must be visible has
       to be among the result's filaments and nothing else may be (`colours_lost`; a colour only a modifier or a part

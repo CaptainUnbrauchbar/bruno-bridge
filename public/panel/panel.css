@@ -1917,6 +1917,31 @@ svg.i {
   color: var(--ok);
 }
 
+.check-item.is-note .check-mark,
+.check-item.is-note .check-text {
+  color: var(--ink-2);
+}
+
+.check-item.is-note .check-mark {
+  font-family: var(--f-mono);
+}
+
+/* A missing spool: the loaded ones to take instead, under its line */
+.check-item:has(.check-takes) {
+  flex-wrap: wrap;
+}
+
+.check-item:has(.check-takes) .check-text {
+  flex: 1;
+}
+
+.check-takes {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .check-item.is-warn .check-mark,
 .check-item.is-warn .check-text {
   color: var(--warn);

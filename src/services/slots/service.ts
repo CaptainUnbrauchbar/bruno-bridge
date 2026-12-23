@@ -67,6 +67,7 @@ import type {
 } from '../../shared/slots.ts';
 import type { Spool } from '../../shared/spools.ts';
 import type { Database } from '../../db/database.ts';
+import type { FilamentTarget } from '../../shared/preflight.ts';
 import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
 import {
   findSlot,
@@ -75,8 +76,8 @@ import {
   type PrinterControlService,
 } from '../printer/control.ts';
 import type { AssignedSlotProfile } from '../printer/kprofile.ts';
-import { normalizeMaterial, type SpoolRemainingInfo } from '../preflight/mapping.ts';
-import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
+import { normalizeMaterial, type SpoolPlace, type SpoolRemainingInfo } from '../preflight/mapping.ts';
+import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, TRAY_READY, type SlotDetail } from '../printer/model.ts';
 import type { SlicerPresetLookup } from '../printer/snapshot.ts';
 import type { SpoolService } from '../spools/service.ts';
 import { bambuSpoolIdOf, releaseReason, retagged, shownTag, verificationOf } from './rules.ts';
@@ -156,6 +157,13 @@ export interface SlotService {
    * spool entered without any weight 0 g, and an empty spool is not loaded, so on a loaded spool it means unknown.
    */
   spoolRemaining(): SpoolRemainingInfo[];
+  /**
+   * Where the spools are, for a job a spool was chosen for: each assigned spool with its slot, and each one whose tag a
+   * slot shows – the same spool twice while two slots show it. `read` is `false` for a slot the AMS has not read since it
+   * was seen empty. Not an assignment the next look of the watcher ends (`releaseReason`). As last known while the printer
+   * is out of sight, like the trays the pre-flight maps to: the start looks again. None in the replay.
+   */
+  spoolPlaces(): SpoolPlace[];
   /** Whether the slot values are the printer's right now, and if not why and since when; `list()` carries the same. */
   freshness(): SlotListFreshness;
   /**
@@ -210,6 +218,10 @@ const settingText = (value: string | null | undefined): string | null => {
   return text === '' ? null : text;
 };
 const key = (amsId: number, trayId: number) => `${amsId}/${trayId}`;
+
+/** A slot as the pre-flight names it. */
+const targetOf = (amsId: number, trayId: number): FilamentTarget =>
+  isExternal(amsId, trayId) ? { kind: 'external' } : { kind: 'ams', unit: amsId, slot: trayId };
 
 export function createSlotService(options: SlotServiceOptions): SlotService {
   const { db, source, control, spools, log } = options;
@@ -789,13 +801,39 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       return spoolsInSlots()
         .filter(({ spool }) => spool.quantity_g > 0)
         .map(({ row, spool }) => ({
-          target: isExternal(row.ams_id, row.tray_id)
-            ? ({ kind: 'external' } as const)
-            : ({ kind: 'ams', unit: row.ams_id, slot: row.tray_id } as const),
+          target: targetOf(row.ams_id, row.tray_id),
           remaining_grams: spool.quantity_g,
           // The pre-flight warns when the slot reports another colour (a spool assigned without a write).
           color_hex: spool.color_hex,
         }));
+    },
+
+    spoolPlaces() {
+      const observation = source.current();
+      if (options.readOnly || !observation) return [];
+      const places = new Map<string, SpoolPlace>();
+      const add = (amsId: number, trayId: number, spool: Spool | null, spoolId: number) =>
+        places.set(`${spoolId}@${key(amsId, trayId)}`, {
+          spool_id: spoolId,
+          name: spool?.name ?? `#${spoolId}`,
+          code: spool?.code ?? null,
+          target: targetOf(amsId, trayId),
+          read: !unverified.has(key(amsId, trayId)),
+        });
+      for (const row of store.all()) {
+        const slot = findSlot(observation.slots, { amsId: row.ams_id, trayId: row.tray_id });
+        const reason = releaseReason(row, slot);
+        // As the watcher does (`observe`): the tag fields of a slot that was not read end nothing.
+        if (reason === 'removed' || (reason && !unverified.has(key(row.ams_id, row.tray_id)))) continue;
+        add(row.ams_id, row.tray_id, spools.find(row.spool_id), row.spool_id);
+      }
+      for (const slot of observation.slots) {
+        const uuid = slot.state === TRAY_READY && slot.reading !== true ? bambuSpoolIdOf(slot) : null;
+        if (uuid === null || unverified.has(key(slot.ams_id, slot.tray_id))) continue;
+        const spool = spools.findByTrayUuid(uuid);
+        if (spool) add(slot.ams_id, slot.tray_id, spool, spool.id);
+      }
+      return [...places.values()];
     },
 
     start() {

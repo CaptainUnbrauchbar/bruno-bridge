@@ -8,6 +8,7 @@
 //   - printer coming into sight (first fresh report after a bridge start, reconnect, or after a stale report gap)
 //   - what is left on the spools in the slots as the copy of the app's spools says (a booking, a weighing, an
 //     assignment: `spoolChanges`), for the low-filament warning
+//   - which spool is in which slot, for the spools a person chose for a job (`spoolPlaces`; also `spoolChanges`)
 // Also checks newly queued `pending` jobs while the printer is in sight so a person never has to tap
 // "run pre-flight again" after an admin upload or requeue.
 //
@@ -106,6 +107,9 @@ export function createPreflightRechecker({
     scheduledFingerprint = null;
   }
 
+  const inputsOf = (snapshot: PrinterSnapshot) =>
+    preflightInputFingerprint(snapshot, printer.spoolIds(), printer.spools(), printer.spoolPlaces());
+
   function isInSight(snapshot: PrinterSnapshot): boolean {
     return queue.printerView()?.connected === true && reportIsFresh(snapshot.connection, nowMs());
   }
@@ -163,7 +167,7 @@ export function createPreflightRechecker({
     // Began meanwhile: the next report after it schedules again.
     if (inFlux()) return;
 
-    const fingerprint = preflightInputFingerprint(snapshot, printer.spoolIds(), printer.spools());
+    const fingerprint = inputsOf(snapshot);
     // A `pending` run checks only some jobs: inputs that changed since it was scheduled need every job checked.
     const runMode = fingerprint === lastCheckedFingerprint ? mode : 'all';
     const reportMs = Date.parse(snapshot.connection.last_report_at ?? '');
@@ -244,7 +248,7 @@ export function createPreflightRechecker({
         return;
       }
 
-      const fingerprint = preflightInputFingerprint(snapshot, printer.spoolIds(), printer.spools());
+      const fingerprint = inputsOf(snapshot);
       if (fingerprint !== lastCheckedFingerprint) {
         schedule('all', fingerprint);
         return;

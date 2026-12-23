@@ -548,6 +548,7 @@ export const TEXTS = {
     checkPlate: (label) => `Plate: ${label}`,
     checkFilament: (material, slot) => `${material} → ${slot}`,
     unmappedSlot: 'unmapped',
+    takeSpool: (spool, slot) => `Take ${spool} from ${slot}`,
     moreItems: (n) => `+${n} more`,
     lastPrintTitle: 'Last print',
     jobDetailChecks: 'Pre-flight check',
@@ -1088,6 +1089,7 @@ export const TEXTS = {
     checkPlate: (label) => `Platte: ${label}`,
     checkFilament: (material, slot) => `${material} → ${slot}`,
     unmappedSlot: 'offen',
+    takeSpool: (spool, slot) => `${spool} aus ${slot} nehmen`,
     moreItems: (n) => `+${n} weitere`,
     lastPrintTitle: 'Letzter Druck',
     jobDetailChecks: 'Vorabprüfung',
@@ -2823,6 +2825,40 @@ export function describePrintWarning(snapshot, t) {
   return { codeText, text: t.warnPrinterPaused(codeText), ignorable: false };
 }
 
+/** The blockers of a chosen spool that cannot be printed from as it is: all of them wait for a person at the AMS. */
+const SPOOL_BLOCKERS = new Set(['spool_not_loaded', 'spool_in_two_slots', 'spool_slot_unverified']);
+
+/**
+ * Whether a blocked job only waits for a chosen spool: everything else passed (the pre-flight runs every check), and
+ * each filament has a state of its own in `filaments`, though the job has no mapping to print with.
+ */
+function waitsForSpoolOnly(result) {
+  const blockers = Array.isArray(result?.blockers) ? result.blockers : [];
+  return (
+    result?.status === 'blocked' && blockers.length > 0 && blockers.every((b) => SPOOL_BLOCKERS.has(b?.code))
+  );
+}
+
+/**
+ * The slot of the filament at `index` of a job's file, as a person reads it, or `null`: from the mapping to print with,
+ * and while the job only waits for a chosen spool from the filament's own state.
+ */
+function filamentSlot(job, index, t) {
+  const result = job?.preflight_result;
+  const mapping = result?.print_mapping?.ams_mapping2;
+  if (Array.isArray(mapping)) return formatMappingTarget(mapping[index], t);
+  if (!waitsForSpoolOnly(result) || !Array.isArray(result.filaments)) return null;
+  const id = job.filaments?.[index]?.id;
+  const target = result.filaments.find(
+    (entry) => entry?.filament_id === id && entry.status === 'mapped',
+  )?.target;
+  return target ? targetSlot(target, t) : null;
+}
+
+/** A slot as the pre-flight names it (`{ kind, unit, slot }`): `A1` … or `Ext`. */
+const targetSlot = (target, t) =>
+  target.kind === 'external' ? t.externalShort : slotLabel(target.unit, target.slot);
+
 /**
  * PWA-style filament mapping chips for a job card: shows each used filament's colour, material, grams and mapped
  * slot (`A1`..`A4`, `HT1`, `Ext`, or unmapped).
@@ -2830,7 +2866,6 @@ export function describePrintWarning(snapshot, t) {
 export function jobFilamentChips(job, t, lang) {
   const filaments = Array.isArray(job?.filaments) ? job.filaments : [];
   if (filaments.length === 0) return [];
-  const mapping = job?.preflight_result?.print_mapping?.ams_mapping2;
   // What the pre-flight read in each mapped slot (bridges since release-seen-mapping), by the file's filament id.
   const seen = new Map();
   for (const entry of Array.isArray(job?.preflight_result?.filaments) ? job.preflight_result.filaments : []) {
@@ -2847,7 +2882,7 @@ export function jobFilamentChips(job, t, lang) {
     ) {
       continue;
     }
-    const slot = Array.isArray(mapping) ? formatMappingTarget(mapping[i], t) : null;
+    const slot = filamentSlot(job, i, t);
     const target = slot ? (seen.get(f.id) ?? null) : null;
     chips.push({
       material: f.type || t.unknownValue,
@@ -2862,27 +2897,66 @@ export function jobFilamentChips(job, t, lang) {
   return chips;
 }
 
+/** A spool as a person finds it: its name and the code on its label. */
+const spoolLabel = (spool) => (spool.code ? `${spool.name} (${spool.code})` : spool.name);
+
 /**
- * Pre-flight checklist items for a job detail view or compact blocker summary:
- * each item is `{ tone: 'pass' | 'warn' | 'fail', text: string, colorHex: string | null }`.
+ * The loaded spools a person may take for a chosen one that is in no slot (`substitutes` of `spool_not_loaded`), each a
+ * button: `{ filamentId, spoolId, label }`. None is taken by itself.
+ */
+function spoolTakes(blocker, t) {
+  if (!Array.isArray(blocker?.substitutes) || !Number.isInteger(blocker.filament_id)) return [];
+  return blocker.substitutes
+    .filter((spool) => Number.isInteger(spool?.spool_id) && typeof spool.name === 'string' && spool.target)
+    .map((spool) => ({
+      filamentId: blocker.filament_id,
+      spoolId: spool.spool_id,
+      label: t.takeSpool(spoolLabel(spool), targetSlot(spool.target, t)),
+    }));
+}
+
+/** The blockers of a result as checklist items, the first four and how many more. */
+function blockerChecks(result, t) {
+  const blockers = Array.isArray(result.blockers) ? result.blockers : [];
+  const items = blockers.slice(0, 4).map((b) => {
+    const takes = spoolTakes(b, t);
+    return {
+      tone: 'fail',
+      text: b.message || b.code,
+      colorHex: null,
+      ...(takes.length > 0 ? { takes } : {}),
+    };
+  });
+  if (blockers.length > 4) {
+    items.push({ tone: 'fail', text: t.moreItems(blockers.length - 4), colorHex: null });
+  }
+  return items;
+}
+
+/**
+ * Which spool is in which slot, as a key: the bridge looks up the spools chosen for its jobs there, and no report of the
+ * printer tells when one is assigned. When it changes the panel reads the queue again, as for `recheckKey`.
+ */
+export function spoolPlacesKey(slots) {
+  const places = (Array.isArray(slots) ? slots : []).map((slot) =>
+    [slot?.ams_id, slot?.tray_id, slot?.assignment?.spool_id ?? null, slot?.unverified === true].join(' '),
+  );
+  return places.sort().join('|');
+}
+
+/**
+ * Pre-flight checklist items for a job detail view or compact blocker summary: each item is
+ * `{ tone: 'pass' | 'note' | 'warn' | 'fail', text: string, colorHex: string | null }`, a blocker with `takes` when
+ * another spool can be taken (`spoolTakes`). A blocked job lists its blockers only, unless it just waits for a chosen
+ * spool: then what passed stays above them, so that one sees what is left to do.
  */
 export function summarizePreflightChecks(job, plateType, t) {
   if (!job) return [];
   const result = job.preflight_result;
   if (!result) return [];
 
-  if (result.status === 'blocked') {
-    const blockers = Array.isArray(result.blockers) ? result.blockers : [];
-    const items = blockers.slice(0, 4).map((b) => ({
-      tone: 'fail',
-      text: b.message || b.code,
-      colorHex: null,
-    }));
-    if (blockers.length > 4) {
-      items.push({ tone: 'fail', text: t.moreItems(blockers.length - 4), colorHex: null });
-    }
-    return items;
-  }
+  const blocked = result.status === 'blocked' ? blockerChecks(result, t) : [];
+  if (result.status === 'blocked' && !waitsForSpoolOnly(result)) return blocked;
 
   const items = [{ tone: 'pass', text: t.checkPrinterNozzle, colorHex: null }];
   const resolvedPlate = plateTypeName(job.plate_type ?? plateType, t, true);
@@ -2890,19 +2964,34 @@ export function summarizePreflightChecks(job, plateType, t) {
     items.push({ tone: 'pass', text: t.checkPlate(resolvedPlate), colorHex: null });
   }
 
-  const mapping = result.print_mapping?.ams_mapping2;
   const filaments = Array.isArray(job.filaments) ? job.filaments : [];
-  if (Array.isArray(mapping) && filaments.length > 0) {
+  if (filaments.length > 0) {
+    // The chosen spool by its name, where the mapping followed it; a slot set by hand may hold another one.
+    const followed = new Set(
+      (Array.isArray(result.filaments) ? result.filaments : [])
+        .filter((entry) => entry?.match_kind === 'spool')
+        .map((entry) => entry.filament_id),
+    );
+    const spools = (Array.isArray(job.filament_spools) ? job.filament_spools : []).filter(
+      (spool) => typeof spool?.name === 'string' && followed.has(spool.filament_id),
+    );
     for (let i = 0; i < filaments.length; i += 1) {
       const f = filaments[i];
-      const slot = formatMappingTarget(mapping[i], t);
+      const slot = filamentSlot(job, i, t);
       if (!f || !slot) continue;
+      const spool = spools.find((one) => one.filament_id === f.id);
       items.push({
         tone: 'pass',
-        text: t.checkFilament(f.type || t.unknownValue, slot),
+        text: t.checkFilament(spool ? spoolLabel(spool) : f.type || t.unknownValue, slot),
         colorHex: cssColor(f.color_hex),
       });
     }
+  }
+
+  if (blocked.length > 0) return [...items, ...blocked];
+
+  for (const note of Array.isArray(result.notes) ? result.notes : []) {
+    if (note?.message) items.push({ tone: 'note', text: note.message, colorHex: null });
   }
 
   const warnings = Array.isArray(result.warnings) ? result.warnings : [];
