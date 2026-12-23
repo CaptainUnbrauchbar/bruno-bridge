@@ -1369,7 +1369,9 @@ function renderActivePrintStrip(box, snapshot, queue) {
   const warnEl = $('active-warn');
   // The run-out's own code says nothing the card does not say.
   if (warning && !(runout && latestRunout.waiting && isRunoutCode(snapshot.print_error))) {
-    warnEl.textContent = warning.text;
+    $('active-warn-title').textContent = warning.title ?? '';
+    $('active-warn-title').hidden = !warning.title;
+    $('active-warn-text').textContent = warning.text;
     warnEl.hidden = false;
   } else {
     warnEl.hidden = true;
