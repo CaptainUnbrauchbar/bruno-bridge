@@ -850,6 +850,42 @@ describe('panel mode derivation and queue selectors', () => {
       ignorable: false,
     });
   });
+
+  it('names spaghetti in short words of its own, as the printer reported it on 2026-12-23', () => {
+    const snapshot = {
+      state: 'paused',
+      print_error: 50_364_419,
+      print_error_message: 'A long text of the printer.',
+    };
+    expect(describePrintWarning(snapshot, TEXTS.en)).toEqual({
+      codeText: '0300-8003',
+      title: 'Spaghetti detected',
+      text: 'Check the print, then resume or cancel (0300-8003).',
+      ignorable: false,
+    });
+    expect(describePrintWarning(snapshot, TEXTS.de)?.title).toBe('Spaghetti erkannt');
+    for (const code of [0x0c00_8042, 0x0c00_c004]) {
+      expect(describePrintWarning({ ...snapshot, print_error: code }, TEXTS.en)?.title).toBe(
+        'Spaghetti detected',
+      );
+    }
+  });
+
+  it('says what the bridge says any other code means, the code alone only without a text', () => {
+    const snapshot = {
+      state: 'paused',
+      print_error: 0x0c00_803f,
+      print_error_message: ' The nozzle clumps. ',
+    };
+    expect(describePrintWarning(snapshot, TEXTS.en)).toEqual({
+      codeText: '0C00-803F',
+      text: 'The nozzle clumps. (0C00-803F)',
+      ignorable: false,
+    });
+    expect(describePrintWarning({ ...snapshot, print_error_message: '  ' }, TEXTS.de)?.text).toBe(
+      'Pausiert mit Warnung 0C00-803F.',
+    );
+  });
 });
 
 describe('confirming the plate on a hold', () => {

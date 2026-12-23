@@ -418,7 +418,7 @@ export function formatPrintErrorCode(code: number | null | undefined): string | 
 export function describePrintWarning(
   snapshot: unknown,
   t: Record<string, unknown>,
-): { codeText: string; text: string; ignorable: boolean } | null;
+): { codeText: string; title?: string; text: string; ignorable: boolean } | null;
 export type JobFilamentChip = {
   material: string;
   colorHex: string | null;
