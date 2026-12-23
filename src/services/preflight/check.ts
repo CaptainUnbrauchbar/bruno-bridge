@@ -30,8 +30,11 @@ import type {
   PrinterStateName,
 } from '../../shared/printer.ts';
 import type {
+  ChosenSpool,
+  FilamentTarget,
   ManualFilamentMapping,
   PreflightBlocker,
+  PreflightNote,
   PreflightPhase,
   PreflightResult,
   PreflightWarning,
@@ -40,7 +43,14 @@ import type { ParsedFilament } from '../../shared/threemf.ts';
 import type { PlateState } from '../queue/machine.ts';
 import { slotLabel } from '../printer/kprofile.ts';
 import { EXTERNAL_AMS_ID, type SlotDetail } from '../printer/model.ts';
-import { mapFilaments, spoolIdKey, targetKey, type SpoolIds, type SpoolRemainingInfo } from './mapping.ts';
+import {
+  mapFilaments,
+  spoolIdKey,
+  targetKey,
+  type SpoolIds,
+  type SpoolPlace,
+  type SpoolRemainingInfo,
+} from './mapping.ts';
 import { canonicalPrinterModel } from './models.ts';
 import { countsIn, scopeBlocker, type UnscopedBlocker } from './scope.ts';
 
@@ -79,6 +89,9 @@ export type PreflightInput = {
   printer: PreflightPrinterInfo;
   overrides?: readonly ManualFilamentMapping[];
   spools?: readonly SpoolRemainingInfo[];
+  /** The spools a person chose for the job's filaments, and where the spools are now. */
+  chosenSpools?: readonly ChosenSpool[];
+  spoolPlaces?: readonly SpoolPlace[];
 };
 
 export type PreflightOptions = {
@@ -152,7 +165,8 @@ export function preflightKnowsPrinterModel(snapshot: PreflightSnapshot): boolean
  * (`spoolIds`: the result keeps them for the job's `preflight_fingerprint`, so a tag that arrives a report after
  * the contents must bring a re-check too) and what the copy says is left on them (`spools`: it changes with a
  * booking, a weighing or an assignment, not with a status report, so the low-filament warning follows it) with
- * the colour of the spool assigned there (`spool_color_mismatch`). Unrelated
+ * the colour of the spool assigned there (`spool_color_mismatch`), and which spool is in which slot (`places`: two
+ * spools of one filament that change places are the same to the printer, and not to a job one was chosen for). Unrelated
  * fields (temperatures, progress, `in_use`, `remain_percent`, `plate.state`, `usb_stick`, `gcode_state`) are
  * excluded so routine status reports do not trigger re-checks: a Bambu spool's estimate follows the next re-check.
  */
@@ -160,6 +174,7 @@ export function preflightInputFingerprint(
   snapshot: PreflightSnapshot,
   spoolIds: SpoolIds,
   spools: readonly SpoolRemainingInfo[] = [],
+  places: readonly SpoolPlace[] = [],
 ): string {
   const printerModel = snapshot.firmware.modules?.find((m) => m.name === 'ota')?.product ?? null;
   const ams = [...snapshot.ams]
@@ -200,6 +215,7 @@ export function preflightInputFingerprint(
         spool.color_hex ?? null,
       ])
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    places: places.map((place) => [place.spool_id, targetKey(place.target), place.read].join(' ')).sort(),
   });
 }
 
@@ -208,7 +224,7 @@ export function preflightInputFingerprint(
  * Every blocker and warning carries its scope; phase `release` leaves out those of scope `moment`.
  */
 export function runPreflight(
-  { file, printer, overrides, spools }: PreflightInput,
+  { file, printer, overrides, spools, chosenSpools, spoolPlaces }: PreflightInput,
   { phase = 'start' }: PreflightOptions = {},
 ): PreflightResult {
   const blockers: UnscopedBlocker[] = [];
@@ -294,6 +310,8 @@ export function runPreflight(
     external_spool: printer.external_spool,
     overrides,
     spools,
+    chosen_spools: chosenSpools,
+    spool_places: spoolPlaces,
     spool_ids: printer.spool_ids,
   });
 
@@ -303,11 +321,32 @@ export function runPreflight(
     status: scoped.length === 0 ? 'passed' : 'blocked',
     blockers: scoped,
     warnings: mapping.warnings.filter((w) => countsIn(phase, w)),
+    ...(mapping.notes.length > 0 ? { notes: mapping.notes } : {}),
     filaments: mapping.entries,
     // Keep the ready-to-send print_mapping whenever filament mapping succeeded, so the UI can show it even while
     // e.g. the plate still awaits confirmation. Only a `passed` result may be sent to the printer.
     print_mapping: mapping.print_mapping,
   };
+}
+
+/** A place in a sentence: `in slot A2`, `on the external holder`. */
+const placeText = (target: FilamentTarget | undefined, m: ApiMessages): string =>
+  target === undefined
+    ? '?'
+    : target.kind === 'external'
+      ? m.preflight.onHolder
+      : m.preflight.inSlot(slotLabel(target.unit, target.slot));
+
+/** Formats a `PreflightNote` into a human-readable message in the requested language (`en` or `de`). */
+export function formatPreflightNote(note: PreflightNote, m: ApiMessages): string {
+  return m.preflight.notes.spool_moved(
+    note.spool,
+    placeText(note.target, m),
+    // Both in the AMS: the slot alone, "in slot A3 now instead of A1".
+    note.from.kind === 'ams' && note.target.kind === 'ams'
+      ? slotLabel(note.from.unit, note.from.slot)
+      : placeText(note.from, m),
+  );
 }
 
 /** Formats a `PreflightBlocker` into a human-readable message in the requested language (`en` or `de`). */
@@ -339,6 +378,27 @@ export function formatPreflightBlocker(blocker: PreflightBlocker, m: ApiMessages
       return t.filament_target_empty(String(blocker.filament_id ?? '?'));
     case 'ams_reading':
       return t.ams_reading(String(blocker.filament_id ?? '?'));
+    case 'spool_not_loaded':
+      return t.spool_not_loaded(blocker.expected ?? '?', (blocker.substitutes ?? []).length > 0);
+    case 'spool_in_two_slots': {
+      const labels = (targets: readonly FilamentTarget[]) =>
+        targets
+          .map((target) =>
+            target.kind === 'ams' ? slotLabel(target.unit, target.slot) : m.preflight.holderShort,
+          )
+          .reduce((one, other) => (one === '' ? other : m.preflight.both(one, other)), '') || '?';
+      const places = blocker.candidates ?? [];
+      // The external holder has no reader: only the slots of the AMS can be read again.
+      return t.spool_in_two_slots(
+        blocker.expected ?? '?',
+        labels(places),
+        labels(places.filter((target) => target.kind === 'ams')),
+      );
+    }
+    case 'spool_slot_taken':
+      return t.spool_slot_taken(blocker.expected ?? '?', placeText(blocker.target, m), blocker.actual ?? '?');
+    case 'spool_slot_unverified':
+      return t.spool_slot_unverified(blocker.expected ?? '?', placeText(blocker.target, m));
     default:
       return t[blocker.code];
   }
@@ -375,6 +435,13 @@ export function formatPreflightWarning(warning: PreflightWarning, m: ApiMessages
             ? t.externalHolder
             : t.amsSlot(slotLabel(warning.target.unit, warning.target.slot)),
         warning.expected ?? '?',
+        warning.actual ?? '?',
+      );
+    case 'other_spool_in_slot':
+      return t.other_spool_in_slot(
+        String(warning.filament_id ?? '?'),
+        warning.expected ?? '?',
+        placeText(warning.target, m),
         warning.actual ?? '?',
       );
   }

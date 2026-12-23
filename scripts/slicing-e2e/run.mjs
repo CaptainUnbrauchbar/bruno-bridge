@@ -511,6 +511,8 @@ scenario('5j', 'sliced again when the ended job was queued again: replaced', asy
       .join() === String(again.id),
     w.openJobs(a.request),
   );
+  // The app hears of the end first: until then the request prints for it, and it refuses to slice.
+  await w.settle({ ms: 30_000 });
   const two = await w.reach(a, await w.slice(a), 'done', 'failed');
   const open = w.openJobs(a.request);
   check('one job, the new one', open.length === 1 && open[0].id === two.job_id, [

@@ -125,6 +125,7 @@ import {
   spoolFill,
   spoolMissing,
   startOutlook,
+  spoolPlacesKey,
   summarizePreflightChecks,
   TAP_ABSORB_MS,
   TRAY_READY,
@@ -593,6 +594,159 @@ describe('panel mode derivation and queue selectors', () => {
         TEXTS.de,
       ),
     ).toEqual({ slot: 'Ext', material: 'TPU', colorHex: '#FF0000' });
+  });
+
+  it('names the chosen spools, says calmly that one moved, and offers a loaded one for one that is not', () => {
+    const spools = [
+      { filament_id: 1, spool_id: 4, name: 'PLA Schwarz', code: 'F004' },
+      { filament_id: 2, spool_id: 5, name: 'PLA Weiß', code: null },
+    ];
+    const filaments = [
+      { id: 1, type: 'PLA', color_hex: '#000000' },
+      { id: 2, type: 'PLA', color_hex: '#FFFFFF' },
+    ];
+    const moved = 'PLA Schwarz (F004) liegt jetzt in Fach A3 statt A1. Der Druck nimmt sie von dort.';
+    const passed = (kinds: string[]) =>
+      summarizePreflightChecks(
+        {
+          filaments,
+          filament_spools: spools,
+          preflight_result: {
+            status: 'passed',
+            blockers: [],
+            warnings: [{ code: 'low_filament', message: 'Wenig.' }],
+            notes: [{ code: 'spool_moved', message: moved }],
+            filaments: kinds.map((match_kind, index) => ({ filament_id: index + 1, match_kind })),
+            print_mapping: {
+              use_ams: true,
+              ams_mapping: [2, 1],
+              ams_mapping2: [
+                { ams_id: 0, slot_id: 2 },
+                { ams_id: 0, slot_id: 1 },
+              ],
+            },
+          },
+        },
+        null,
+        TEXTS.de,
+      ).slice(1);
+    expect(passed(['spool', 'spool'])).toEqual([
+      { tone: 'pass', text: 'PLA Schwarz (F004) → A3', colorHex: '#000000' },
+      { tone: 'pass', text: 'PLA Weiß → A2', colorHex: '#FFFFFF' },
+      { tone: 'note', text: moved, colorHex: null },
+      { tone: 'warn', text: 'Wenig.', colorHex: null },
+    ]);
+    // A slot set by hand: the chosen spool may not be the one in it.
+    expect(passed(['manual', 'spool'])[0]).toMatchObject({ text: 'PLA → A3' });
+
+    const substitute = (spool_id: number, slot: number) => ({
+      spool_id,
+      name: 'PLA Schwarz',
+      code: `F00${spool_id}`,
+      target: { kind: 'ams', unit: 0, slot },
+    });
+    // Below what passed: the printer and the nozzle.
+    const blocked = (substitutes: unknown) =>
+      summarizePreflightChecks(
+        {
+          preflight_result: {
+            status: 'blocked',
+            blockers: [{ code: 'spool_not_loaded', message: 'Fehlt.', filament_id: 1, substitutes }],
+          },
+        },
+        null,
+        TEXTS.de,
+      ).slice(1);
+    expect(blocked([substitute(7, 2), { ...substitute(8, 0), target: { kind: 'external' } }])).toEqual([
+      {
+        tone: 'fail',
+        text: 'Fehlt.',
+        colorHex: null,
+        takes: [
+          { filamentId: 1, spoolId: 7, label: 'PLA Schwarz (F007) aus A3 nehmen' },
+          { filamentId: 1, spoolId: 8, label: 'PLA Schwarz (F008) aus Ext nehmen' },
+        ],
+      },
+    ]);
+    for (const none of [[], undefined, 'x', [{ spool_id: 'x' }]])
+      expect(blocked(none)).toEqual([{ tone: 'fail', text: 'Fehlt.', colorHex: null }]);
+  });
+
+  it('shows each filament by itself and what passed, while only a chosen spool is missing', () => {
+    const job = (blockers: { code: string; message: string }[], print_mapping: unknown = null) => ({
+      plate_type: 'textured_plate',
+      filaments: [
+        { id: 1, type: 'PLA', color_hex: '#000000', used_grams: 12 },
+        { id: 2, type: 'PLA', color_hex: '#FFFFFF', used_grams: 0.6 },
+      ],
+      filament_spools: [
+        { filament_id: 1, spool_id: 4, name: 'PLA Schwarz', code: 'F004' },
+        { filament_id: 2, spool_id: 5, name: 'PLA Weiß', code: 'F005' },
+      ],
+      preflight_result: {
+        status: 'blocked',
+        blockers,
+        warnings: [],
+        filaments: [
+          { filament_id: 1, status: 'unmapped', match_kind: 'unmapped', target: null },
+          {
+            filament_id: 2,
+            status: 'mapped',
+            match_kind: 'spool',
+            target: { kind: 'ams', unit: 0, slot: 0 },
+            target_color_hex: '#FFFFFFFF',
+            target_material: 'PLA',
+          },
+        ],
+        print_mapping,
+      },
+    });
+    const missing = { code: 'spool_not_loaded', message: 'PLA Schwarz (F004) ist in keinem Fach.' };
+    const slots = (blockers: { code: string; message: string }[]) =>
+      jobFilamentChips(job(blockers), TEXTS.de, 'de').map((chip) => [chip.slot, chip.slotColorHex]);
+
+    for (const code of [
+      'spool_not_loaded',
+      'spool_in_two_slots',
+      'spool_slot_unverified',
+      'spool_slot_taken',
+    ]) {
+      expect(slots([{ ...missing, code }])).toEqual([
+        [null, null],
+        ['A1', '#FFFFFFFF'],
+      ]);
+    }
+    expect(summarizePreflightChecks(job([missing]), null, TEXTS.de)).toEqual([
+      { tone: 'pass', text: 'Drucker und Düse passen', colorHex: null },
+      { tone: 'pass', text: 'Platte: Textured PEI', colorHex: null },
+      { tone: 'pass', text: 'PLA Weiß (F005) → A1', colorHex: '#FFFFFF' },
+      { tone: 'fail', text: missing.message, colorHex: null },
+    ]);
+
+    // Any other blocker, also beside it: only the blockers, as before – what they say may be what did not pass.
+    const nozzle = { code: 'nozzle_mismatch', message: 'Falsche Düse.' };
+    expect(slots([missing, nozzle])).toEqual([
+      [null, null],
+      [null, null],
+    ]);
+    expect(summarizePreflightChecks(job([missing, nozzle]), null, TEXTS.de).map((item) => item.tone)).toEqual(
+      ['fail', 'fail'],
+    );
+  });
+
+  it('reads the queue again when a spool is assigned elsewhere, which no report of the printer tells', () => {
+    const slot = (tray_id: number, spool_id: number | null, unverified = false) => ({
+      ams_id: 0,
+      tray_id,
+      unverified,
+      assignment: spool_id === null ? null : { spool_id },
+    });
+    const key = spoolPlacesKey([slot(0, 4), slot(1, 7)]);
+    expect(spoolPlacesKey([slot(1, 7), slot(0, 4)])).toBe(key);
+    expect(spoolPlacesKey([slot(0, 7), slot(1, 4)])).not.toBe(key);
+    expect(spoolPlacesKey([slot(0, 4, true), slot(1, 7)])).not.toBe(key);
+    expect(spoolPlacesKey([slot(0, 4), slot(1, null)])).not.toBe(key);
+    expect(spoolPlacesKey(null)).toBe(spoolPlacesKey([]));
   });
 
   it('summarizes passed and blocked preflight results concisely', () => {

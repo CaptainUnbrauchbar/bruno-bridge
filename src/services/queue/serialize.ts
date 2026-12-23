@@ -12,7 +12,7 @@ import {
 import { printErrorHex } from '../../shared/printer.ts';
 import type { Job, JobPrintError, PlateStatus, QueueDecision } from '../../shared/queue.ts';
 import type { HmsCatalogue } from '../hms/catalogue.ts';
-import { formatPreflightBlocker, formatPreflightWarning } from '../preflight/check.ts';
+import { formatPreflightBlocker, formatPreflightNote, formatPreflightWarning } from '../preflight/check.ts';
 import { preflightFingerprint, type FingerprintSource } from '../preflight/fingerprint.ts';
 import { formatStartWarning } from '../printer/kprofile.ts';
 import type { Decision } from './machine.ts';
@@ -55,6 +55,9 @@ export function serializePreflightResult(result: StoredPreflightResult, m: ApiMe
       ...warning,
       message: isStartWarning(warning) ? formatStartWarning(warning, m) : formatPreflightWarning(warning, m),
     })),
+    ...(result.notes
+      ? { notes: result.notes.map((note) => ({ ...note, message: formatPreflightNote(note, m) })) }
+      : {}),
     print_mapping: result.print_mapping,
     // The spool's tag id stays inside the bridge (`CheckedFilamentEntrySchema`).
     ...(result.filaments
@@ -108,6 +111,12 @@ export function serializeJob(
     preflight_result: job.preflightResult && serializePreflightResult(job.preflightResult, m),
     preflight_fingerprint: preflightFingerprint(jobFingerprintSource(job)),
     filament_overrides: job.filamentOverrides,
+    filament_spools: job.filamentSpools.map(({ filament_id, spool_id, name, code }) => ({
+      filament_id,
+      spool_id,
+      name,
+      code,
+    })),
     print_options: job.printOptions,
     power_off_after: job.powerOffAfter,
     hold_reason: job.holdReason,

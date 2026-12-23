@@ -12,7 +12,7 @@
 //     matched by family, a light green swapped for a dark green keeps the mapping and brings no warning, yet another
 //     spool sits there now: not what the person saw (`slotsKey`). The AMS reports these values unchanged for one
 //     spool, so a re-check, or a re-read of the same spool's tag, keeps the value; a spool without a tag counts by
-//     material and colour only;
+//     material and colour only – unless a person chose it for the job, whose spool the bridge knows (`spool_id`);
 //   - the print options must be the ones the person saw (bed levelling, flow calibration, timelapse: a job edited on
 //     hold, to-do `bridge-job-edit-api`); `optionsKey`;
 //   - no warning may be new: a warning that appeared after the person looked (a strong colour deviation) is
@@ -86,7 +86,7 @@ export function printMappingKey(mapping: PrintAmsMapping | null): string {
 
 /**
  * What the mapped slots held, as a key: per mapped filament in order its slot, the slot's material, colour and the
- * spool's tag id. A result stored before these were kept has them as `null`.
+ * spool's tag id, then the chosen spool the mapping followed there, if there is one. A result stored before these were kept has them as `null`.
  */
 export function slotsKey(filaments: readonly FilamentMappingEntry[] | undefined): string {
   const mapped = (filaments ?? [])
@@ -99,6 +99,7 @@ export function slotsKey(filaments: readonly FilamentMappingEntry[] | undefined)
       entry.target_material ?? null,
       colorKey(entry.target_color_hex),
       entry.target_tray_uuid ?? null,
+      ...(entry.spool_id === undefined ? [] : [entry.spool_id]),
     ]),
   );
 }

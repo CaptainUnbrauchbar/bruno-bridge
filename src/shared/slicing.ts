@@ -296,7 +296,8 @@ export const StartSlicingBodySchema = z
     target: FilamentTargetSchema.optional().meta({
       description:
         'The spool to print everything with, whatever colours a project has: an AMS slot or the external holder. ' +
-        'The model is sliced for its filament, and the job is given this slot. Exactly one of `target` and ' +
+        'The model is sliced for its filament, and the job keeps the spool in it (`filament_spools`), or the slot ' +
+        'when it has no known spool. Exactly one of `target` and ' +
         '`filaments` is given',
     }),
     filaments: z

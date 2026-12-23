@@ -77,6 +77,7 @@ import type {
 } from '../../shared/control.ts';
 import type { PlateType } from '../../shared/plate.ts';
 import type {
+  ChosenSpool,
   ManualFilamentMapping,
   PreflightResult,
   PrintAmsMapping,
@@ -92,7 +93,12 @@ import {
   runPreflight,
   type PreflightFileInfo,
 } from '../preflight/check.ts';
-import { samePrintMapping, type SpoolIds, type SpoolRemainingInfo } from '../preflight/mapping.ts';
+import {
+  samePrintMapping,
+  type SpoolIds,
+  type SpoolPlace,
+  type SpoolRemainingInfo,
+} from '../preflight/mapping.ts';
 import type { PlateState } from '../queue/machine.ts';
 import type { JobRecord } from '../queue/store.ts';
 import {
@@ -324,6 +330,8 @@ export type StartPrintInput = Omit<ProjectFileParams, 'bedType' | 'mapping'> & {
   overrides?: readonly ManualFilamentMapping[];
   /** What is left on the spools in the slots (the low-filament warning, never a blocker); none without. */
   spools?: readonly SpoolRemainingInfo[];
+  /** The spools a person chose for the job's filaments, looked up where they are at the start (`spoolPlaces`). */
+  chosenSpools?: readonly ChosenSpool[];
   /** The mapping of the release pre-flight the person released (`JobRecord.printMapping`); `null` blocks. */
   releasedMapping: PrintAmsMapping | null;
 };
@@ -348,6 +356,7 @@ export function startInputForJob(
     | 'filaments'
     | 'printMapping'
     | 'filamentOverrides'
+    | 'filamentSpools'
     | 'printOptions'
   >,
   fileName: string,
@@ -369,6 +378,7 @@ export function startInputForJob(
       filaments: job.filaments,
     },
     overrides: job.filamentOverrides,
+    chosenSpools: job.filamentSpools,
     spools,
     releasedMapping: job.printMapping,
     bedLeveling: job.printOptions.bed_leveling,
@@ -501,6 +511,11 @@ export type PrinterControlOptions = {
    * `assignedProfiles`): the start checks those slots. Without it the start checks none.
    */
   assignedSlots?: () => readonly AssignedSlotProfile[];
+  /**
+   * Where the spools are now (the slot assignment's `spoolPlaces`), asked by every run of the start's gate. Without it a
+   * chosen spool is in no slot, and its job does not start.
+   */
+  spoolPlaces?: () => readonly SpoolPlace[];
   /** Keeps a slot's new K-profile choice made before a start (the slot assignment's `keepKProfile`). */
   keepKProfile?: (address: SlotAddress, caliIdx: number, nozzleDiameter: number | null) => void;
   kProfileReselectBudgetMs?: number;
@@ -586,6 +601,15 @@ export class StartRefusedError extends AppError {
   }
 }
 
+/** The printer and the slots as the gate of a start reads them. */
+export type StartPrinter = {
+  reading: PrinterReading;
+  plate: PlateView;
+  filamentChanging: boolean;
+  spoolIds: SpoolIds;
+  spoolPlaces: readonly SpoolPlace[];
+};
+
 /**
  * The gate of a print start, shared by the real service and the simulation: runs the pre-flight of phase `start`
  * against the printer as it is now and returns the `project_file` command built from its mapping. Throws an
@@ -594,7 +618,7 @@ export class StartRefusedError extends AppError {
 export function prepareStart(
   input: StartPrintInput,
   sequenceId: string,
-  printer: { reading: PrinterReading; plate: PlateView; filamentChanging: boolean; spoolIds: SpoolIds },
+  printer: StartPrinter,
 ): PrinterCommand {
   return prepareStartWithMapping(input, sequenceId, printer).command;
 }
@@ -603,7 +627,7 @@ export function prepareStart(
 function prepareStartWithMapping(
   input: StartPrintInput,
   sequenceId: string,
-  printer: { reading: PrinterReading; plate: PlateView; filamentChanging: boolean; spoolIds: SpoolIds },
+  printer: StartPrinter,
 ): { command: PrinterCommand; mapping: PrintAmsMapping } {
   if (printer.filamentChanging) throw conflict((m) => m.control.filamentChanging);
 
@@ -617,6 +641,8 @@ function prepareStartWithMapping(
       },
       overrides: input.overrides,
       spools: input.spools,
+      chosenSpools: input.chosenSpools,
+      spoolPlaces: printer.spoolPlaces,
     },
     { phase: 'start' },
   );
@@ -648,6 +674,7 @@ function prepareStartWithMapping(
     file: _file,
     overrides: _overrides,
     spools: _spools,
+    chosenSpools: _chosenSpools,
     releasedMapping: _released,
     ...params
   } = input;
@@ -679,6 +706,7 @@ export function createPrinterControlService({
   extendedTimeouts,
   heatHolds,
   assignedSlots = () => [],
+  spoolPlaces = () => [],
   keepKProfile = () => undefined,
   kProfileReselectBudgetMs = DEFAULT_K_PROFILE_RESELECT_BUDGET_MS,
 }: PrinterControlOptions): PrinterControlService {
@@ -1368,6 +1396,7 @@ export function createPrinterControlService({
           plate: plate(),
           filamentChanging: current.status?.filament_changing === true,
           spoolIds: spoolIdsOfSlots(current.status?.slots),
+          spoolPlaces: spoolPlaces(),
         });
       // The gate first: a start its pre-flight refuses gets no K profile either.
       const prepared = gate(first);

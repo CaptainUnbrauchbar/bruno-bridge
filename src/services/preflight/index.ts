@@ -1,5 +1,6 @@
 export {
   formatPreflightBlocker,
+  formatPreflightNote,
   formatPreflightWarning,
   preflightInputFingerprint,
   preflightKnowsPrinterModel,
@@ -18,9 +19,12 @@ export {
   normalizeMaterial,
   rgbKey,
   samePrintMapping,
+  spoolLabel,
   targetKey,
+  type ChosenSpool,
   type FilamentMappingInput,
   type FilamentMappingOutput,
+  type SpoolPlace,
   type SpoolRemainingInfo,
 } from './mapping.ts';
 export { canonicalPrinterModel, type CanonicalModel } from './models.ts';

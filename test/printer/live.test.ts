@@ -34,6 +34,7 @@ function fakePrinter() {
   const service: PrinterService = {
     spoolIds: () => new Map(),
     spools: () => [],
+    spoolPlaces: () => [],
     snapshot: (language): PrinterSnapshot => {
       reads.set(language ?? 'default', (reads.get(language ?? 'default') ?? 0) + 1);
       return {

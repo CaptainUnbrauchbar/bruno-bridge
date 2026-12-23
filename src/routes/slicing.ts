@@ -151,7 +151,7 @@ export function slicingRoutes({ slicing, defaultLanguage }: SlicingRouteDeps) {
         `the app with its own token (an STL of at most ${SLICING_MAX_MODEL_BYTES / (1024 * 1024)} MiB), slices it ` +
         'with OrcaSlicer on the server – the chosen profile, the filament of the chosen slot, the plate on the ' +
         'bed, turned as asked and set down on the bed – and queues the result as an ordinary job: on hold, linked ' +
-        'to the print request, its one filament given to the chosen slot, the release pre-flight run. Follow it ' +
+        'to the print request, with the chosen spools, the release pre-flight run. Follow it ' +
         'by the `slicing` messages of the live WebSocket or `GET /api/slicings/{id}`; `done` names the job ' +
         '(`job_id`). **Nothing is released or started:** the job waits for a person’s release and the plate ' +
         'confirmation like every other. One slicing at a time: 409 while another runs. 409 also when the bridge ' +

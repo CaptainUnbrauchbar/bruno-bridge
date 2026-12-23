@@ -6,7 +6,7 @@ import type { Logger } from '../../lib/log.ts';
 import type { PreflightResult } from '../../shared/preflight.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
 import { preflightPrinterFromSnapshot, runPreflight } from '../preflight/index.ts';
-import type { SpoolIds, SpoolRemainingInfo } from '../preflight/mapping.ts';
+import type { SpoolIds, SpoolPlace, SpoolRemainingInfo } from '../preflight/mapping.ts';
 import type { PrinterService } from '../printer/snapshot.ts';
 import { extractThreeMfThumbnail, parseThreeMf } from '../threemf/index.ts';
 import type { JobFileStore, SavedUpload } from './files.ts';
@@ -176,13 +176,15 @@ export async function queueUploadedThreeMf({
 /**
  * Evaluates job-scope pre-flight (`phase: 'release'`) for a queued job against a live printer snapshot, the tag
  * ids of the spools in the slots (part of what a release applies to, `preflight_fingerprint`) and what is left on
- * them (the low-filament warning; none without).
+ * them (the low-filament warning; none without), with the spools a person chose looked up where they are
+ * (`spoolPlaces`; without it they are in no slot).
  */
 export function evaluateJobReleasePreflight(
   job: JobRecord,
   snapshot: PrinterSnapshot,
   spoolIds: SpoolIds,
   spools: readonly SpoolRemainingInfo[] = [],
+  spoolPlaces: readonly SpoolPlace[] = [],
 ): PreflightResult {
   return runPreflight(
     {
@@ -198,13 +200,15 @@ export function evaluateJobReleasePreflight(
       // The slots a person chose by hand: every pre-flight of the job maps those filaments there.
       overrides: job.filamentOverrides,
       spools,
+      chosenSpools: job.filamentSpools,
+      spoolPlaces,
     },
     { phase: 'release' },
   );
 }
 
-/** What the release pre-flight reads of the printer: the snapshot, the spools' tag ids and what is left on them. */
-export type ReleasePrinter = Pick<PrinterService, 'snapshot' | 'spoolIds' | 'spools'>;
+/** What the release pre-flight reads of the printer: the snapshot, and of the spools their tag ids, weights and places. */
+export type ReleasePrinter = Pick<PrinterService, 'snapshot' | 'spoolIds' | 'spools' | 'spoolPlaces'>;
 
 /**
  * The release pre-flight against the printer as it is at the moment of the check (the snapshot is asked inside the
@@ -213,7 +217,14 @@ export type ReleasePrinter = Pick<PrinterService, 'snapshot' | 'spoolIds' | 'spo
  * ids and weights the same way and a job's value does not change by who checked it.
  */
 export function releasePreflightCheck(printer: ReleasePrinter): PreflightCheck {
-  return (job) => evaluateJobReleasePreflight(job, printer.snapshot(), printer.spoolIds(), printer.spools());
+  return (job) =>
+    evaluateJobReleasePreflight(
+      job,
+      printer.snapshot(),
+      printer.spoolIds(),
+      printer.spools(),
+      printer.spoolPlaces(),
+    );
 }
 
 /**

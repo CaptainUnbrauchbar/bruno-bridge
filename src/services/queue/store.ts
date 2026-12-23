@@ -6,8 +6,10 @@ import type { Database, SqlValue } from '../../db/database.ts';
 import type { JobPrintOptions, TriState } from '../../shared/control.ts';
 import type { PlateType } from '../../shared/plate.ts';
 import {
+  ChosenSpoolSchema,
   ManualFilamentMappingSchema,
   StoredPreflightResultSchema,
+  type ChosenSpool,
   type ManualFilamentMapping,
   type PrintAmsMapping,
   type StoredPreflightResult,
@@ -93,6 +95,11 @@ export type JobRecord = QueueJob &
      * job. Empty: every filament is mapped automatically.
      */
     filamentOverrides: ManualFilamentMapping[];
+    /**
+     * The spools a person chose for the filaments (migration 0030): every pre-flight looks each one up in the slots as they
+     * are then. A slot chosen by hand for the same filament comes before it. Empty: none was chosen.
+     */
+    filamentSpools: ChosenSpool[];
     /** How the printer prepares the print (`project_file`'s bed levelling, flow calibration, timelapse). */
     printOptions: JobPrintOptions;
     /** Power off after the print: the plug goes off once the job ended `COMPLETED` and the nozzle cooled (AP-44). */
@@ -156,6 +163,7 @@ type JobRow = {
   print_mapping_json: string | null;
   preflight_result_json: string | null;
   filament_overrides_json: string | null;
+  filament_spools_json: string | null;
   bed_leveling: TriState;
   flow_cali: TriState;
   timelapse: number;
@@ -184,6 +192,7 @@ export type CorruptColumn = (
     | 'print_mapping_json'
     | 'preflight_result_json'
     | 'filament_overrides_json'
+    | 'filament_spools_json'
     | 'print_error_hms_json',
 ) => void;
 
@@ -234,6 +243,19 @@ function parseOverrides(raw: string | null, corrupt: () => void): ManualFilament
   if (raw === null) return [];
   try {
     const parsed = ManualFilamentMappingSchema.array().safeParse(JSON.parse(raw));
+    if (parsed.success) return parsed.data;
+  } catch {
+    // Reported below.
+  }
+  corrupt();
+  return [];
+}
+
+/** Stored chosen spools that cannot be read count as none, as hand-chosen slots do (`parseOverrides`). */
+function parseSpools(raw: string | null, corrupt: () => void): ChosenSpool[] {
+  if (raw === null) return [];
+  try {
+    const parsed = ChosenSpoolSchema.array().safeParse(JSON.parse(raw));
     if (parsed.success) return parsed.data;
   } catch {
     // Reported below.
@@ -296,6 +318,7 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
     filamentOverrides: parseOverrides(row.filament_overrides_json, () =>
       corrupt?.(row.id, 'filament_overrides_json'),
     ),
+    filamentSpools: parseSpools(row.filament_spools_json, () => corrupt?.(row.id, 'filament_spools_json')),
     printOptions: {
       bed_leveling: row.bed_leveling,
       flow_cali: row.flow_cali,
@@ -319,6 +342,8 @@ export type NewJobFields = Pick<
   'filename' | 'filePath' | 'plate' | 'requestId' | 'requeuedFrom' | 'sliced'
 > & {
   metadata?: Partial<JobMetadata>;
+  /** The spools chosen for its filaments; none unless given. */
+  filamentSpools?: readonly ChosenSpool[];
 };
 
 /** Adds a job at the end of the queue: queued, on hold, pre-flight pending. */
@@ -328,9 +353,9 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
     `INSERT INTO jobs (request_id, filename, file_path, plate, status, queue_position, requeued_from,
                        thumbnail_path, picture, estimated_time_s, weight_grams, plate_type, nozzle_diameter, nozzle_flow,
                        printer_model_id, printer_model, md5, filaments_json, objects_json,
-                       sliced_file_id, sliced_plate, sliced_by, created_at, updated_at)
+                       sliced_file_id, sliced_plate, sliced_by, filament_spools_json, created_at, updated_at)
      VALUES (?, ?, ?, ?, 'QUEUED', (SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs), ?,
-             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     fields.requestId,
     fields.filename,
     fields.filePath,
@@ -351,6 +376,7 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
     fields.sliced?.fileId ?? null,
     fields.sliced?.plate ?? null,
     fields.sliced?.by ?? null,
+    fields.filamentSpools?.length ? JSON.stringify(fields.filamentSpools) : null,
     now,
     now,
   );
@@ -470,6 +496,7 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
      SET status = ?, queue_position = ?, on_hold = ?, preflight = ?, print_ref = ?, cancel_requested = ?,
          failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?, print_mapping_json = ?,
          preflight_result_json = ?, hold_reason = ?, remote_name = ?, request_id = ?, filament_overrides_json = ?,
+         filament_spools_json = ?,
          bed_leveling = ?, flow_cali = ?, timelapse = ?, power_off_after = ?, print_error = ?,
          print_error_hms_json = ?
      WHERE id = ?`,
@@ -490,6 +517,7 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
     job.remoteName,
     job.requestId,
     job.filamentOverrides.length > 0 ? JSON.stringify(job.filamentOverrides) : null,
+    job.filamentSpools.length > 0 ? JSON.stringify(job.filamentSpools) : null,
     job.printOptions.bed_leveling,
     job.printOptions.flow_cali,
     job.printOptions.timelapse ? 1 : 0,

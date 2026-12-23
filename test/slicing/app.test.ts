@@ -251,10 +251,14 @@ describe('slicing through the app', () => {
     // The preview reached the app, gzipped BLP.
     const preview = app.previews().get(ID_A)!;
     expect(gunzipSync(preview).subarray(0, 4).toString()).toBe('BLPV');
-    // The job waits on hold, without a slot given: the pre-flight maps one.
+    // The job waits on hold with the spool the person chose, which every pre-flight looks up in the slots.
     const job = queue.job(data.job_id!);
     expect(job).toMatchObject({ status: 'QUEUED', onHold: true, requestId: 12 });
     expect(job.preflight).not.toBe('pending');
+    expect(job.filamentOverrides).toEqual([]);
+    expect(job.filamentSpools).toMatchObject([{ filament_id: 1, spool_id: 7, target: null }]);
+    // It is in no slot here: the job waits for it rather than being printed from one that looks like it.
+    expect(job.preflightResult?.blockers.map((blocker) => blocker.code)).toEqual(['spool_not_loaded']);
     const record = service.findByAppId(ID_A)!;
     expect(record).toMatchObject({ origin: 'app', requestedBy: 4 });
     expect(record.params.target).toBeNull();
@@ -289,6 +293,10 @@ describe('slicing through the app', () => {
     });
     expect(data.filament_changes).toBeGreaterThan(0);
     expect(data.filaments.every((entry) => entry.grams! > entry.purged_grams!)).toBe(true);
+    // Only the colour that was given a spool is held to one; the material is mapped by material and colour.
+    expect(
+      queue.job(data.job_id!).filamentSpools.map((entry) => [entry.filament_id, entry.spool_id]),
+    ).toEqual([[1, 7]]);
   });
 
   it('answers a repeated start with its state and starts nothing new', async () => {

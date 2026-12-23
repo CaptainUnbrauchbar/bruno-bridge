@@ -21,7 +21,12 @@
 //     them (`auto_color`; when about equally near `same` slots remain, the one whose spool has enough for the
 //     filament's grams wins if every other is known to be short, flagged `decided_by_weight`); with none of them, the only loaded slot with the material is taken (`auto_material`)
 //     with a `color_mismatch` warning when its colour is `different`.
-//   - A tray chosen by a manual override is taken out of the automatic pool.
+//   - A spool a person chose for a filament (`chosen_spools`) is looked up in the slots as they are now
+//     (`spool_places`), never taken from where it was: the mapping follows it, and a note says so. In no slot, in two, or
+//     in one the AMS has not read since it was empty, the filament blocks and names the spool; another spool is only
+//     offered (`substitutes`), never taken. A slot chosen by hand for the filament comes before its chosen spool and
+//     stays, with a warning when another spool is in it.
+//   - A tray chosen by a manual override, or holding a chosen spool, is taken out of the automatic pool.
 //   - Anything ambiguous (multiple equal-RGB matches, a `same` slot not clearly nearer than the next `same` or
 //     `similar` one, several `similar` slots, a `similar` one beside a slot without a colour or beside an equally
 //     unfit one, or an auto-mapped filament sharing a physical tray with any other filament) blocks with
@@ -35,18 +40,35 @@
 import type { AmsTray, AmsUnit, ExternalSpool } from '../../shared/printer.ts';
 import type {
   AmsMapping2Entry,
+  ChosenSpool,
   FilamentMappingEntry,
   FilamentTarget,
   ManualFilamentMapping,
   PreflightBlocker,
+  PreflightNote,
   PreflightWarning,
   PrintAmsMapping,
+  SpoolName,
+  SpoolSubstitute,
 } from '../../shared/preflight.ts';
 import type { ParsedFilament } from '../../shared/threemf.ts';
 import { CLEAR_ALPHA_MAX, colorLabel, compareColors, parseColor } from './color.ts';
 import { scopeBlocker, scopeWarning, type UnscopedBlocker, type UnscopedWarning } from './scope.ts';
 
 const AMS_HT_FIRST_ID = 128;
+
+export type { ChosenSpool };
+
+/** Where a spool of the inventory is, as the slot assignment and the tags in the slots say it (`spoolPlaces`). */
+export type SpoolPlace = SpoolName & {
+  target: FilamentTarget;
+  /** `false`: known by a tag only, which the AMS has not read since the slot was seen empty: not certain. */
+  read: boolean;
+};
+
+/** A spool as a person finds it: its name and the code on its label. */
+export const spoolLabel = ({ name, code }: Pick<SpoolName, 'name' | 'code'>): string =>
+  code === null ? name : `${name} (${code})`;
 
 /**
  * A slot whose colour is `same` wins only when it is clearly nearer than every other slot of the material whose
@@ -79,6 +101,9 @@ export type FilamentMappingInput = {
   external_spool: ExternalSpool | null;
   overrides?: readonly ManualFilamentMapping[];
   spools?: readonly SpoolRemainingInfo[];
+  /** The spools a person chose, and where the spools are now. */
+  chosen_spools?: readonly ChosenSpool[];
+  spool_places?: readonly SpoolPlace[];
   /** The spools' tag ids per slot, kept with each mapped entry (`target_tray_uuid`); none without. */
   spool_ids?: SpoolIds;
 };
@@ -98,6 +123,7 @@ export function spoolIdKey(target: FilamentTarget): string {
 export type FilamentMappingOutput = {
   blockers: PreflightBlocker[];
   warnings: PreflightWarning[];
+  notes: PreflightNote[];
   entries: FilamentMappingEntry[];
   print_mapping: PrintAmsMapping | null;
 };
@@ -106,6 +132,7 @@ type LoadedSlot = {
   target: FilamentTarget;
   material: string;
   color_hex: string | null;
+  filament_id: string | null;
   present: boolean | null;
   bambu_spool: boolean | null;
   remain_percent: number | null;
@@ -159,6 +186,7 @@ function loadedAmsSlots(ams: readonly AmsUnit[]): LoadedSlot[] {
         target: { kind: 'ams', unit: unit.id, slot: tray.slot },
         material,
         color_hex: tray.color_hex,
+        filament_id: tray.filament_id ?? null,
         present: tray.present,
         bambu_spool: tray.bambu_spool,
         remain_percent: tray.remain_percent,
@@ -176,6 +204,7 @@ function loadedExternalSlot(external: ExternalSpool | null): LoadedSlot | null {
     target: { kind: 'external' },
     material,
     color_hex: external.color_hex,
+    filament_id: external.filament_id ?? null,
     present: external.present,
     bambu_spool: external.bambu_spool,
     remain_percent: external.remain_percent,
@@ -453,6 +482,59 @@ function checkAssignedColorWarnings(
   }
 }
 
+/** The one slot a chosen spool is in, or why there is none to print it from. */
+type FoundSpool = { target: FilamentTarget } | { target: null; blocker: UnscopedBlocker };
+
+/**
+ * Looks a chosen spool up in the slots as they are now. Only one slot that the AMS has read is an answer; while a slot
+ * is being read, a spool that is in none may be the one there.
+ */
+function findSpool(
+  chosen: ChosenSpool,
+  places: readonly SpoolPlace[],
+  reading: readonly FilamentTarget[],
+): FoundSpool {
+  const expected = spoolLabel(chosen);
+  const own = places.filter((place) => place.spool_id === chosen.spool_id);
+  const targets = [...new Map(own.map((place) => [targetKey(place.target), place.target])).values()];
+  const [target] = targets;
+  if (target === undefined) {
+    return reading[0] !== undefined
+      ? { target: null, blocker: { code: 'ams_reading', target: reading[0] } }
+      : { target: null, blocker: { code: 'spool_not_loaded', expected } };
+  }
+  if (targets.length > 1)
+    return { target: null, blocker: { code: 'spool_in_two_slots', expected, candidates: targets } };
+  if (own.some((place) => !place.read))
+    return { target: null, blocker: { code: 'spool_slot_unverified', expected, target } };
+  return { target };
+}
+
+/**
+ * The loaded spools a person may take for a chosen one that is in no slot: of the same filament (its filament ID, where
+ * both are known, and always its material) in the same colour, in a slot no other filament of the job is given.
+ */
+function substitutesFor(
+  chosen: ChosenSpool,
+  filament: ParsedFilament,
+  places: readonly SpoolPlace[],
+  free: readonly LoadedSlot[],
+): SpoolSubstitute[] {
+  return places.flatMap(({ read, ...place }) => {
+    // In doubt itself (`spool_in_two_slots`): no way out of this job's trouble.
+    const elsewhere = places.some(
+      (other) => other.spool_id === place.spool_id && targetKey(other.target) !== targetKey(place.target),
+    );
+    if (elsewhere) return [];
+    const slot = free.find((one) => targetKey(one.target) === targetKey(place.target));
+    if (!read || !slot || slot.material !== normalizeMaterial(filament.type)) return [];
+    const wanted = chosen.tray_info_idx?.toUpperCase() ?? null;
+    const there = slot.filament_id?.toUpperCase() ?? null;
+    if (wanted !== null && there !== null && wanted !== there) return [];
+    return compareColors(filament.color_hex, slot.color_hex).judgement === 'same' ? [place] : [];
+  });
+}
+
 /** Maps every used filament of a plate to a loaded AMS tray or the external spool. Pure, deterministic. */
 export function mapFilaments({
   filaments,
@@ -460,6 +542,8 @@ export function mapFilaments({
   external_spool,
   overrides = [],
   spools = [],
+  chosen_spools: chosenSpools = [],
+  spool_places: spoolPlaces = [],
   spool_ids: spoolIds = new Map(),
 }: FilamentMappingInput): FilamentMappingOutput {
   const blockers: UnscopedBlocker[] = [];
@@ -468,7 +552,13 @@ export function mapFilaments({
   const used = filaments.filter(isFilamentUsed).sort((a, b) => a.id - b.id);
   if (used.length === 0) {
     blockers.push({ code: 'no_filaments_in_file' });
-    return { blockers: blockers.map(scopeBlocker), warnings: [], entries: [], print_mapping: null };
+    return {
+      blockers: blockers.map(scopeBlocker),
+      warnings: [],
+      notes: [],
+      entries: [],
+      print_mapping: null,
+    };
   }
 
   const overrideMap = new Map<number, FilamentTarget>();
@@ -485,19 +575,28 @@ export function mapFilaments({
   const extLoaded = allowExternal ? loadedExternalSlot(external_spool) : null;
   const loadedPool: LoadedSlot[] = extLoaded ? [...amsPool, extLoaded] : amsPool;
   // A tray a person chose for a used filament is theirs: the automatic match never picks it for another filament.
+  // So is the slot a chosen spool is in now.
+  const chosenMap = new Map(chosenSpools.map((spool) => [spool.filament_id, spool]));
+  const reading = readingAmsSlots(ams);
+  const found = new Map<number, FoundSpool>();
+  for (const filament of used) {
+    const chosen = chosenMap.get(filament.id);
+    if (chosen && !overrideMap.has(filament.id))
+      found.set(filament.id, findSpool(chosen, spoolPlaces, reading));
+  }
   const manuallyClaimed = new Set<string>();
   for (const filament of used) {
-    const manual = overrideMap.get(filament.id);
-    if (manual) manuallyClaimed.add(targetKey(manual));
+    const given = overrideMap.get(filament.id) ?? found.get(filament.id)?.target;
+    if (given) manuallyClaimed.add(targetKey(given));
   }
   const autoPool = loadedPool.filter((slot) => !manuallyClaimed.has(targetKey(slot.target)));
   // A slot being read could hold any material in any colour: until the read ends, no automatic choice is safe – not
   // by colour, and not as "the only slot of the material", since the spool being read could be a second one.
-  const reading = readingAmsSlots(ams);
   const readingKeys = new Set(reading.map(targetKey));
   const readingForAuto = reading.filter((target) => !manuallyClaimed.has(targetKey(target)));
 
   const entries: FilamentMappingEntry[] = [];
+  const notes: PreflightNote[] = [];
 
   for (const filament of used) {
     const requiredMaterial = normalizeMaterial(filament.type);
@@ -509,7 +608,32 @@ export function mapFilaments({
       ? autoPool.filter((slot) => slot.material === requiredMaterial)
       : [];
 
-    const manualTarget = overrideMap.get(filament.id);
+    const place = found.get(filament.id);
+    if (place && place.target === null) {
+      const chosen = chosenMap.get(filament.id) as ChosenSpool;
+      blockers.push({
+        ...place.blocker,
+        filament_id: filament.id,
+        ...(place.blocker.code === 'spool_not_loaded'
+          ? { substitutes: substitutesFor(chosen, filament, spoolPlaces, autoPool) }
+          : {}),
+      });
+      entries.push({
+        filament_id: filament.id,
+        type: filament.type,
+        color_hex: filament.color_hex,
+        used_grams: filament.used_grams,
+        status: 'unmapped',
+        match_kind: 'unmapped',
+        target: null,
+        candidates: candidateTargets,
+      });
+      continue;
+    }
+
+    // A slot given by hand or by the chosen spool in it: checked alike.
+    const manualTarget = overrideMap.get(filament.id) ?? place?.target;
+    const givenBy = overrideMap.has(filament.id) ? ('manual' as const) : ('spool' as const);
     if (manualTarget) {
       if (manualTarget.kind === 'external') {
         if (!allowExternal) {
@@ -583,7 +707,7 @@ export function mapFilaments({
           color_hex: filament.color_hex,
           used_grams: filament.used_grams,
           status: 'mapped',
-          match_kind: 'manual',
+          match_kind: givenBy,
           target: manualTarget,
           candidates: candidateTargets,
         });
@@ -652,7 +776,7 @@ export function mapFilaments({
         color_hex: filament.color_hex,
         used_grams: filament.used_grams,
         status: 'mapped',
-        match_kind: 'manual',
+        match_kind: givenBy,
         target: manualTarget,
         candidates: candidateTargets,
       });
@@ -895,9 +1019,28 @@ export function mapFilaments({
   }
   for (const claimed of claimsByTarget.values()) {
     if (claimed.length <= 1) continue;
+    // The same chosen spool for two filaments is as deliberate as the same slot by hand; a chosen spool that came into a
+    // slot set by hand for another filament is not.
+    if (claimed.every((entry) => entry.match_kind === 'spool')) continue;
     for (const entry of claimed) {
       if (entry.match_kind === 'manual') continue;
       const conflictTarget = entry.target as FilamentTarget;
+      const chosen = entry.match_kind === 'spool' ? chosenMap.get(entry.filament_id) : undefined;
+      if (chosen) {
+        // Nothing to choose from: the spool is known, and its slot was set by hand for another filament.
+        const byHand = claimed.filter((other) => other.match_kind === 'manual');
+        entry.status = 'unmapped';
+        entry.match_kind = 'unmapped';
+        entry.target = null;
+        blockers.push({
+          code: 'spool_slot_taken',
+          filament_id: entry.filament_id,
+          expected: spoolLabel(chosen),
+          actual: byHand.map((other) => other.filament_id).join(', '),
+          target: conflictTarget,
+        });
+        continue;
+      }
       entry.status = 'ambiguous';
       entry.match_kind = 'unmapped';
       entry.target = null;
@@ -907,6 +1050,36 @@ export function mapFilaments({
         expected: normalizeMaterial(entry.type) ?? entry.type,
         candidates: entry.candidates.length > 0 ? entry.candidates : [conflictTarget],
       });
+    }
+  }
+
+  for (const entry of entries) {
+    const chosen = chosenMap.get(entry.filament_id);
+    if (!chosen || entry.status !== 'mapped' || entry.target === null) continue;
+    const key = targetKey(entry.target);
+    if (entry.match_kind === 'spool') entry.spool_id = chosen.spool_id;
+    if (entry.match_kind === 'spool' && chosen.target !== null && targetKey(chosen.target) !== key) {
+      notes.push({
+        code: 'spool_moved',
+        scope: 'job',
+        filament_id: entry.filament_id,
+        spool: spoolLabel(chosen),
+        from: chosen.target,
+        target: entry.target,
+      });
+    }
+    if (entry.match_kind === 'manual') {
+      const there = spoolPlaces.filter((spool) => targetKey(spool.target) === key);
+      const other = there.some((spool) => spool.spool_id === chosen.spool_id) ? undefined : there[0];
+      if (other) {
+        warnings.push({
+          code: 'other_spool_in_slot',
+          filament_id: entry.filament_id,
+          target: entry.target,
+          expected: spoolLabel(chosen),
+          actual: spoolLabel(other),
+        });
+      }
     }
   }
 
@@ -928,6 +1101,7 @@ export function mapFilaments({
   return {
     blockers: blockers.map(scopeBlocker),
     warnings: warnings.map(scopeWarning),
+    notes,
     // What the pre-flight read in each mapped slot: shown beside the file's colour, covered by the release's value.
     entries: entries.map((entry) =>
       entry.status === 'mapped' && entry.target !== null

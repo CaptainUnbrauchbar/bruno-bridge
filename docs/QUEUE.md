@@ -60,6 +60,8 @@ A queued job also has:
   sends it). A person releases the mapping they saw: a pre-flight that passes with another mapping (a spool was
   moved) puts a released job back on hold, and the start sends nothing unless the pre-flight right before it maps
   the filaments the same way (AP-24).
+- **the spools a person chose for its filaments** (`jobs.filament_spools_json`, migration 0030), if any: the spool of
+  the inventory, never its slot. See "Chosen spools" below.
 - **the whole result of that pre-flight** (`preflightResult`, served as `preflight_result`): phase, status, when it
   ran, the blockers and warnings with their parameters and the mapping. The texts are built per request, in the
   language of `Accept-Language`. `null` until a pre-flight ran.
@@ -84,7 +86,7 @@ A job that failed also has:
   `bridge_restarted`) has none, `printer_lost_print` the last one seen.
 
 **When the release pre-flight runs:** at the slicer upload (`POST /api/files/local`), when a slicing on the server
-has queued its result (with the slot chosen for it as the job's hand-chosen slot), automatically by the bridge
+has queued its result (with the spools chosen for it), automatically by the bridge
 (`src/services/queue/preflight-recheck.ts`) whenever a release input changes while the printer is in sight, on
 `POST /api/jobs/{id}/preflight` (a person asks for it again explicitly), and on every `POST /api/jobs/{id}/release`.
 `POST /api/jobs` and `POST /api/jobs/{id}/requeue` create the job `pending`, and the automatic re-check evaluates
@@ -178,7 +180,42 @@ details ("Eine Spule geht wahrscheinlich aus" / "A spool will likely run out": p
 is left and what the queue needs, that the spool can be swapped during the print; "Trotzdem freigeben" / "Release
 anyway" on the left, away from where Release stood, and "Abbrechen" / "Cancel").
 
-**Editing a job on hold** (to-do `bridge-job-edit-api`, 2026-12-18): a person may change three things on a job that
+**Chosen spools** (to-do `slicing-spool-slot-at-release`, 2026-12-23): a job sliced on the bridge keeps the spool that
+was chosen per filament – `{ filament_id, spool_id, name, code, tray_info_idx, target }`, the name and label code as they
+were then, `target` the slot it was in, kept only to say that it moved. Every pre-flight (the release, the automatic
+re-check, a person's, the start's own) looks the spool up where it is at that moment: `spoolPlaces()` of the slot
+service, the assignments and the Bambu tags the slots show. Until 0.14.0 the slot itself was kept, and two spools that
+changed places printed in swapped colours with a colour warning at most.
+
+| The chosen spool is | What the pre-flight does |
+|---|---|
+| in the slot it was in | maps it there (`match_kind` `spool`, `spool_id` in the filament's entry) |
+| in another slot | maps it there and says so in `notes` (`spool_moved`): no warning, no blocker |
+| in no slot | blocks with `spool_not_loaded`, which names it; while the AMS reads a slot, `ams_reading` |
+| in more than one place: two slots show it, or a slot shows its tag and it is assigned to the external holder, which has no sensor | blocks with `spool_in_two_slots`: never a guess; read the AMS slot again |
+| assigned by a person to a slot the AMS has not read since it was empty (put in during a print) | maps it there: the person said so after the slot was empty, which ends every assignment before |
+| known only by a Bambu tag the AMS has not read since the slot was empty | blocks with `spool_slot_unverified` (the tag may be the one of the spool before); read the slot again |
+| in a slot set by hand for another filament | blocks with `spool_slot_taken`, which names that filament |
+
+- **Another spool instead** is a person's choice only. `spool_not_loaded` offers the loaded ones (`substitutes`): the
+  same material, the same filament ID where both are known, a colour judged `same`, in a slot no other filament of the
+  job uses. `PATCH /api/jobs/{id}` with `filament_spools` takes one; from then on that one is followed.
+- **A slot set by hand** for the filament comes first and stays. Another spool in it than the chosen one warns
+  (`other_spool_in_slot`). Without the hand choice the job follows its spool again.
+- **What a person saw:** the mapping and the chosen spool in each slot are part of `preflight_fingerprint`, so a release
+  with a value from before a swap is refused. A released job whose spools changed places goes back on hold
+  (`mapping_changed`; `preflight_blocked` when the re-check met one pulled out), and the start compares once more.
+- **What is in the slot** is judged as for a slot set by hand: another material blocks, another colour warns.
+- **Jobs without chosen spools** – uploads from OrcaSlicer, a filament chosen only by material, and every job from before
+  the update – are mapped as before; an older sliced job keeps the slots it was given.
+- **Queued again** (`requeue`), a job keeps its chosen spools and drops its hand-set slots. After a run-out it therefore
+  names the empty spool and offers the loaded one (`runout-two-slots-same-filament` may build on that).
+- **Limit:** a third-party spool has no tag. Two of them swapped while the printer is off, or while the bridge is down,
+  look the same to the bridge afterwards, which still believes the assignments. The external holder has no sensor: a spool
+  assigned to it that a person moves into an AMS slot during a print and does not assign there still counts as on the
+  holder, unless the slot shows its own tag.
+
+**Editing a job on hold** (to-do `bridge-job-edit-api`, 2026-12-18): a person may change four things on a job that
 is `QUEUED` and on hold – a released job is put on hold first, an active or ended one cannot be changed (409, with a
 text that says so). `PATCH /api/jobs/{id}` (admin and panel):
 
@@ -195,6 +232,9 @@ text that says so). `PATCH /api/jobs/{id}` (admin and panel):
   two slots to one filament, is refused (400). When the spool in a chosen slot changes, the choice stays and the
   next pre-flight judges the new spool: another material blocks the job, and what the slot holds is part of `preflight_fingerprint`, so a
   release with the value seen before the swap is refused (`spool_changed`).
+- **Spools** (`filament_spools`: per filament a spool of the inventory): merged per filament, the others keep theirs. A
+  slot set by hand for a named filament goes, unless the same request sets one. A spool the inventory does not have, a
+  filament the print does not use, or two spools for one filament is refused (400).
 - **Print options** (`print_options`): bed levelling and flow calibration (`auto`, `on`, `off`; default `auto`)
   and timelapse (default off), sent with the start's `project_file`. Layer inspection on, vibration calibration
   off and the nozzle offset calibration stay fixed. A key left out keeps its value.
@@ -213,7 +253,7 @@ whenever a fingerprint of the release inputs changes: plate type on the bed, AMS
 (`present`, `material`, `color_hex`, `filament_id`) with the spools' tag ids from the slot details (a tag read a
 report after the contents brings a re-check, so the stored value has it before a release), the nozzle – its
 diameter and its kind, standard or high flow –, printer model, and what the copy of the app's spools says is left on the spools in the slots (a booking, a weighing
-or an assignment; the slot service tells the re-checker, as no printer report brings it). A Bambu spool's own fill
+or an assignment; the slot service tells the re-checker, as no printer report brings it), and which spool is in which slot. A Bambu spool's own fill
 level is not an input (it changes with every few percent of a print): its estimate follows the next re-check. It
 never runs while the
 printer is out of sight (disconnected or no fresh report), so a printer that is switched off never takes back
@@ -436,7 +476,7 @@ the rules of the queue and of the control in order; it has none of its own about
   Then `beginStart` takes the job (`UPLOADING`), the FTPS adapter puts its file on the stick as
   `bonzai-<id>-<stem>.gcode.3mf` (the file of the printing job and those of queued jobs are never deleted to make
   room; a free-space value is used only while it is fresh), and `control.startPrint` runs the pre-flight of phase
-  `start` (with the job's slots chosen by hand), compares the mapping with the released one, chooses the K profiles
+  `start` (with the job's slots chosen by hand, and its chosen spools looked up again), compares the mapping with the released one, chooses the K profiles
   of the used slots again where a slot shows another one than the bridge chose (at most 30 s, the control busy
   meanwhile), waits until no other command is in flight, runs the pre-flight once more whenever it had to wait for
   anything, and sends `project_file` with the job's print options and a fresh 9-digit `task_id`.
@@ -574,7 +614,7 @@ with its one row. The service changes them in transactions: a step that fails ha
     hold, the answer carries it as `job`
     with the new result and value, and a release with that value releases it; with `acknowledge_runout: false`
     409 for a job expected to empty a spool, the forecast as `runout` and the detail `queue.runout_unacknowledged`
-    ("The run-out prompt" above); 409 for a job that is not `QUEUED`), `PATCH /api/jobs/{id}` (`{ filament_overrides?, print_options? }`, strict; for a job on hold
+    ("The run-out prompt" above); 409 for a job that is not `QUEUED`), `PATCH /api/jobs/{id}` (`{ filament_overrides?, filament_spools?, print_options? }`, strict; for a job on hold
     only, 409 otherwise; runs the release pre-flight and keeps the result, never releases; see "Editing a job on
     hold"), `PUT /api/jobs/{id}/power-off-after` (`{ value: boolean }`, strict; until the job ends, also while it
     prints, 409 for an ended job; the off itself is the plug's, docs/ARCHITECTURE.md "Smart plug"),
@@ -584,9 +624,9 @@ with its one row. The service changes them in transactions: a step that fails ha
     queue is used most), by the same rules as the app: a release from the panel is the same `queue.release` with
     the same pre-flight, never confirms the plate, and a released job starts only once the plate is `clear`.
   - Every job carries `preflight_result`: `null`, or `{ phase, status, checked_at, blockers, warnings,
-    print_mapping, filaments }` (`filaments` with what each mapped slot held; absent in a result stored before), each blocker and warning with `code`, `scope`, its parameters and `message` in the language
+    print_mapping, filaments, notes? }` (`filaments` with what each mapped slot held; absent in a result stored before), each blocker and warning with `code`, `scope`, its parameters and `message` in the language
     of the request; `preflight_fingerprint` (what a release would start, see above); `filament_overrides` (the
-    slots chosen by hand, `[]` when all are automatic) and `print_options` (`{ bed_leveling, flow_cali,
+    slots chosen by hand, `[]` when all are automatic), `filament_spools` (the chosen spools, `[]` without) and `print_options` (`{ bed_leveling, flow_cali,
     timelapse }`); `power_off_after` (power off after the print, AP-44; migration 0016); and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
     before the send, or a release pre-flight took its release back).
   - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file

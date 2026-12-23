@@ -6,8 +6,8 @@
 //
 //   fetching   the bridge asks the app for the request's model files and fetches the chosen one
 //   slicing    the slicer runs on the work folder
-//   importing  the sliced file is stored like an upload, parsed and queued; the filament is given to the chosen
-//              slot and the release pre-flight runs; the figures are taken and the preview (`preview.ts`) is built
+//   importing  the sliced file is stored like an upload, parsed and queued with the chosen spools, and the
+//              release pre-flight runs; the figures are taken and the preview (`preview.ts`) is built
 //   done       `job_id` names the job
 //   failed     with a code (`SLICING_ERROR_CODES`)
 //   cancelled  a person cancelled it, while `fetching` or `slicing`
@@ -16,7 +16,7 @@
 //   - The result goes the way of every upload: `queueSavedThreeMf` adds it on hold with its pre-flight pending
 //     (and, asked to with `replaces_job_id`, deletes the earlier result's job in the same transaction while that
 //     still waits on hold for the same request),
-//     `queue.edit` gives the filament its slot and runs the pre-flight. Nothing here releases or starts a job, and
+//     with the spools its filaments were chosen by, and the pre-flight finds their slots. Nothing here releases or starts a job, and
 //     nothing touches the plate. A slicing ends at a job a person still has to release.
 //   - A project of a stranger never reaches the slicer: the bridge reads it and writes a clean copy (`project/`), and
 //     a result that does not use exactly the filaments given to its colours becomes no job.
@@ -43,7 +43,8 @@ import { AppError, conflict, notFound, unavailable, validationError } from '../.
 import type { Msg } from '../../shared/i18n/api/index.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
-import type { FilamentTarget } from '../../shared/preflight.ts';
+import type { ChosenSpool, FilamentTarget } from '../../shared/preflight.ts';
+import type { ParsedFilament } from '../../shared/threemf.ts';
 import {
   isActiveSlicing,
   SLICING_DEFAULT_FILAMENTS,
@@ -382,6 +383,12 @@ const slotOfSpool = (slots: readonly Slot[], spoolId: number | null): FilamentTa
       ? undefined
       : slots.find((entry) => !entry.external && entry.present !== false && entry.spool?.id === spoolId);
   return slot ? { kind: 'ams', unit: slot.ams_id, slot: slot.tray_id } : null;
+};
+
+/** The number in the sliced file of the filament at `index` of a slicing; `undefined` when the plate does not use it. */
+const idInFile = (inFile: readonly ParsedFilament[], index: number, project: boolean): number | undefined => {
+  const used = inFile.filter(isFilamentUsed);
+  return project ? used.find((entry) => entry.id === index + 1)?.id : (used[0] ?? inFile[0])?.id;
 };
 
 /** What OrcaSlicer is told for a filament without a colour, where it needs one of each. */
@@ -916,6 +923,26 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       record = save(record, { ...moved('importing'), warnings });
       let queued: JobRecord;
       let outcomes: Replacement[] = [];
+      const slotList = options.slots()?.slots ?? [];
+      // The spools the filaments were chosen by go into the queue with the job: there is none without them.
+      const chosenSpools = (inFile: readonly ParsedFilament[]): ChosenSpool[] =>
+        filaments.flatMap(({ filament, target }, index) => {
+          const id = idInFile(inFile, index, copy !== null);
+          if (filament.spoolId === null || id === undefined) return [];
+          const spool =
+            options.spool(filament.spoolId) ??
+            slotList.find((entry) => entry.spool?.id === filament.spoolId)?.spool;
+          return [
+            {
+              filament_id: id,
+              spool_id: filament.spoolId,
+              name: spool?.name ?? filament.material,
+              code: spool?.code ?? null,
+              tray_info_idx: filament.filamentId,
+              target: target ?? slotOfSpool(slotList, filament.spoolId),
+            },
+          ];
+        });
       try {
         const severalPlates = copy !== null && copy.plates > 1;
         const saved = await files.saveNodeUpload(
@@ -977,6 +1004,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
               {
                 ...job,
                 sliced: { fileId: record.fileId, plate: record.plate, by: byAdmin ? 'admin' : 'app' },
+                filamentSpools: chosenSpools(job.metadata?.filaments ?? []),
               },
               replaces,
               {
@@ -1030,44 +1058,34 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           });
         }
       }
-      // The slots a person chose, and for a project the slot a chosen spool is in now: with several filaments of one
-      // material the colours alone need not lead there. Any other – a material, a spool that is in no slot, the spool
-      // of an STL sliced through the app – the release pre-flight maps by material and colour.
-      const slotList = copy ? (options.slots()?.slots ?? []) : [];
-      const targets = filaments.map((entry) => entry.target ?? slotOfSpool(slotList, entry.filament.spoolId));
-      const inFile = queued.filaments.filter(isFilamentUsed);
-      const overrides = targets.flatMap((target, index) => {
-        const id = copy
-          ? inFile.find((entry) => entry.id === index + 1)?.id
-          : (inFile[0] ?? queued.filaments[0])?.id;
-        return target && id !== undefined ? [{ filament_id: id, target }] : [];
+      // A slot without a known spool stays the job's by hand, as it was chosen; a chosen spool is followed (`chosenSpools`).
+      // Any other filament – a material – the release pre-flight maps by material and colour.
+      const overrides = filaments.flatMap((entry, index) => {
+        const id = idInFile(queued.filaments, index, copy !== null);
+        return entry.target && entry.filament.spoolId === null && id !== undefined
+          ? [{ filament_id: id, target: entry.target }]
+          : [];
       });
-      if (overrides.length > 0) {
-        try {
-          queued = queue.edit(queued.id, { filamentOverrides: overrides }, check);
-          if (copy) {
-            const stored = storedFilaments(filaments, Math.max(used, 0));
-            const given = stored.map((entry, index) => ({ ...entry, target: targets[index] ?? null }));
-            record = { ...record, params: { ...record.params, filaments: given } };
-          }
-        } catch (err) {
-          // The job exists: it keeps its pre-flight pending, and a person or the re-check runs it.
-          log.warn('The filaments of a sliced job could not be given their slots', {
-            slicing: record.id,
-            job_id: queued.id,
-            err,
-          });
-        }
-      } else {
-        try {
-          queued = queue.checkPreflight(queued.id, check);
-        } catch (err) {
-          log.warn('The pre-flight of a sliced job could not run', {
-            slicing: record.id,
-            job_id: queued.id,
-            err,
-          });
-        }
+      if (copy) {
+        const stored = storedFilaments(filaments, Math.max(used, 0));
+        const given = stored.map((entry) => ({
+          ...entry,
+          target: entry.target ?? slotOfSpool(slotList, entry.spool_id),
+        }));
+        record = { ...record, params: { ...record.params, filaments: given } };
+      }
+      try {
+        queued =
+          overrides.length > 0
+            ? queue.edit(queued.id, { filamentOverrides: overrides }, check)
+            : queue.checkPreflight(queued.id, check);
+      } catch (err) {
+        // The job exists: it keeps its pre-flight pending, and a person or the re-check runs it.
+        log.warn('The pre-flight of a sliced job could not run', {
+          slicing: record.id,
+          job_id: queued.id,
+          err,
+        });
       }
 
       const path = files.resolvePath(queued.filePath);

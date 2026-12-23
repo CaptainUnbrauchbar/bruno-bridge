@@ -19,6 +19,7 @@ import type { PlateType } from '../../shared/plate.ts';
 import type { NozzleFlow } from '../../shared/printer.ts';
 import {
   isStartWarning,
+  type ChosenSpool,
   type ManualFilamentMapping,
   type PreflightResult,
   type PrintAmsMapping,
@@ -97,6 +98,11 @@ export type PreflightCheck = (job: JobRecord) => PreflightResult;
 export type JobEdit = {
   /** The slots chosen by hand, replacing the ones there were; `[]`: every filament automatic again. */
   filamentOverrides?: readonly ManualFilamentMapping[];
+  /**
+   * Spools chosen for the filaments they name, in place of the ones chosen before; the other filaments keep theirs. A
+   * slot chosen by hand for such a filament goes, unless the same change sets one.
+   */
+  filamentSpools?: readonly ChosenSpool[];
   printOptions?: Partial<JobPrintOptions>;
 };
 
@@ -127,6 +133,8 @@ export type NewJob = {
   /** The model the bridge sliced it from; left out for an uploaded file. */
   sliced?: SlicedFrom | null;
   metadata?: Partial<JobMetadata>;
+  /** The spools a person chose for its filaments. */
+  filamentSpools?: readonly ChosenSpool[];
 };
 
 /** Why a job that a new one was to replace stays (`addReplacing`). */
@@ -318,6 +326,7 @@ function storedResult(result: PreflightResult, checkedAt: string): StoredPreflig
     checked_at: checkedAt,
     blockers: result.blockers,
     warnings: result.warnings,
+    ...(result.notes ? { notes: result.notes } : {}),
     print_mapping: result.print_mapping,
     filaments: result.filaments,
   };
@@ -737,6 +746,7 @@ export function createQueueService({
             requeuedFrom: null,
             sliced: job.sliced ?? null,
             metadata: job.metadata,
+            filamentSpools: job.filamentSpools,
           },
           now(),
         ),
@@ -754,6 +764,7 @@ export function createQueueService({
             requeuedFrom: null,
             sliced: job.sliced ?? null,
             metadata: job.metadata,
+            filamentSpools: job.filamentSpools,
           },
           now(),
         );
@@ -866,7 +877,10 @@ export function createQueueService({
     edit: (id, change, check) =>
       db.transaction(() => {
         const job = onHold(mustFind(id));
-        const overrides = change.filamentOverrides ?? job.filamentOverrides;
+        const spools = change.filamentSpools ?? [];
+        const chosen = new Set(spools.map((spool) => spool.filament_id));
+        const overrides =
+          change.filamentOverrides ?? job.filamentOverrides.filter((slot) => !chosen.has(slot.filament_id));
         // The filaments the print uses, as the pre-flight counts them (one of 0 g is padded as unused there).
         const used = new Set(job.filaments.filter(isFilamentUsed).map((filament) => filament.id));
         const seen = new Set<number>();
@@ -875,11 +889,22 @@ export function createQueueService({
           if (seen.has(filamentId)) throw validationError((m) => m.queue.overrideTwice(filamentId));
           seen.add(filamentId);
         }
+        for (const { filament_id: filamentId } of spools) {
+          if (!used.has(filamentId)) throw validationError((m) => m.queue.overrideNotUsed(filamentId));
+        }
+        const twice = spools.find((spool, index) =>
+          spools.slice(0, index).some((other) => other.filament_id === spool.filament_id),
+        );
+        if (twice) throw validationError((m) => m.queue.spoolTwice(twice.filament_id));
         // The pre-flight runs with the change: what the answer shows is what a release would check.
         return recheck(
           {
             ...job,
             filamentOverrides: [...overrides],
+            filamentSpools: [
+              ...job.filamentSpools.filter((spool) => !chosen.has(spool.filament_id)),
+              ...spools,
+            ].sort((a, b) => a.filament_id - b.filament_id),
             printOptions: { ...job.printOptions, ...change.printOptions },
           },
           check,
@@ -958,6 +983,8 @@ export function createQueueService({
             requeuedFrom: job.id,
             // Still the job of its request and model file: a later slicing of the model has to find it.
             sliced: job.sliced,
+            // And to be printed with the spools chosen for it; its hand-chosen slots were for the slots as they were.
+            filamentSpools: job.filamentSpools,
             metadata: {
               thumbnailPath: job.thumbnailPath,
               picture: job.picture,

@@ -67,6 +67,7 @@ import type {
 } from '../../shared/slots.ts';
 import type { Spool } from '../../shared/spools.ts';
 import type { Database } from '../../db/database.ts';
+import type { FilamentTarget } from '../../shared/preflight.ts';
 import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
 import {
   findSlot,
@@ -75,8 +76,8 @@ import {
   type PrinterControlService,
 } from '../printer/control.ts';
 import type { AssignedSlotProfile } from '../printer/kprofile.ts';
-import { normalizeMaterial, type SpoolRemainingInfo } from '../preflight/mapping.ts';
-import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
+import { normalizeMaterial, type SpoolPlace, type SpoolRemainingInfo } from '../preflight/mapping.ts';
+import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, TRAY_READY, type SlotDetail } from '../printer/model.ts';
 import type { SlicerPresetLookup } from '../printer/snapshot.ts';
 import type { SpoolService } from '../spools/service.ts';
 import { bambuSpoolIdOf, releaseReason, retagged, shownTag, verificationOf } from './rules.ts';
@@ -156,6 +157,13 @@ export interface SlotService {
    * spool entered without any weight 0 g, and an empty spool is not loaded, so on a loaded spool it means unknown.
    */
   spoolRemaining(): SpoolRemainingInfo[];
+  /**
+   * Where the spools are, for a job a spool was chosen for: each assigned spool with its slot, and each one whose tag a
+   * slot shows – the same spool twice while two slots show it. `read` is `false` for a tag the AMS has not read since the
+   * slot was seen empty, which may be the one of the spool before; a spool a person assigned there is certain. Not an assignment the next look of the watcher ends (`releaseReason`). As last known while the printer
+   * is out of sight, like the trays the pre-flight maps to: the start looks again. None in the replay.
+   */
+  spoolPlaces(): SpoolPlace[];
   /** Whether the slot values are the printer's right now, and if not why and since when; `list()` carries the same. */
   freshness(): SlotListFreshness;
   /**
@@ -210,6 +218,10 @@ const settingText = (value: string | null | undefined): string | null => {
   return text === '' ? null : text;
 };
 const key = (amsId: number, trayId: number) => `${amsId}/${trayId}`;
+
+/** A slot as the pre-flight names it. */
+const targetOf = (amsId: number, trayId: number): FilamentTarget =>
+  isExternal(amsId, trayId) ? { kind: 'external' } : { kind: 'ams', unit: amsId, slot: trayId };
 
 export function createSlotService(options: SlotServiceOptions): SlotService {
   const { db, source, control, spools, log } = options;
@@ -266,6 +278,9 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
    * tag gets a mark without one, which only a read clears.
    */
   const seenTags = new Map<string, SlotTag>();
+  /** How often each AMS slot became empty since the start, for an assignment under way (`assign`). */
+  const timesEmptied = new Map<string, number>();
+  const emptyNow = new Set<string>();
   /** What the watcher last saw the external holder report (material and filament ID); `null` before a report. */
   let holderSeen: string | null = null;
   /** When the bridge last wrote the external holder for an assignment (ms); a watcher's move right after skips the reset. */
@@ -599,6 +614,10 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       for (const slot of observation.slots) {
         const slotKey = key(slot.ams_id, slot.tray_id);
         const verification = verificationOf(slot);
+        if (verification === 'emptied') {
+          if (!emptyNow.has(slotKey)) timesEmptied.set(slotKey, (timesEmptied.get(slotKey) ?? 0) + 1);
+          emptyNow.add(slotKey);
+        } else emptyNow.delete(slotKey);
         if (verification === 'emptied')
           unverified.add(slot.ams_id, slot.tray_id, seenTags.get(slotKey) ?? null);
         if (verification === 'read' || (verification === null && unverified.retagged(slot)))
@@ -657,6 +676,13 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     async assign({ ams_id: amsId, tray_id: trayId }, spoolId, { source: writtenAs = 'manual' } = {}) {
       requireWritable();
       validateSlotAddress({ amsId, trayId });
+      // The spool named is the one in the slot now: one that comes into it while the app is asked or the slot is written
+      // (several seconds) is not it, and an assignment made then would count as certain.
+      const emptiedBefore = timesEmptied.get(key(amsId, trayId));
+      const requireSameSpool = () => {
+        if (timesEmptied.get(key(amsId, trayId)) !== emptiedBefore)
+          throw conflict((m) => m.slots.slotEmptied);
+      };
       // The slot is written from the app's current data of the spool, the copy only while the app cannot be reached.
       if (spools.state().configured) await spools.fresh();
       const observation = source.current();
@@ -670,6 +696,8 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       if (!spools.state().configured) throw unavailable((m) => m.spools.off);
       const spool = spools.find(spoolId);
       if (!spool) throw notFound((m) => m.spools.notFound(spoolId));
+
+      requireSameSpool();
 
       // A slot the running print feeds from is never written: the spool is taken as it is, if it fits the slot.
       if (printFeeds(observation, slot)) return assignDuringPrint(slot, spool, writtenAs);
@@ -703,6 +731,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
 
       const setting = slotSettingOfSpool(spool);
       const written = await control.writeSlot({ amsId, trayId, setting });
+      requireSameSpool();
       if (isExternal(amsId, trayId)) holderWrittenAtMs = now().getTime();
       // The choice and the nozzle it was made for are kept together: no choice (a failure), no nozzle.
       const chosen = written.k_profile.status !== 'failed' && written.k_profile.cali_idx !== null;
@@ -789,13 +818,57 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       return spoolsInSlots()
         .filter(({ spool }) => spool.quantity_g > 0)
         .map(({ row, spool }) => ({
-          target: isExternal(row.ams_id, row.tray_id)
-            ? ({ kind: 'external' } as const)
-            : ({ kind: 'ams', unit: row.ams_id, slot: row.tray_id } as const),
+          target: targetOf(row.ams_id, row.tray_id),
           remaining_grams: spool.quantity_g,
           // The pre-flight warns when the slot reports another colour (a spool assigned without a write).
           color_hex: spool.color_hex,
         }));
+    },
+
+    spoolPlaces() {
+      const observation = source.current();
+      if (options.readOnly || !observation) return [];
+      const places = new Map<string, SpoolPlace>();
+      const add = (amsId: number, trayId: number, spoolId: number, spool: Spool | null, read: boolean) =>
+        places.set(`${spoolId}@${key(amsId, trayId)}`, {
+          spool_id: spoolId,
+          name: spool?.name ?? `#${spoolId}`,
+          code: spool?.code ?? null,
+          target: targetOf(amsId, trayId),
+          read,
+        });
+      // An assignment ends once its slot is seen empty, and the watcher makes none in a slot that was not read since: one
+      // in such a slot is what a person said is there, and counts like a read.
+      const assigned = new Set<string>();
+      for (const row of store.all()) {
+        const slotKey = key(row.ams_id, row.tray_id);
+        const reason = releaseReason(
+          row,
+          findSlot(observation.slots, { amsId: row.ams_id, trayId: row.tray_id }),
+        );
+        // As the watcher does (`observe`): the tag fields of a slot that was not read end nothing.
+        if (reason === 'removed' || (reason && !unverified.has(slotKey))) continue;
+        assigned.add(slotKey);
+        add(row.ams_id, row.tray_id, row.spool_id, spools.find(row.spool_id), true);
+      }
+      const notRead: { slot: SlotDetail; spool: Spool }[] = [];
+      for (const slot of observation.slots) {
+        const uuid = slot.state === TRAY_READY && slot.reading !== true ? bambuSpoolIdOf(slot) : null;
+        const spool = uuid === null ? null : spools.findByTrayUuid(uuid);
+        if (!spool) continue;
+        const slotKey = key(slot.ams_id, slot.tray_id);
+        if (!unverified.has(slotKey)) add(slot.ams_id, slot.tray_id, spool.id, spool, true);
+        else if (!assigned.has(slotKey)) notRead.push({ slot, spool });
+      }
+      // A tag not read since the slot was empty may be the one of the spool before: a place in doubt, and none at all for
+      // a spool that is certainly in another slot. The external holder is not certain: it has no sensor, and its
+      // assignment stays when the spool is taken off it.
+      const certain = new Set(
+        [...places.values()].filter((place) => place.target.kind === 'ams').map((place) => place.spool_id),
+      );
+      for (const { slot, spool } of notRead)
+        if (!certain.has(spool.id)) add(slot.ams_id, slot.tray_id, spool.id, spool, false);
+      return [...places.values()];
     },
 
     start() {

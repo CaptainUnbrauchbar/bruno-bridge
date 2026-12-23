@@ -15,7 +15,12 @@ import { PRINT_OUTCOMES } from '../services/queue/store.ts';
 import { JobPrintOptionsSchema } from './control.ts';
 import { PlateTypeSchema } from './plate.ts';
 import { HmsCodeSchema, NOZZLE_FLOWS } from './printer.ts';
-import { FilamentTargetSchema, JobPreflightResultSchema, ManualFilamentMappingSchema } from './preflight.ts';
+import {
+  FilamentTargetSchema,
+  JobPreflightResultSchema,
+  JobSpoolSchema,
+  ManualFilamentMappingSchema,
+} from './preflight.ts';
 import { ErrorResponseSchema } from './schemas.ts';
 import { ParsedFilamentSchema, ParsedObjectSchema } from './threemf.ts';
 
@@ -186,6 +191,13 @@ export const JobSchema = z
         'The slots a person chose by hand, per filament of the file; every pre-flight of the job (release, start, ' +
         'the automatic re-check) maps those filaments there and the others automatically. Empty: all automatic. ' +
         'Set with `PATCH /api/jobs/{id}` while the job is on hold',
+    }),
+    filament_spools: z.array(JobSpoolSchema).meta({
+      description:
+        'The spools chosen for the filaments when the job was sliced on the bridge, or with `PATCH /api/jobs/{id}`. ' +
+        'Every pre-flight looks each up in the slots as they are then: the mapping follows a spool that moved ' +
+        '(`preflight_result.notes`), and one that is in no slot blocks the job (`spool_not_loaded`). A slot in ' +
+        '`filament_overrides` comes first. Empty for an uploaded file, and for jobs from before 0.15.0',
     }),
     print_options: JobPrintOptionsSchema.meta({
       description:
@@ -383,6 +395,17 @@ export const EditJobRequestSchema = z
         description:
           'The slots chosen by hand, replacing the ones there were: each a used filament of the file at most once. ' +
           '`null` or `[]`: every filament automatic again. Left out: unchanged',
+      }),
+    filament_spools: z
+      .array(z.strictObject({ filament_id: z.number().int().min(1), spool_id: z.number().int().positive() }))
+      .min(1)
+      .max(32)
+      .optional()
+      .meta({
+        description:
+          'Other spools of the inventory for the filaments named, such as a loaded one for a chosen one that is not ' +
+          '(`substitutes` of `spool_not_loaded`). The other filaments keep theirs; a slot chosen by hand for a named ' +
+          'filament goes, unless `filament_overrides` sets one',
       }),
     print_options: JobPrintOptionsSchema.partial().optional().meta({
       description: 'Print options to change; a key left out keeps its value',

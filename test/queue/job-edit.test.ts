@@ -130,6 +130,7 @@ function startCommand(id: number) {
     plate: { state: 'clear', type: 'textured_plate' },
     filamentChanging: false,
     spoolIds: printer.spoolIds(),
+    spoolPlaces: printer.spoolPlaces(),
   });
   return (command.payload as { print: Record<string, unknown> }).print;
 }

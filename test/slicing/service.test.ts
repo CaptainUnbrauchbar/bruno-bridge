@@ -513,7 +513,18 @@ describe('a slicing', () => {
     expect(seen[0]!.job).toMatchObject({ filament_colour: '#00AE42' });
     const job = queue.job(done.jobId!);
     expect(job.filaments[0]).toMatchObject({ type: 'PETG', color_hex: '#00AE42' });
-    expect(job.filamentOverrides).toEqual([{ filament_id: 1, target: { kind: 'external' } }]);
+    // The spool that was on the holder, not the holder.
+    expect(job.filamentOverrides).toEqual([]);
+    expect(job.filamentSpools).toEqual([
+      {
+        filament_id: 1,
+        spool_id: 9,
+        name: 'PLA Basic White',
+        code: null,
+        tray_info_idx: 'GFG99',
+        target: { kind: 'external' },
+      },
+    ]);
   });
 
   it('gives the filament the ID of its preset when the slot names none', async () => {
@@ -560,7 +571,7 @@ describe('a slicing', () => {
 
     await sliced();
 
-    expect(order).toEqual(['fresh', 'slots']);
+    expect(order.slice(0, 2)).toEqual(['fresh', 'slots']);
   });
 });
 
@@ -1920,8 +1931,10 @@ describe('a 3MF project', () => {
     expect(shown.result).not.toHaveProperty('filaments');
   });
 
-  it('brings each chosen spool to the slot it is in, also when others look the same', async () => {
-    const inventory = new Map([3, 7].map((id) => [id, spool({ id, color_hex: '#FFFFFF' })]));
+  it('keeps each chosen spool with the job, and the slot it was in only to say that it moved', async () => {
+    const inventory = new Map(
+      [3, 7].map((id) => [id, spool({ id, color_hex: '#FFFFFF', code: `F00${id}` })]),
+    );
     const holding = (index: number, id: number | null) => ({
       ...coloured(index, '#FFFFFF'),
       spool: id === null ? null : inventory.get(id)!,
@@ -1940,10 +1953,18 @@ describe('a 3MF project', () => {
     );
 
     expect(done.status).toBe('done');
-    expect(queue.job(done.jobId!).filamentOverrides).toEqual([
-      { filament_id: 1, target: { kind: 'ams', unit: 0, slot: 3 } },
-      { filament_id: 2, target: { kind: 'ams', unit: 0, slot: 1 } },
+    const job = queue.job(done.jobId!);
+    expect(job.filamentOverrides).toEqual([]);
+    expect(
+      job.filamentSpools.map(({ filament_id: id, spool_id, code, target }) => [id, spool_id, code, target]),
+    ).toEqual([
+      [1, 3, 'F003', { kind: 'ams', unit: 0, slot: 3 }],
+      [2, 7, 'F007', { kind: 'ams', unit: 0, slot: 1 }],
     ]);
+    // The slicing still says which slot each was in.
+    expect(done.params.filaments?.map((entry) => entry.target)).toEqual(
+      job.filamentSpools.map((entry) => entry.target),
+    );
   });
 
   it('prints two colours of one filament without a change between them', async () => {

@@ -32,6 +32,37 @@ export const ManualFilamentMappingSchema = z
   .meta({ id: 'ManualFilamentMapping' });
 export type ManualFilamentMapping = z.infer<typeof ManualFilamentMappingSchema>;
 
+/** A spool of the inventory as a person knows it: its name and the code on its label. */
+const SpoolNameSchema = z.object({
+  spool_id: z.number().int().positive().meta({ description: 'The id of the spool in the app' }),
+  name: z.string(),
+  code: z.string().nullable().meta({ description: 'The code on its label', example: 'F004' }),
+});
+export type SpoolName = z.infer<typeof SpoolNameSchema>;
+
+/** The spool a person chose for a filament of a job. */
+export const JobSpoolSchema = SpoolNameSchema.extend({
+  filament_id: z.number().int().min(1),
+}).meta({ id: 'JobSpool' });
+export type JobSpool = z.infer<typeof JobSpoolSchema>;
+
+/**
+ * The same as the job keeps it (`jobs.filament_spools_json`): also the filament ID of the spool, to offer another one
+ * of the same filament, and the slot it was in when it was chosen (`null`: in none), to say that it moved. The slot is
+ * never what a job is printed from: every pre-flight looks the spool up where it is then.
+ */
+export const ChosenSpoolSchema = JobSpoolSchema.extend({
+  tray_info_idx: z.string().nullable(),
+  target: FilamentTargetSchema.nullable(),
+});
+export type ChosenSpool = z.infer<typeof ChosenSpoolSchema>;
+
+/** Another loaded spool a person may take in place of a chosen one that is in no slot. */
+export const SpoolSubstituteSchema = SpoolNameSchema.extend({ target: FilamentTargetSchema }).meta({
+  id: 'SpoolSubstitute',
+});
+export type SpoolSubstitute = z.infer<typeof SpoolSubstituteSchema>;
+
 export const AmsMapping2EntrySchema = z.object({
   ams_id: z.number().int().min(0).max(255),
   slot_id: z.number().int().min(0).max(255),
@@ -49,7 +80,8 @@ export const PrintAmsMappingSchema = z
 export type PrintAmsMapping = z.infer<typeof PrintAmsMappingSchema>;
 
 /**
- * How a filament found its slot: `manual` (chosen by a person), `auto_exact` (the one slot of the material with an
+ * How a filament found its slot: `manual` (chosen by a person), `spool` (the slot the spool a person chose is in now),
+ * `auto_exact` (the one slot of the material with an
  * equal RGB), `auto_color` (the slot of the material whose colour a person calls the same: the only one near the
  * colour, or clearly the nearest), `auto_similar` (the only slot of the material in a similar colour – a darker
  * green for a green – while every other slot of it is a different colour), `auto_material` (the only loaded slot of
@@ -57,6 +89,7 @@ export type PrintAmsMapping = z.infer<typeof PrintAmsMappingSchema>;
  */
 export const FILAMENT_MATCH_KINDS = [
   'manual',
+  'spool',
   'auto_exact',
   'auto_color',
   'auto_similar',
@@ -88,6 +121,16 @@ export const FilamentMappingEntrySchema = z
       description:
         'The colour the mapped slot reported, `#RRGGBB` or `#RRGGBBAA` as given. Only with a `target`.',
     }),
+    spool_id: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .meta({
+        description:
+          'With `match_kind` `spool`: the chosen spool the mapping followed into this slot, part of the job’s ' +
+          '`preflight_fingerprint`',
+      }),
     decided_by_weight: z.literal(true).optional().meta({
       description:
         "Present when two slots were about equally near in colour and the spools' remaining weight settled the choice: only this slot has enough for the filament.",
@@ -133,6 +176,10 @@ export const PREFLIGHT_BLOCKER_CODES = [
   'filament_target_empty',
   'external_spool_multi_filament',
   'ams_reading',
+  'spool_not_loaded',
+  'spool_in_two_slots',
+  'spool_slot_unverified',
+  'spool_slot_taken',
 ] as const;
 export type PreflightBlockerCode = (typeof PREFLIGHT_BLOCKER_CODES)[number];
 
@@ -177,6 +224,10 @@ export const PREFLIGHT_BLOCKER_SCOPES = {
   external_spool_multi_filament: 'job',
   // The filament mapping waits for the read: the release needs the mapping, so this blocks it like the mapping does.
   ams_reading: 'job',
+  spool_not_loaded: 'job',
+  spool_in_two_slots: 'job',
+  spool_slot_unverified: 'job',
+  spool_slot_taken: 'job',
 } as const satisfies Record<PreflightBlockerCode, PreflightScope>;
 
 const PreflightScopeSchema = z.enum(PREFLIGHT_SCOPES).meta({
@@ -193,6 +244,14 @@ export const PreflightBlockerSchema = z
     filament_id: z.number().int().min(1).optional(),
     target: FilamentTargetSchema.optional(),
     candidates: z.array(FilamentTargetSchema).optional(),
+    substitutes: z
+      .array(SpoolSubstituteSchema)
+      .optional()
+      .meta({
+        description:
+          'With `spool_not_loaded`: the loaded spools of the same filament in the same colour. None is taken by ' +
+          'itself: a person takes one with `PATCH /api/jobs/{id}` (`filament_spools`)',
+      }),
   })
   .meta({ id: 'PreflightBlocker' });
 export type PreflightBlocker = z.infer<typeof PreflightBlockerSchema>;
@@ -205,6 +264,7 @@ export const PREFLIGHT_WARNING_CODES = [
   'external_spool_loaded',
   'override_filament_not_used',
   'spool_color_mismatch',
+  'other_spool_in_slot',
 ] as const;
 export type PreflightWarningCode = (typeof PREFLIGHT_WARNING_CODES)[number];
 
@@ -217,6 +277,7 @@ export const PREFLIGHT_WARNING_SCOPES = {
   external_spool_loaded: 'moment',
   override_filament_not_used: 'job',
   spool_color_mismatch: 'job',
+  other_spool_in_slot: 'job',
 } as const satisfies Record<PreflightWarningCode, PreflightScope>;
 
 export const PreflightWarningSchema = z
@@ -242,6 +303,24 @@ export const PreflightWarningSchema = z
   })
   .meta({ id: 'PreflightWarning' });
 export type PreflightWarning = z.infer<typeof PreflightWarningSchema>;
+
+/**
+ * What the pre-flight has to say that is no reason to hesitate. `spool_moved`: a chosen spool is in another slot than when
+ * it was chosen, and is printed from there.
+ */
+export const PREFLIGHT_NOTE_CODES = ['spool_moved'] as const;
+
+export const PreflightNoteSchema = z
+  .object({
+    code: z.enum(PREFLIGHT_NOTE_CODES),
+    scope: z.literal('job'),
+    filament_id: z.number().int().min(1),
+    spool: z.string().meta({ description: 'The spool by name and code', example: 'PLA Black (F004)' }),
+    from: FilamentTargetSchema,
+    target: FilamentTargetSchema,
+  })
+  .meta({ id: 'PreflightNote' });
+export type PreflightNote = z.infer<typeof PreflightNoteSchema>;
 
 /**
  * A warning of the start itself, not of the pre-flight's rules: the start went out, and the job keeps the note
@@ -273,6 +352,7 @@ export const PreflightResultSchema = z
     status: z.enum(['passed', 'blocked']),
     blockers: z.array(PreflightBlockerSchema),
     warnings: z.array(PreflightWarningSchema),
+    notes: z.array(PreflightNoteSchema).optional(),
     filaments: z.array(CheckedFilamentEntrySchema),
     print_mapping: PrintAmsMappingSchema.nullable(),
   })
@@ -291,6 +371,7 @@ export const StoredPreflightResultSchema = z.object({
   checked_at: z.string(),
   blockers: z.array(PreflightBlockerSchema),
   warnings: z.array(z.union([PreflightWarningSchema, StartWarningSchema])),
+  notes: z.array(PreflightNoteSchema).optional(),
   print_mapping: PrintAmsMappingSchema.nullable(),
   filaments: z.array(CheckedFilamentEntrySchema).optional(),
 });
@@ -312,6 +393,11 @@ export const JobPreflightWarningSchema = PreflightWarningSchema.extend({ message
 });
 export type JobPreflightWarning = z.infer<typeof JobPreflightWarningSchema>;
 
+export const JobPreflightNoteSchema = PreflightNoteSchema.extend({ message: messageField() }).meta({
+  id: 'JobPreflightNote',
+});
+export type JobPreflightNote = z.infer<typeof JobPreflightNoteSchema>;
+
 export const JobStartWarningSchema = StartWarningSchema.extend({ message: messageField() }).meta({
   id: 'JobStartWarning',
 });
@@ -331,6 +417,14 @@ export const JobPreflightResultSchema = z
       description:
         "The pre-flight's warnings, then those of the job's start once it went out (`k_profile_not_selected`)",
     }),
+    notes: z
+      .array(JobPreflightNoteSchema)
+      .optional()
+      .meta({
+        description:
+          'What is worth knowing and no reason to hesitate: a chosen spool is in another slot now (`spool_moved`), and ' +
+          'the mapping followed it. Left out when there is nothing. Show it quietly, not as a warning',
+      }),
     print_mapping: PrintAmsMappingSchema.nullable().meta({
       description: 'The filament mapping the check produced, as `project_file` sends it; `null` when none',
     }),

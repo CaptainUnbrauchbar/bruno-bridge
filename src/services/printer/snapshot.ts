@@ -27,7 +27,7 @@ import {
 } from '../../shared/printer.ts';
 import { createHmsCatalogue, type HmsCatalogue } from '../hms/catalogue.ts';
 import { spoolIdsOfSlots, type SpoolIdSlot } from '../preflight/check.ts';
-import type { SpoolIds, SpoolRemainingInfo } from '../preflight/mapping.ts';
+import type { SpoolIds, SpoolPlace, SpoolRemainingInfo } from '../preflight/mapping.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, stagePhase } from './model.ts';
 import type { PrinterStateSource } from './source.ts';
 
@@ -66,6 +66,8 @@ export type PrinterService = {
    * low-filament warning; inside the bridge only.
    */
   spools(): readonly SpoolRemainingInfo[];
+  /** Where the spools are now (the slot assignment's `spoolPlaces`), for the spools a person chose; inside the bridge only. */
+  spoolPlaces(): readonly SpoolPlace[];
 };
 
 export type PrinterServiceDeps = {
@@ -83,6 +85,8 @@ export type PrinterServiceDeps = {
   slicerPresets?: () => SlicerPresetLookup;
   /** What is left on the spools in the slots now (the slot assignment's `spoolRemaining`); none unless given. */
   spoolRemaining?: () => readonly SpoolRemainingInfo[];
+  /** Where the spools are now (the slot assignment's `spoolPlaces`); unless given, a chosen spool is in no slot. */
+  spoolPlaces?: () => readonly SpoolPlace[];
   /** When the bridge switches the heaters it holds back off (the extended control's `heatOffAt`); none unless given. */
   heatOffAt?: () => HeatOffAt;
 };
@@ -96,11 +100,13 @@ export function createPrinterService({
   slots = () => null,
   slicerPresets = () => () => null,
   spoolRemaining = () => [],
+  spoolPlaces = () => [],
   heatOffAt = () => ({ nozzle: null, bed: null }),
 }: PrinterServiceDeps): PrinterService {
   return {
     spoolIds: () => spoolIdsOfSlots(slots()),
     spools: () => spoolRemaining(),
+    spoolPlaces: () => spoolPlaces(),
     snapshot: (language = defaultLanguage) => {
       const reading = source.current();
       const preset = slicerPresets();

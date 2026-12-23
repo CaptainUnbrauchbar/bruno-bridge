@@ -382,6 +382,7 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
           plate: { state: 'clear', type: 'textured_plate' },
           filamentChanging: false,
           spoolIds: printer.spoolIds(),
+          spoolPlaces: printer.spoolPlaces(),
         },
       );
     } catch (error) {
