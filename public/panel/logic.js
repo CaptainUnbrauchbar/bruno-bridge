@@ -259,6 +259,9 @@ export const TEXTS = {
         : `Build plate mismatch (${code}). Swap plate and resume, or ignore.`,
     warnPlateMarkerMissing: (code) =>
       `Build plate marker not detected (${code}). Reposition plate and resume, or ignore.`,
+    warnSpaghetti: 'Spaghetti detected',
+    warnSpaghettiHint: (code) => `Check the print, then resume or cancel (${code}).`,
+    warnPrinterText: (message, code) => `${message} (${code})`,
     warnPrinterPaused: (code) => `Paused with warning ${code}.`,
     plateClearTitle: 'Clear build plate',
     plateFinishedAt: (clock) => `done ${clock}`,
@@ -805,6 +808,9 @@ export const TEXTS = {
         : `Platte passt nicht (${code}). Platte wechseln und fortsetzen, oder ignorieren.`,
     warnPlateMarkerMissing: (code) =>
       `Plattenmarker nicht erkannt (${code}). Platte prüfen und fortsetzen, oder ignorieren.`,
+    warnSpaghetti: 'Spaghetti erkannt',
+    warnSpaghettiHint: (code) => `Druck prüfen, dann fortsetzen oder abbrechen (${code}).`,
+    warnPrinterText: (message, code) => `${message} (${code})`,
     warnPrinterPaused: (code) => `Pausiert mit Warnung ${code}.`,
     plateClearTitle: 'Platte freigeben',
     plateFinishedAt: (clock) => `fertig ${clock}`,
@@ -2804,9 +2810,16 @@ export function isRunoutCode(code) {
 }
 
 /**
+ * The `print_error` codes of the printer's camera check for spaghetti: `0300-8003` (seen on the P2S, 2026-12-23, with
+ * the pause), `0C00-8042` and `0C00-C004` (by the HMS lists).
+ */
+const SPAGHETTI_CODES = new Set([0x03008003, 0x0c008042, 0x0c00c004]);
+
+/**
  * Describes an active paused warning from `snapshot.print_error` for the active-print strip, or `null` when the
  * printer is not paused with a warning code. Plate-detection warnings (`0500-8051`, `0500-8062`) are marked
- * `ignorable: true` so the panel offers `POST /api/printer/ignore`.
+ * `ignorable: true` so the panel offers `POST /api/printer/ignore`. Spaghetti has a short `title` of its own; any
+ * other code says what the bridge says it means (`print_error_message`), the code alone only without a text.
  */
 export function describePrintWarning(snapshot, t) {
   if (!snapshot || snapshot.state !== 'paused') return null;
@@ -2820,7 +2833,12 @@ export function describePrintWarning(snapshot, t) {
   if (code === PRINT_ERROR_PLATE_MARKER_MISSING) {
     return { codeText, text: t.warnPlateMarkerMissing(codeText), ignorable: true };
   }
-  return { codeText, text: t.warnPrinterPaused(codeText), ignorable: false };
+  if (SPAGHETTI_CODES.has(code)) {
+    return { codeText, title: t.warnSpaghetti, text: t.warnSpaghettiHint(codeText), ignorable: false };
+  }
+  const message = typeof snapshot.print_error_message === 'string' ? snapshot.print_error_message.trim() : '';
+  const text = message ? t.warnPrinterText(message, codeText) : t.warnPrinterPaused(codeText);
+  return { codeText, text, ignorable: false };
 }
 
 /**

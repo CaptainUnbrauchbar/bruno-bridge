@@ -36,10 +36,14 @@ setting, and whether it does is what test 2 asks. Stills of prints may be kept o
   [`M981`](https://github.com/Doridian/OpenBambuAPI/blob/main/gcode.md#m981) as the switch of the spaghetti detector
   (`S1` on, `S0` off, from the X1); what `S14` stands for on the P2S is not documented. OrcaSlicer's P2S G-code holds
   no `M981`: the printer adds it.
-- No spaghetti, detached print or other camera alarm happened in any recording, so none of their codes was ever seen.
+- **Spaghetti was detected and the print paused by the printer itself (2026-12-23, a real failure):** a print the bridge
+  had started, layer 27 of 152. `hms` got 0C00-0300-0003-0008, about a second later the state was `PAUSE`, and
+  `print_error` 0300-8003 followed within 3 s. The HMS entry was still there at the end of the print, which the owner
+  stopped. When the spaghetti began was not recorded, so how fast the detection is stays open.
+- No detached print or other camera alarm happened in any recording, so none of their codes was ever seen.
 
-**Likely:** the spaghetti detection works as well, for prints the bridge starts. It is a setting of the same camera,
-it reports itself as on, and it runs on the printer: the P2S has a 2 TOPS neural processor (its published
+**Before that day** this was only likely: the detection is a setting of the same camera, it
+reports itself as on, and it runs on the printer: the P2S has a 2 TOPS neural processor (its published
 specifications), and forum reports for other Bambu printers say the detection keeps working in LAN-only mode. How
 well it works is another question: [P2S owners in Bambu's
 forum](https://forum.bambulab.com/t/ai-detection-is-a-mess/214801) report half an hour of missed spaghetti as well as
@@ -47,8 +51,7 @@ false alarms.
 Bambu's own LAN-mode page refuses automated reads, and nothing official confirms it for the P2S. That the plate
 warnings came during prints started over MQTT is likely too (the spike used its MQTT scripts) but not written down.
 
-**Unknown:** whether it detects anything on the P2S in LAN-only mode, how fast it is, and which of the codes below the
-P2S sends. Also unknown: what the bit fields mean. `xcam.cfg` (8089015, the same in every report) is probably the
+**Unknown:** how fast and how reliable it is, and which of the other codes below the P2S sends. Also unknown: what the bit fields mean. `xcam.cfg` (8089015, the same in every report) is probably the
 switches of all modules, including the three the report does not name (pile-up, air printing, clumping); `cfg` and
 `fun` change at a print's start and end, never with a camera setting in the recordings.
 
@@ -65,7 +68,8 @@ switches of all modules, including the three the report does not name (pile-up, 
 | 0C00-0100-0002-0008, 0C00-0400-0002-0026 | `hms` | no image from the live view camera: spaghetti detection not available |
 
 The bridge already passes `hms` and `print_error` with their text on to the app and the panel. The panel shows a
-pause with an unknown code as "printer paused" with *Resume* and *Stop*; only the two plate codes offer *Ignore*. A
+pause for spaghetti as "Spaghetti detected" and one with any other code with the text of that code (before v0.14.1 the
+code alone), with *Resume* and *Stop*; only the two plate codes offer *Ignore*. A
 pause of the printer is pushed to the admins with its code's text; the two warnings of possible spaghetti in `hms`
 are pushed as well since bruno-bridge PR 187 (after v0.11.1).
 
