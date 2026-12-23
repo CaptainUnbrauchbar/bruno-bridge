@@ -34,11 +34,14 @@ kiosk_scale: 1.5
 # under cage the page then fills a quarter of the screen (tried on 2026-12-17).
 kiosk_output_scale: 1
 
-# The page Chromium opens. It goes through the proxy below, never to the bridge directly. lang is de or en;
+# The language of the touch panel: en or de (English: the owner, 2026-12-23).
+kiosk_language: en
+
+# The page Chromium opens. It goes through the proxy below, never to the bridge directly;
 # dim and off keep the page's pure-black wake shield aligned with the display-idle daemon below. In wlr-randr mode
 # cage removes the disabled output from its layout (so taps while off cannot click a button in Chromium, nor dismiss
 # an overlay), so off=0 disables the pure-black wake shield and the first touch immediately reveals the live panel.
-kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de&dim={{ kiosk_idle_dim_seconds }}&off={{ 0 if kiosk_off_mode == "wlr-randr" else kiosk_idle_off_seconds }}'
+kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang={{ kiosk_language }}&dim={{ kiosk_idle_dim_seconds }}&off={{ 0 if kiosk_off_mode == "wlr-randr" else kiosk_idle_off_seconds }}'
 
 # Automatic dimming, standby lockscreen and screen-off (AP-45): after kiosk_idle_dim_seconds without touch input,
 # DDC/CI VCP 0x10 dims to kiosk_brightness_dim (~30 % of kiosk_brightness_active). After another

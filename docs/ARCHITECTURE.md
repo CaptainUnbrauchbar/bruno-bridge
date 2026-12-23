@@ -435,7 +435,7 @@ when they need it. Read the section of the area you change; keep it current in t
   (kiosk) over loopback: bilingual, without text input (`cage` has no on-screen keyboard), with a token of its own
   that cannot upload files, send G-code or change settings.
 - Kiosk path (role `kiosk`, `deploy/ansible/README.md`): `cage` runs Chromium full screen on tty1 → Chromium loads
-  `/panel?lang=de` from a loopback proxy (`127.0.0.1:8788`, `proxy.mjs`, its own unit) → the proxy adds the panel
+  `/panel?lang=en` (`kiosk_language`) from a loopback proxy (`127.0.0.1:8788`, `proxy.mjs`, its own unit) → the proxy adds the panel
   token to requests to `/api/*`, forwards WebSocket upgrades without a key (the page gets a ticket first), rewrites
   `Origin` and `Host` to the bridge's loopback address and talks to the bridge on `127.0.0.1:8787`. **The page never
   holds the token**: it stays in a root-only file that systemd hands to the proxy as a credential, and the bridge's
