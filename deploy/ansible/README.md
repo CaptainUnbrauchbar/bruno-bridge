@@ -492,7 +492,7 @@ the main repository.
   an error code.
 - `/opt/bruno-kiosk/session.sh`: runs in cage, sets the first output to `kiosk_output_scale` (`wlr-randr --scale`,
   1), writes `kiosk_scale` as Chromium's default page zoom into the kiosk profile, then starts Chromium
-  with `--kiosk` and the page `kiosk_url` (`http://127.0.0.1:8788/panel?lang=de&dim=30&off=0` in `wlr-randr` mode,
+  with `--kiosk` and the page `kiosk_url` (`http://127.0.0.1:8788/panel?lang=en&dim=30&off=0` in `wlr-randr` mode,
   or `&off=60` in `ddc-dpms`/`ddc-zero` modes).
 - `/opt/bruno-kiosk/display-idle.mjs`, `display-idle-lib.mjs` and `bruno-kiosk-idle.service` (as `kiosk`, groups
   `input` and `i2c`, hardened, loopback-only network): watches the Waveshare touchscreen (`/dev/input/event*`,
@@ -580,7 +580,7 @@ the main repository.
   (`PAMName`, systemd-logind) that runs `cage -d -s -- session.sh` and restarts after any exit (3 s). It
   conflicts with `getty@tty1`, which the role disables; the default boot target is `graphical.target`.
 
-Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_output_scale` (1), `kiosk_url`, `kiosk_proxy_port` (8788),
+Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_output_scale` (1), `kiosk_language` (`en`), `kiosk_url`, `kiosk_proxy_port` (8788),
 `kiosk_idle_dim_seconds` (30), `kiosk_idle_off_seconds` (60), `kiosk_idle_standby_max_seconds` (3600),
 `kiosk_brightness_active` (80),
 `kiosk_brightness_dim` (24), `kiosk_brightness_standby` (10), `kiosk_off_mode` (`wlr-randr`),
@@ -594,7 +594,7 @@ about 853x533 CSS pixels ("like a tablet"). Change it with `ansible-playbook sit
 profile before every start; the output of cage stays at `kiosk_output_scale` 1. An output scale of 1.5 made the text
 blurry (cage 0.2 has no fractional-scale protocol, so Chromium rendered at 2 and cage scaled the picture down), and
 Chromium's `--force-device-scale-factor` is wrong under cage (the page fills a quarter of the screen). The language is set in
-`kiosk_url` (`lang=de` or `lang=en`; the touch panel is always dark per `docs/DESIGN.md`).
+`kiosk_language` (`de` or `en`; the touch panel is always dark per `docs/DESIGN.md`).
 
 **Get the console back** (there is no keyboard shortcut on the display; do it over SSH):
 
