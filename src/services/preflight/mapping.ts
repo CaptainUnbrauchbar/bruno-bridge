@@ -521,6 +521,11 @@ function substitutesFor(
   free: readonly LoadedSlot[],
 ): SpoolSubstitute[] {
   return places.flatMap(({ read, ...place }) => {
+    // In doubt itself (`spool_in_two_slots`): no way out of this job's trouble.
+    const elsewhere = places.some(
+      (other) => other.spool_id === place.spool_id && targetKey(other.target) !== targetKey(place.target),
+    );
+    if (elsewhere) return [];
     const slot = free.find((one) => targetKey(one.target) === targetKey(place.target));
     if (!read || !slot || slot.material !== normalizeMaterial(filament.type)) return [];
     const wanted = chosen.tray_info_idx?.toUpperCase() ?? null;

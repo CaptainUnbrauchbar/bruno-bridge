@@ -192,7 +192,7 @@ changed places printed in swapped colours with a colour warning at most.
 | in the slot it was in | maps it there (`match_kind` `spool`, `spool_id` in the filament's entry) |
 | in another slot | maps it there and says so in `notes` (`spool_moved`): no warning, no blocker |
 | in no slot | blocks with `spool_not_loaded`, which names it; while the AMS reads a slot, `ams_reading` |
-| shown by two slots | blocks with `spool_in_two_slots`: never a guess |
+| in more than one place: two slots show it, or a slot shows its tag and it is assigned to the external holder, which has no sensor | blocks with `spool_in_two_slots`: never a guess; read the AMS slot again |
 | assigned by a person to a slot the AMS has not read since it was empty (put in during a print) | maps it there: the person said so after the slot was empty, which ends every assignment before |
 | known only by a Bambu tag the AMS has not read since the slot was empty | blocks with `spool_slot_unverified` (the tag may be the one of the spool before); read the slot again |
 | in a slot set by hand for another filament | blocks with `spool_slot_taken`, which names that filament |

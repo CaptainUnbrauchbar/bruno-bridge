@@ -1553,6 +1553,62 @@ describe('where the spools are (to-do slicing-spool-slot-at-release)', () => {
     other.service.stop();
   });
 
+  it('does not take the external holder for a certain place: it has no sensor', async () => {
+    const holder = slot(255, 254);
+    const { service, feed } = await setup({ slots: [white(0), holder] });
+    service.start();
+    feed.report([white(0), holder]);
+    feed.report([empty(0), holder]);
+    await service.assign(at(255, 254), WHITE);
+    expect(places(service)).toEqual([[WHITE, { kind: 'external' }, true]]);
+    // Taken off the holder and put back into slot 0 during a print: no read, and nothing tells the holder.
+    feed.printing(true);
+    feed.report([white(0), holder]);
+    expect(places(service)).toEqual([
+      [WHITE, { kind: 'external' }, true],
+      [WHITE, A(0), false],
+    ]);
+    // The way out: the AMS reads the slot, and the spool leaves the holder.
+    feed.printing(false);
+    feed.report([white(0, { state: 5, reading: true }), holder]);
+    feed.report([white(0), holder]);
+    expect(places(service)).toEqual([[WHITE, A(0), true]]);
+    service.stop();
+  });
+
+  it('assigns nothing when the slot was empty while it was being written', async () => {
+    let finish: (() => void) | undefined;
+    const { service, feed, events } = await setup({
+      slots: [slot(0, 0), slot(0, 1)],
+      answer: () => new Promise((resolve) => (finish = () => resolve(written))),
+    });
+    service.start();
+    const assigning = async (during: () => void) => {
+      finish = undefined;
+      const result = service.assign(at(0, 0), GREY);
+      result.catch(() => {});
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+      during();
+      finish!();
+      return result;
+    };
+    // Another spool came into the slot meanwhile.
+    const error = await rejection(
+      assigning(() => {
+        feed.report([empty(0), slot(0, 1)]);
+        feed.report([slot(0, 0), slot(0, 1)]);
+      }),
+    );
+    expect(error.status).toBe(409);
+    expect(text(error)).toContain('assign it again');
+    expect(places(service)).toEqual([]);
+    expect(events).toEqual([]);
+    // Another slot does not matter; and the second try goes through.
+    await assigning(() => feed.report([slot(0, 0), empty(1)]));
+    expect(places(service)).toEqual([[GREY, A(0), true]]);
+    service.stop();
+  });
+
   it('gives both slots of a Bambu spool that two slots show, and never the one its assignment is about to leave', async () => {
     const { service, feed } = await setup();
     service.start();

@@ -226,6 +226,8 @@ export const en = {
     externalLoaded:
       'Filament from the external holder is loaded in the printer. Unload it first, then try again.',
     slotEmpty: 'There is no spool in this slot.',
+    slotEmptied:
+      'The slot was empty for a moment during the assignment. Check which spool is in it now and assign it again.',
     slotNotReady: 'The AMS is still reading this slot. Wait a moment and try again.',
     spoolWithoutMaterial: (name: string) => `The spool “${name}” has no material. Set it in the app first.`,
     spoolWithoutFilamentId: (name: string) =>
@@ -348,12 +350,13 @@ export const en = {
       ams_reading: (filamentId: string) =>
         `The AMS is still reading a spool, so filament ${filamentId} cannot be matched yet. Try again in a moment.`,
       spool_not_loaded: (spool: string, substitute: boolean) =>
-        `${spool} is in no slot. ${substitute ? 'Load it, or take one of the same kind that is loaded.' : 'Load it, or slice the model again with another spool.'}`,
-      spool_in_two_slots: (spool: string, slots: string) =>
-        `${spool} is reported in two slots: ${slots}. Read both again in the AMS.`,
+        `${spool} is in no slot. Load it and assign it to the slot (the AMS recognises linked Bambu spools itself), or ${substitute ? 'take one of the same kind that is loaded' : 'slice the model again'}.`,
+      /** `toRead`: the places that can be read again, the slots of the AMS. */
+      spool_in_two_slots: (spool: string, places: string, toRead: string) =>
+        `${spool} is reported in more than one place: ${places}. Read ${toRead} again in the AMS.`,
       /** `other`: the number of the filament, or several with commas. */
       spool_slot_taken: (spool: string, place: string, other: string) =>
-        `${spool} is ${place}, but that place was set by hand for filament ${other}. Give one of them another slot or spool.`,
+        `${spool} is ${place}, but that is set for filament ${other}. Put it into another slot, or slice the model again.`,
       spool_slot_unverified: (spool: string, place: string) =>
         `It is not certain that ${spool} is ${place}: the AMS has not read the slot since it was empty. Read it again.`,
       external_spool_multi_filament: 'The external spool can only be used for single-filament prints.',

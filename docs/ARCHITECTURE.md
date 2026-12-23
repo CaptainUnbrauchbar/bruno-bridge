@@ -1396,8 +1396,8 @@ when they need it. Read the section of the area you change; keep it current in t
      (`chosen_spools`, `jobs.filament_spools_json`) is mapped to the slot that spool is in now, after an override and
      before any automatic matching, and the slot is taken out of the pool. The places come from the slot service
      (`spoolPlaces()`: the assignments the watcher is not about to end, plus the slots whose Bambu tag is a spool's of the
-     copy; `read: false` for such a tag in an `unverified` slot nobody assigned, and only when the spool has no certain
-     place), through `PrinterService.spoolPlaces()` for the release and the
+     copy; `read: false` for such a tag in an `unverified` slot nobody assigned, and only when the spool is in
+     no certain AMS slot; the external holder has no sensor and is none), through `PrinterService.spoolPlaces()` for the release and the
      re-check and the control's `spoolPlaces` for the start. A control or service without them knows no place, so a
      chosen spool blocks: the safe side. The rules in a table: `docs/QUEUE.md`, "Chosen spools".
      **Remaining weight (to-do `preflight-spool-remaining`):** per mapped slot the grams of all filaments mapped

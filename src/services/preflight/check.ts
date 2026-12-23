@@ -380,15 +380,21 @@ export function formatPreflightBlocker(blocker: PreflightBlocker, m: ApiMessages
       return t.ams_reading(String(blocker.filament_id ?? '?'));
     case 'spool_not_loaded':
       return t.spool_not_loaded(blocker.expected ?? '?', (blocker.substitutes ?? []).length > 0);
-    case 'spool_in_two_slots':
-      return t.spool_in_two_slots(
-        blocker.expected ?? '?',
-        (blocker.candidates ?? [])
+    case 'spool_in_two_slots': {
+      const labels = (targets: readonly FilamentTarget[]) =>
+        targets
           .map((target) =>
             target.kind === 'ams' ? slotLabel(target.unit, target.slot) : m.preflight.holderShort,
           )
-          .reduce((one, other) => (one === '' ? other : m.preflight.both(one, other)), '') || '?',
+          .reduce((one, other) => (one === '' ? other : m.preflight.both(one, other)), '') || '?';
+      const places = blocker.candidates ?? [];
+      // The external holder has no reader: only the slots of the AMS can be read again.
+      return t.spool_in_two_slots(
+        blocker.expected ?? '?',
+        labels(places),
+        labels(places.filter((target) => target.kind === 'ams')),
       );
+    }
     case 'spool_slot_taken':
       return t.spool_slot_taken(blocker.expected ?? '?', placeText(blocker.target, m), blocker.actual ?? '?');
     case 'spool_slot_unverified':

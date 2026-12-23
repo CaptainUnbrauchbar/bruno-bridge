@@ -227,7 +227,7 @@ describe('a job with chosen spools', () => {
       {
         code: 'spool_not_loaded',
         message:
-          'PLA Schwarz (F004) ist in keinem Fach. Leg sie ein, oder nimm eine gleiche, die schon geladen ist.',
+          'PLA Schwarz (F004) ist in keinem Fach. Leg sie ein und weise sie dem Fach zu (verknüpfte Bambu-Spulen erkennt das AMS selbst), oder nimm eine gleiche, die schon geladen ist.',
         substitutes: [{ spool_id: 7, name: 'PLA Schwarz', code: 'F007', target: at(2) }],
       },
     ]);

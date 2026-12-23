@@ -161,16 +161,18 @@ describe('a chosen spool', () => {
     // Without one: no word of it.
     const alone = map({ chosen_spools: [chosen(1, 4)], spool_places: [] }).blockers[0]!;
     expect(alone.substitutes).toEqual([]);
-    // Nothing to take: no word of it, nor of assigning, which the bridge refuses for a Bambu spool.
-    expect(formatPreflightBlocker(alone, API_MESSAGES.de)).toBe(
-      'PLA Schwarz (F004) ist in keinem Fach. Leg sie ein, oder slice das Modell mit einer anderen Spule neu.',
+    const load = {
+      de: 'PLA Schwarz (F004) ist in keinem Fach. Leg sie ein und weise sie dem Fach zu (verknüpfte Bambu-Spulen erkennt das AMS selbst), oder ',
+      en: 'PLA Schwarz (F004) is in no slot. Load it and assign it to the slot (the AMS recognises linked Bambu spools itself), or ',
+    };
+    expect(formatPreflightBlocker(blocker!, API_MESSAGES.de)).toBe(
+      `${load.de}nimm eine gleiche, die schon geladen ist.`,
     );
-    expect(formatPreflightBlocker(alone, API_MESSAGES.en)).toBe(
-      'PLA Schwarz (F004) is in no slot. Load it, or slice the model again with another spool.',
+    expect(formatPreflightBlocker(blocker!, API_MESSAGES.en)).toBe(
+      `${load.en}take one of the same kind that is loaded.`,
     );
-    expect(formatPreflightBlocker(alone, API_MESSAGES.de)).not.toBe(
-      formatPreflightBlocker(blocker!, API_MESSAGES.de),
-    );
+    expect(formatPreflightBlocker(alone, API_MESSAGES.de)).toBe(`${load.de}slice das Modell neu.`);
+    expect(formatPreflightBlocker(alone, API_MESSAGES.en)).toBe(`${load.en}slice the model again.`);
   });
 
   it('is offered no spool another filament of the job has, and none of a slot the AMS has not read', () => {
@@ -197,6 +199,25 @@ describe('a chosen spool', () => {
     expect(unread.print_mapping).toBeNull();
     expect(unread.blockers).toMatchObject([{ code: 'spool_slot_unverified', target: at(1) }]);
     expect(formatPreflightBlocker(unread.blockers[0]!, API_MESSAGES.en)).toContain('slot A2');
+  });
+
+  it('in an AMS slot and on the external holder: only the slot can be read again', () => {
+    const external = { kind: 'external' as const };
+    const spool_places = [place(4, external), place(4, at(0), false)];
+    const [blocker] = map({ chosen_spools: [chosen(1, 4)], spool_places }).blockers;
+    expect(blocker).toMatchObject({ code: 'spool_in_two_slots', candidates: [external, at(0)] });
+    expect(formatPreflightBlocker(blocker!, API_MESSAGES.de)).toBe(
+      'PLA Schwarz (F004) wird an mehreren Stellen gemeldet: externer Halter und A1. Lies A1 im AMS neu ein.',
+    );
+    expect(formatPreflightBlocker(blocker!, API_MESSAGES.en)).toBe(
+      'PLA Schwarz (F004) is reported in more than one place: the external holder and A1. Read A1 again in the AMS.',
+    );
+    // Nor is such a spool offered for another one: it could not be printed from either.
+    const missing = map({
+      chosen_spools: [chosen(1, 4)],
+      spool_places: [place(7, at(0)), place(7, external)],
+    }).blockers[0]!;
+    expect(missing).toMatchObject({ code: 'spool_not_loaded', substitutes: [] });
   });
 
   it('waits while the AMS reads a slot: it may be the one', () => {
@@ -273,12 +294,14 @@ describe('a chosen spool', () => {
       },
     ]);
     expect(met.entries.map((entry) => entry.status)).toEqual(['unmapped', 'mapped']);
-    // The true reason: which spool, where, and whose slot it is.
+    // The true reason, and what a person can do: nothing sets another slot by hand today.
     const texts = (['de', 'en'] as const).map((l) =>
       formatPreflightBlocker(met.blockers[0]!, API_MESSAGES[l]),
     );
-    expect(texts[0]).toMatch(/^PLA Schwarz \(F004\) liegt in Fach A1, .*von Hand für Filament 2/);
-    expect(texts[1]).toMatch(/^PLA Schwarz \(F004\) is in slot A1, .*by hand for filament 2/);
+    expect(texts).toEqual([
+      'PLA Schwarz (F004) liegt in Fach A1, aber das ist fest für Filament 2 gewählt. Leg sie in ein anderes Fach, oder slice das Modell neu.',
+      'PLA Schwarz (F004) is in slot A1, but that is set for filament 2. Put it into another slot, or slice the model again.',
+    ]);
   });
 
   it('counts for nothing at a filament the print does not use', () => {

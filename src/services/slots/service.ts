@@ -278,6 +278,9 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
    * tag gets a mark without one, which only a read clears.
    */
   const seenTags = new Map<string, SlotTag>();
+  /** How often each AMS slot became empty since the start, for an assignment under way (`assign`). */
+  const timesEmptied = new Map<string, number>();
+  const emptyNow = new Set<string>();
   /** What the watcher last saw the external holder report (material and filament ID); `null` before a report. */
   let holderSeen: string | null = null;
   /** When the bridge last wrote the external holder for an assignment (ms); a watcher's move right after skips the reset. */
@@ -611,6 +614,10 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       for (const slot of observation.slots) {
         const slotKey = key(slot.ams_id, slot.tray_id);
         const verification = verificationOf(slot);
+        if (verification === 'emptied') {
+          if (!emptyNow.has(slotKey)) timesEmptied.set(slotKey, (timesEmptied.get(slotKey) ?? 0) + 1);
+          emptyNow.add(slotKey);
+        } else emptyNow.delete(slotKey);
         if (verification === 'emptied')
           unverified.add(slot.ams_id, slot.tray_id, seenTags.get(slotKey) ?? null);
         if (verification === 'read' || (verification === null && unverified.retagged(slot)))
@@ -669,6 +676,13 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     async assign({ ams_id: amsId, tray_id: trayId }, spoolId, { source: writtenAs = 'manual' } = {}) {
       requireWritable();
       validateSlotAddress({ amsId, trayId });
+      // The spool named is the one in the slot now: one that comes into it while the app is asked or the slot is written
+      // (several seconds) is not it, and an assignment made then would count as certain.
+      const emptiedBefore = timesEmptied.get(key(amsId, trayId));
+      const requireSameSpool = () => {
+        if (timesEmptied.get(key(amsId, trayId)) !== emptiedBefore)
+          throw conflict((m) => m.slots.slotEmptied);
+      };
       // The slot is written from the app's current data of the spool, the copy only while the app cannot be reached.
       if (spools.state().configured) await spools.fresh();
       const observation = source.current();
@@ -682,6 +696,8 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       if (!spools.state().configured) throw unavailable((m) => m.spools.off);
       const spool = spools.find(spoolId);
       if (!spool) throw notFound((m) => m.spools.notFound(spoolId));
+
+      requireSameSpool();
 
       // A slot the running print feeds from is never written: the spool is taken as it is, if it fits the slot.
       if (printFeeds(observation, slot)) return assignDuringPrint(slot, spool, writtenAs);
@@ -715,6 +731,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
 
       const setting = slotSettingOfSpool(spool);
       const written = await control.writeSlot({ amsId, trayId, setting });
+      requireSameSpool();
       if (isExternal(amsId, trayId)) holderWrittenAtMs = now().getTime();
       // The choice and the nozzle it was made for are kept together: no choice (a failure), no nozzle.
       const chosen = written.k_profile.status !== 'failed' && written.k_profile.cali_idx !== null;
@@ -844,8 +861,11 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         else if (!assigned.has(slotKey)) notRead.push({ slot, spool });
       }
       // A tag not read since the slot was empty may be the one of the spool before: a place in doubt, and none at all for
-      // a spool that has a certain one.
-      const certain = new Set([...places.values()].map((place) => place.spool_id));
+      // a spool that is certainly in another slot. The external holder is not certain: it has no sensor, and its
+      // assignment stays when the spool is taken off it.
+      const certain = new Set(
+        [...places.values()].filter((place) => place.target.kind === 'ams').map((place) => place.spool_id),
+      );
       for (const { slot, spool } of notRead)
         if (!certain.has(spool.id)) add(slot.ams_id, slot.tray_id, spool.id, spool, false);
       return [...places.values()];
