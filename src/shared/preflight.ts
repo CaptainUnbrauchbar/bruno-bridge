@@ -179,6 +179,7 @@ export const PREFLIGHT_BLOCKER_CODES = [
   'spool_not_loaded',
   'spool_in_two_slots',
   'spool_slot_unverified',
+  'spool_slot_taken',
 ] as const;
 export type PreflightBlockerCode = (typeof PREFLIGHT_BLOCKER_CODES)[number];
 
@@ -226,6 +227,7 @@ export const PREFLIGHT_BLOCKER_SCOPES = {
   spool_not_loaded: 'job',
   spool_in_two_slots: 'job',
   spool_slot_unverified: 'job',
+  spool_slot_taken: 'job',
 } as const satisfies Record<PreflightBlockerCode, PreflightScope>;
 
 const PreflightScopeSchema = z.enum(PREFLIGHT_SCOPES).meta({

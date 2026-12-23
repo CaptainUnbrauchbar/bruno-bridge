@@ -705,7 +705,12 @@ describe('panel mode derivation and queue selectors', () => {
     const slots = (blockers: { code: string; message: string }[]) =>
       jobFilamentChips(job(blockers), TEXTS.de, 'de').map((chip) => [chip.slot, chip.slotColorHex]);
 
-    for (const code of ['spool_not_loaded', 'spool_in_two_slots', 'spool_slot_unverified']) {
+    for (const code of [
+      'spool_not_loaded',
+      'spool_in_two_slots',
+      'spool_slot_unverified',
+      'spool_slot_taken',
+    ]) {
       expect(slots([{ ...missing, code }])).toEqual([
         [null, null],
         ['A1', '#FFFFFFFF'],

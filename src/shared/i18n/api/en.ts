@@ -348,9 +348,12 @@ export const en = {
       ams_reading: (filamentId: string) =>
         `The AMS is still reading a spool, so filament ${filamentId} cannot be matched yet. Try again in a moment.`,
       spool_not_loaded: (spool: string, substitute: boolean) =>
-        `${spool} is in no slot. ${substitute ? 'Load it, or take one of the same kind that is loaded.' : 'Load it and assign it to its slot.'}`,
+        `${spool} is in no slot. ${substitute ? 'Load it, or take one of the same kind that is loaded.' : 'Load it, or slice the model again with another spool.'}`,
       spool_in_two_slots: (spool: string, slots: string) =>
         `${spool} is reported in two slots: ${slots}. Read both again in the AMS.`,
+      /** `other`: the number of the filament, or several with commas. */
+      spool_slot_taken: (spool: string, place: string, other: string) =>
+        `${spool} is ${place}, but that place was set by hand for filament ${other}. Give one of them another slot or spool.`,
       spool_slot_unverified: (spool: string, place: string) =>
         `It is not certain that ${spool} is ${place}: the AMS has not read the slot since it was empty. Read it again.`,
       external_spool_multi_filament: 'The external spool can only be used for single-filament prints.',

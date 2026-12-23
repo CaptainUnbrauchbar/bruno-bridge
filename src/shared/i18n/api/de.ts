@@ -368,9 +368,11 @@ export const de = {
       ams_reading: (filamentId: string) =>
         `Das AMS liest gerade noch eine Spule ein, Filament ${filamentId} lässt sich noch nicht zuordnen. Versuche es gleich noch einmal.`,
       spool_not_loaded: (spool: string, substitute: boolean) =>
-        `${spool} ist in keinem Fach. ${substitute ? 'Leg sie ein, oder nimm eine gleiche, die schon geladen ist.' : 'Leg sie ein und weise sie ihrem Fach zu.'}`,
+        `${spool} ist in keinem Fach. ${substitute ? 'Leg sie ein, oder nimm eine gleiche, die schon geladen ist.' : 'Leg sie ein, oder slice das Modell mit einer anderen Spule neu.'}`,
       spool_in_two_slots: (spool: string, slots: string) =>
         `${spool} wird in zwei Fächern gemeldet: ${slots}. Lies beide im AMS neu ein.`,
+      spool_slot_taken: (spool: string, place: string, other: string) =>
+        `${spool} liegt ${place}, aber dieser Platz ist von Hand für Filament ${other} gewählt. Gib einem der beiden ein anderes Fach oder eine andere Spule.`,
       spool_slot_unverified: (spool: string, place: string) =>
         `Ob ${spool} ${place} liegt, ist nicht sicher: Das AMS hat das Fach nicht mehr gelesen, seit es leer war. Lies es neu ein.`,
       external_spool_multi_filament:

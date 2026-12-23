@@ -2825,8 +2825,13 @@ export function describePrintWarning(snapshot, t) {
   return { codeText, text: t.warnPrinterPaused(codeText), ignorable: false };
 }
 
-/** The blockers of a chosen spool that cannot be printed from as it is: all of them wait for a person at the AMS. */
-const SPOOL_BLOCKERS = new Set(['spool_not_loaded', 'spool_in_two_slots', 'spool_slot_unverified']);
+/** The blockers of a chosen spool that cannot be printed from as it is. */
+const SPOOL_BLOCKERS = new Set([
+  'spool_not_loaded',
+  'spool_in_two_slots',
+  'spool_slot_unverified',
+  'spool_slot_taken',
+]);
 
 /**
  * Whether a blocked job only waits for a chosen spool: everything else passed (the pre-flight runs every check), and

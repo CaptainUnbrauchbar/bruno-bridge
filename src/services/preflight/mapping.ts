@@ -62,7 +62,7 @@ export type { ChosenSpool };
 /** Where a spool of the inventory is, as the slot assignment and the tags in the slots say it (`spoolPlaces`). */
 export type SpoolPlace = SpoolName & {
   target: FilamentTarget;
-  /** `false`: the AMS has not read the slot since it was seen empty, so what is in it is not certain. */
+  /** `false`: known by a tag only, which the AMS has not read since the slot was seen empty: not certain. */
   read: boolean;
 };
 
@@ -1020,6 +1020,22 @@ export function mapFilaments({
     for (const entry of claimed) {
       if (entry.match_kind === 'manual') continue;
       const conflictTarget = entry.target as FilamentTarget;
+      const chosen = entry.match_kind === 'spool' ? chosenMap.get(entry.filament_id) : undefined;
+      if (chosen) {
+        // Nothing to choose from: the spool is known, and its slot was set by hand for another filament.
+        const byHand = claimed.filter((other) => other.match_kind === 'manual');
+        entry.status = 'unmapped';
+        entry.match_kind = 'unmapped';
+        entry.target = null;
+        blockers.push({
+          code: 'spool_slot_taken',
+          filament_id: entry.filament_id,
+          expected: spoolLabel(chosen),
+          actual: byHand.map((other) => other.filament_id).join(', '),
+          target: conflictTarget,
+        });
+        continue;
+      }
       entry.status = 'ambiguous';
       entry.match_kind = 'unmapped';
       entry.target = null;

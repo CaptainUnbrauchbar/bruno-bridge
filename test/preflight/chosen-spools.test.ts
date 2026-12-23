@@ -161,6 +161,13 @@ describe('a chosen spool', () => {
     // Without one: no word of it.
     const alone = map({ chosen_spools: [chosen(1, 4)], spool_places: [] }).blockers[0]!;
     expect(alone.substitutes).toEqual([]);
+    // Nothing to take: no word of it, nor of assigning, which the bridge refuses for a Bambu spool.
+    expect(formatPreflightBlocker(alone, API_MESSAGES.de)).toBe(
+      'PLA Schwarz (F004) ist in keinem Fach. Leg sie ein, oder slice das Modell mit einer anderen Spule neu.',
+    );
+    expect(formatPreflightBlocker(alone, API_MESSAGES.en)).toBe(
+      'PLA Schwarz (F004) is in no slot. Load it, or slice the model again with another spool.',
+    );
     expect(formatPreflightBlocker(alone, API_MESSAGES.de)).not.toBe(
       formatPreflightBlocker(blocker!, API_MESSAGES.de),
     );
@@ -255,7 +262,23 @@ describe('a chosen spool', () => {
       overrides: [{ filament_id: 2, target: at(0) }],
     });
     expect(met.print_mapping).toBeNull();
-    expect(met.blockers).toMatchObject([{ code: 'filament_ambiguous', filament_id: 1 }]);
+    expect(met.blockers).toEqual([
+      {
+        code: 'spool_slot_taken',
+        scope: 'job',
+        filament_id: 1,
+        expected: 'PLA Schwarz (F004)',
+        actual: '2',
+        target: at(0),
+      },
+    ]);
+    expect(met.entries.map((entry) => entry.status)).toEqual(['unmapped', 'mapped']);
+    // The true reason: which spool, where, and whose slot it is.
+    const texts = (['de', 'en'] as const).map((l) =>
+      formatPreflightBlocker(met.blockers[0]!, API_MESSAGES[l]),
+    );
+    expect(texts[0]).toMatch(/^PLA Schwarz \(F004\) liegt in Fach A1, .*von Hand für Filament 2/);
+    expect(texts[1]).toMatch(/^PLA Schwarz \(F004\) is in slot A1, .*by hand for filament 2/);
   });
 
   it('counts for nothing at a filament the print does not use', () => {

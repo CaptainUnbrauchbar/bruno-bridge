@@ -193,7 +193,9 @@ changed places printed in swapped colours with a colour warning at most.
 | in another slot | maps it there and says so in `notes` (`spool_moved`): no warning, no blocker |
 | in no slot | blocks with `spool_not_loaded`, which names it; while the AMS reads a slot, `ams_reading` |
 | shown by two slots | blocks with `spool_in_two_slots`: never a guess |
-| in a slot the AMS has not read since it was empty | blocks with `spool_slot_unverified`; read the slot again |
+| assigned by a person to a slot the AMS has not read since it was empty (put in during a print) | maps it there: the person said so after the slot was empty, which ends every assignment before |
+| known only by a Bambu tag the AMS has not read since the slot was empty | blocks with `spool_slot_unverified` (the tag may be the one of the spool before); read the slot again |
+| in a slot set by hand for another filament | blocks with `spool_slot_taken`, which names that filament |
 
 - **Another spool instead** is a person's choice only. `spool_not_loaded` offers the loaded ones (`substitutes`): the
   same material, the same filament ID where both are known, a colour judged `same`, in a slot no other filament of the
@@ -208,8 +210,8 @@ changed places printed in swapped colours with a colour warning at most.
   the update – are mapped as before; an older sliced job keeps the slots it was given.
 - **Queued again** (`requeue`), a job keeps its chosen spools and drops its hand-set slots. After a run-out it therefore
   names the empty spool and offers the loaded one (`runout-two-slots-same-filament` may build on that).
-- **Limit:** a third-party spool has no tag. Two of them swapped while the printer is off look the same to the bridge,
-  which still believes the assignments.
+- **Limit:** a third-party spool has no tag. Two of them swapped while the printer is off, or while the bridge is down,
+  look the same to the bridge afterwards, which still believes the assignments.
 
 **Editing a job on hold** (to-do `bridge-job-edit-api`, 2026-12-18): a person may change four things on a job that
 is `QUEUED` and on hold – a released job is put on hold first, an active or ended one cannot be changed (409, with a

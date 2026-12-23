@@ -159,8 +159,8 @@ export interface SlotService {
   spoolRemaining(): SpoolRemainingInfo[];
   /**
    * Where the spools are, for a job a spool was chosen for: each assigned spool with its slot, and each one whose tag a
-   * slot shows – the same spool twice while two slots show it. `read` is `false` for a slot the AMS has not read since it
-   * was seen empty. Not an assignment the next look of the watcher ends (`releaseReason`). As last known while the printer
+   * slot shows – the same spool twice while two slots show it. `read` is `false` for a tag the AMS has not read since the
+   * slot was seen empty, which may be the one of the spool before; a spool a person assigned there is certain. Not an assignment the next look of the watcher ends (`releaseReason`). As last known while the printer
    * is out of sight, like the trays the pre-flight maps to: the start looks again. None in the replay.
    */
   spoolPlaces(): SpoolPlace[];
@@ -812,27 +812,42 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       const observation = source.current();
       if (options.readOnly || !observation) return [];
       const places = new Map<string, SpoolPlace>();
-      const add = (amsId: number, trayId: number, spool: Spool | null, spoolId: number) =>
+      const add = (amsId: number, trayId: number, spoolId: number, spool: Spool | null, read: boolean) =>
         places.set(`${spoolId}@${key(amsId, trayId)}`, {
           spool_id: spoolId,
           name: spool?.name ?? `#${spoolId}`,
           code: spool?.code ?? null,
           target: targetOf(amsId, trayId),
-          read: !unverified.has(key(amsId, trayId)),
+          read,
         });
+      // An assignment ends once its slot is seen empty, and the watcher makes none in a slot that was not read since: one
+      // in such a slot is what a person said is there, and counts like a read.
+      const assigned = new Set<string>();
       for (const row of store.all()) {
-        const slot = findSlot(observation.slots, { amsId: row.ams_id, trayId: row.tray_id });
-        const reason = releaseReason(row, slot);
+        const slotKey = key(row.ams_id, row.tray_id);
+        const reason = releaseReason(
+          row,
+          findSlot(observation.slots, { amsId: row.ams_id, trayId: row.tray_id }),
+        );
         // As the watcher does (`observe`): the tag fields of a slot that was not read end nothing.
-        if (reason === 'removed' || (reason && !unverified.has(key(row.ams_id, row.tray_id)))) continue;
-        add(row.ams_id, row.tray_id, spools.find(row.spool_id), row.spool_id);
+        if (reason === 'removed' || (reason && !unverified.has(slotKey))) continue;
+        assigned.add(slotKey);
+        add(row.ams_id, row.tray_id, row.spool_id, spools.find(row.spool_id), true);
       }
+      const notRead: { slot: SlotDetail; spool: Spool }[] = [];
       for (const slot of observation.slots) {
         const uuid = slot.state === TRAY_READY && slot.reading !== true ? bambuSpoolIdOf(slot) : null;
-        if (uuid === null || unverified.has(key(slot.ams_id, slot.tray_id))) continue;
-        const spool = spools.findByTrayUuid(uuid);
-        if (spool) add(slot.ams_id, slot.tray_id, spool, spool.id);
+        const spool = uuid === null ? null : spools.findByTrayUuid(uuid);
+        if (!spool) continue;
+        const slotKey = key(slot.ams_id, slot.tray_id);
+        if (!unverified.has(slotKey)) add(slot.ams_id, slot.tray_id, spool.id, spool, true);
+        else if (!assigned.has(slotKey)) notRead.push({ slot, spool });
       }
+      // A tag not read since the slot was empty may be the one of the spool before: a place in doubt, and none at all for
+      // a spool that has a certain one.
+      const certain = new Set([...places.values()].map((place) => place.spool_id));
+      for (const { slot, spool } of notRead)
+        if (!certain.has(spool.id)) add(slot.ams_id, slot.tray_id, spool.id, spool, false);
       return [...places.values()];
     },
 

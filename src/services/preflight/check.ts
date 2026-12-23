@@ -389,6 +389,8 @@ export function formatPreflightBlocker(blocker: PreflightBlocker, m: ApiMessages
           )
           .reduce((one, other) => (one === '' ? other : m.preflight.both(one, other)), '') || '?',
       );
+    case 'spool_slot_taken':
+      return t.spool_slot_taken(blocker.expected ?? '?', placeText(blocker.target, m), blocker.actual ?? '?');
     case 'spool_slot_unverified':
       return t.spool_slot_unverified(blocker.expected ?? '?', placeText(blocker.target, m));
     default:
