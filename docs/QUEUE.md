@@ -211,7 +211,9 @@ changed places printed in swapped colours with a colour warning at most.
 - **Queued again** (`requeue`), a job keeps its chosen spools and drops its hand-set slots. After a run-out it therefore
   names the empty spool and offers the loaded one (`runout-two-slots-same-filament` may build on that).
 - **Limit:** a third-party spool has no tag. Two of them swapped while the printer is off, or while the bridge is down,
-  look the same to the bridge afterwards, which still believes the assignments.
+  look the same to the bridge afterwards, which still believes the assignments. The external holder has no sensor: a spool
+  assigned to it that a person moves into an AMS slot during a print and does not assign there still counts as on the
+  holder, unless the slot shows its own tag.
 
 **Editing a job on hold** (to-do `bridge-job-edit-api`, 2026-12-18): a person may change four things on a job that
 is `QUEUED` and on hold – a released job is put on hold first, an active or ended one cannot be changed (409, with a
