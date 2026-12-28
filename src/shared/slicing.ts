@@ -20,6 +20,8 @@ export type SlicingModelFormat = (typeof SLICING_MODEL_FORMATS)[number];
 /** The highest number of a colour (a project's filament) and of a plate a start can name. */
 export const SLICING_MAX_COLOUR = 64;
 export const SLICING_MAX_PLATE = 1000;
+/** How often a model may lie on the bed in one slicing; the server's wrapper takes no more either. */
+export const SLICING_MAX_COPIES = 100;
 /** Filaments per print where the slots are not known yet: one AMS. */
 export const SLICING_DEFAULT_FILAMENTS = 4;
 /** The id of a slicing, also the name of its work folder: a lower-case UUID. */
@@ -216,6 +218,16 @@ export const SlicingProfileListSchema = z
           'heard of them). Absent (an older bridge): 1',
         example: 4,
       }),
+    max_copies: z
+      .number()
+      .int()
+      .min(1)
+      .meta({
+        description:
+          'How many copies of a model one slicing takes at most (`copies` of the start), whether they fit or not. ' +
+          'Absent (an older bridge, which ignores `copies`): 1',
+        example: SLICING_MAX_COPIES,
+      }),
     mock: z.boolean().meta({
       description: 'A stand-in slices, not OrcaSlicer (a bridge with mock hardware): the results are made up',
     }),
@@ -318,6 +330,19 @@ export const StartSlicingBodySchema = z
     orient: z.boolean().default(false).meta({
       description: '`true`: OrcaSlicer lays the model down itself (auto-orient); `rotate` is then ignored',
     }),
+    copies: z
+      .number()
+      .int()
+      .min(1)
+      .max(SLICING_MAX_COPIES)
+      .optional()
+      .meta({
+        description:
+          'How often the model lies on the bed, or the whole plate of a 3MF project. OrcaSlicer arranges several ' +
+          'copies itself, a project’s objects then too. When not all of them fit, the slicing fails ' +
+          '(`copies_do_not_fit`) and says how many do: never fewer without a word. Absent: 1',
+        example: 4,
+      }),
     replaces_job_id: z
       .number()
       .int()
@@ -367,6 +392,7 @@ export const SLICING_ERROR_CODES = [
   'settings_refused',
   'filament_plate_mismatch',
   'does_not_fit',
+  'copies_do_not_fit',
   'too_complex',
   'timeout',
   'slicer_busy',
@@ -428,7 +454,8 @@ export const SlicingErrorSchema = z
         'preset it does not find); `preset_invalid`: OrcaSlicer could not load a preset, or the profile does not fit the printer ' +
         'preset; `settings_refused`: OrcaSlicer refused the settings; `filament_plate_mismatch`: the filament is ' +
         'not meant for the plate on the bed; `does_not_fit`: nothing of the model lies on the plate, or it ' +
-        'reaches over its edge; `too_complex`: memory, triangle count or OrcaSlicer’s own time limit; `timeout`; ' +
+        'reaches over its edge; `copies_do_not_fit`: not all of the `copies` fit on the plate (`detail` `4 of 6`: ' +
+        'four do; `null`: not known how many); `too_complex`: memory, triangle count or OrcaSlicer’s own time limit; `timeout`; ' +
         '`slicer_busy`; `slicer_unavailable`: the server could not run the slicer; `slicing_failed`: any other ' +
         'error of OrcaSlicer; `result_invalid`: the result is missing or cannot be read; `interrupted`: the ' +
         'bridge was restarted, or the slicer was stopped on the server; `internal`. Only for a slicing started ' +
@@ -604,6 +631,10 @@ export const SlicingSchema = z
     }),
     rotate: z.object({ x: z.number(), y: z.number(), z: z.number() }),
     orient: z.boolean(),
+    copies: z.number().int().min(1).meta({
+      description:
+        'How often the model, or the plate of a project, lies on the bed. Time and grams are those of all of them',
+    }),
     replaces_job_id: z
       .number()
       .int()

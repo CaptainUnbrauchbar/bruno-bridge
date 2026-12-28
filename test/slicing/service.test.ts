@@ -40,6 +40,7 @@ import {
   SLICINGS_KEPT,
   type SlicingService,
   type SlicingServiceOptions,
+  wholeSets,
 } from '../../src/services/slicing/service.ts';
 import { serializeSlicing } from '../../src/services/slicing/serialize.ts';
 import { boxStl } from '../../src/services/slicing/stl.ts';
@@ -432,6 +433,7 @@ describe('a slicing', () => {
         filaments: null,
         filament_colours: null,
         arrange: true,
+        copies: 1,
         rotate: { x: 90, y: -45.5, z: 0 },
         orient: false,
         bed_type: 'Textured PEI Plate',
@@ -446,6 +448,32 @@ describe('a slicing', () => {
       expect(argv).toContain(`/d/machine/${SERVER_MACHINE}.json;/d/process/my own/My fine.json`);
     },
   );
+
+  it('asks the slicer for several copies, and becomes no job when only some of them fit', async () => {
+    const seen: Seen[] = [];
+    service = create({ runner: spying(seen) });
+
+    const done = await sliced({ copies: 6 });
+    expect(seen[0]!.job).toMatchObject({ arrange: true, copies: 6 });
+    expect(done).toMatchObject({ status: 'done', params: { copies: 6 }, warnings: [] });
+    expect(queue.job(done.jobId!).objects).toHaveLength(6);
+
+    const jobs = queue.jobs().length;
+    const many = await sliced({ copies: 100 });
+    expect(many).toMatchObject({ status: 'failed', jobId: null, error: { code: 'copies_do_not_fit' } });
+    expect(many.error!.detail).toMatch(/^\d+ of 100$/);
+    expect(queue.jobs()).toHaveLength(jobs);
+    // One is written as before there were copies: a wrapper that does not know the key takes it.
+    await sliced({ copies: 1 });
+    expect(seen[2]!.job).not.toHaveProperty('copies');
+  });
+
+  it('says one copy for a slicing from before it could be asked for', async () => {
+    const done = await sliced();
+    const { copies, ...params } = done.params;
+    expect(copies).toBe(1);
+    expect(serializeSlicing({ ...done, params }, API_MESSAGES.en, () => true).copies).toBe(1);
+  });
 
   it('lets OrcaSlicer lay the model down instead of turning it, and slices for the plate on the bed', async () => {
     const seen: Seen[] = [];
@@ -775,6 +803,7 @@ describe('what is refused before a slicing begins', () => {
       formats: ['stl'],
       model_formats: ['stl', '3mf'],
       max_filaments: 1,
+      max_copies: 100,
       mock: true,
     });
     expect(service.list().slicings).toEqual([]);
@@ -2198,6 +2227,110 @@ describe('a 3MF project', () => {
     // In one filament there is no tower: it does not fit, and that is the answer.
     expect((await sliced(project('cut-out.3mf'))).error?.code).toBe('does_not_fit');
     expect(arranged).toHaveLength(3);
+  });
+
+  it('is copied as a whole plate, arranged by OrcaSlicer, in all its filaments', async () => {
+    const jobs: Record<string, unknown>[] = [];
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        run(id, options) {
+          jobs.push(
+            JSON.parse(readFileSync(join(dirs.slicer.workDir, id, 'in', 'job.json'), 'utf8')) as Record<
+              string,
+              unknown
+            >,
+          );
+          return mock.run(id, options);
+        },
+      },
+    });
+    const two = colours([
+      { colour: 1, filament: inSlot(0) },
+      { colour: 2, filament: inSlot(1) },
+    ]);
+
+    const done = await sliced(project('two-colours.3mf', { ...two, copies: 3 }));
+
+    expect(jobs).toMatchObject([{ model: 'model.3mf', arrange: true, copies: 3 }]);
+    expect(done).toMatchObject({ status: 'done', warnings: [] });
+    const job = queue.job(done.jobId!);
+    expect(job.objects).toHaveLength(3);
+    expect(job.filaments).toHaveLength(2);
+  });
+
+  it('copies a plate with one object in two places: every object as often as asked for', async () => {
+    const plate = project('plates.3mf', {
+      ...colours([
+        { colour: 1, filament: inSlot(0) },
+        { colour: 2, filament: inSlot(1) },
+      ]),
+      plate: 2,
+    });
+
+    const twice = await sliced({ ...plate, copies: 2 });
+    expect(twice).toMatchObject({ status: 'done', warnings: [] });
+    const names = queue.job(twice.jobId!).objects!.map((object) => object.name);
+    expect(names).toHaveLength(6);
+    expect(new Set(names.map((name) => name.replace(/_1$/, ''))).size).toBe(3);
+
+    const many = await sliced({ ...plate, copies: 100 });
+    expect(many).toMatchObject({ status: 'failed', jobId: null, error: { code: 'copies_do_not_fit' } });
+    expect(many.error?.detail).toMatch(/^\d+ of 100$/);
+  });
+
+  it('becomes no job when the slicer made more copies than asked for', async () => {
+    // As if every object had not been written on its own.
+    service = create({ copyProject: ({ apart: _, ...input }, options) => copyHere(input, options) });
+
+    const done = await sliced(
+      project('plates.3mf', {
+        ...colours([
+          { colour: 1, filament: inSlot(0) },
+          { colour: 2, filament: inSlot(1) },
+        ]),
+        plate: 2,
+        copies: 2,
+      }),
+    );
+
+    expect(done).toMatchObject({
+      status: 'failed',
+      jobId: null,
+      error: { code: 'result_invalid', detail: '8 objects instead of 6' },
+    });
+  });
+
+  it('counts whole sets of a plate by the names of its objects', () => {
+    expect(wholeSets(['a.stl', 'a.stl_1', 'a.stl_2'], 1)).toBe(3);
+    expect(wholeSets(['object 3', 'object 3_1', 'object 3_2', 'object 5'], 2)).toBe(1);
+    expect(wholeSets(['object 3', 'object 3_1'], 2)).toBe(0);
+    expect(wholeSets(['object 3', 'object 3_1', 'object 5', 'object 5_1', 'object 5_2'], 2)).toBe(2);
+    expect(wholeSets([], 2)).toBe(0);
+  });
+
+  it.each([
+    ['no room beside the prime tower', 256 - 21],
+    ['the prime tower in the way', 256 - 101],
+  ])('is not tried in another arrangement with several copies: %s', async (_name, code) => {
+    let runs = 0;
+    service = create({
+      runner: {
+        stop: async () => undefined,
+        run: async () => {
+          runs += 1;
+          return { kind: 'exited', code };
+        },
+      },
+    });
+
+    const done = await sliced({ ...twoOnPlate, copies: 2 });
+
+    expect(done.error).toMatchObject({ code: 'copies_do_not_fit', detail: null });
+    expect(serializeSlicing(done, API_MESSAGES.de, () => true).error?.message).toBe(
+      'So viele Stück passen nicht auf die Platte. Wähle weniger.',
+    );
+    expect(runs).toBe(1);
   });
 
   it('becomes no job when the slicer left an object out without a word', async () => {

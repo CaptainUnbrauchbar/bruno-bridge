@@ -772,6 +772,45 @@ scenario('9c', 'an admin’s job of plate 1: the friend gets plate 2, and plate 
   check('both jobs stay', open.length === 2 && open.includes(his.id) && open.includes(two.job_id), open);
 });
 
+scenario(
+  '10a',
+  'several copies in one job; too many leave it alone and say how many fit',
+  async () => {
+    const a = await w.friend({ size: [40, 30, 10] });
+    const { body: catalog } = await a.call('GET', '/api/slicing/catalog');
+    check('the app offers copies', catalog.max_copies === 100, catalog.max_copies);
+    const four = await w.reach(a, await w.slice(a, { copies: 4 }), 'done', 'failed');
+    check('four are done', four.status === 'done' && four.copies === 4, [
+      four.status,
+      four.copies,
+      four.error,
+    ]);
+    const jobs = () => w.openJobs(a.request).map((j) => j.id);
+    check('one job', jobs().join() === String(four.job_id), jobs());
+    const many = await w.reach(a, await w.slice(a, { copies: 100 }), 'done', 'failed');
+    check('a hundred do not fit', many.error?.code === 'copies_do_not_fit', many);
+    check('how many do', /^\d+ of 100$/.test(many.error?.detail ?? ''), many.error);
+    w.note = many.error?.message ?? '';
+    check('the job of the four stays', jobs().join() === String(four.job_id), jobs());
+    check('101 are refused', (await w.ask(a, { copies: 101 })).status === 400);
+  },
+  { onlyNewBridge: true },
+);
+
+scenario(
+  '10b',
+  'a plate with several objects twice in one job',
+  async () => {
+    const a = await w.friend();
+    await w.project(a, 'plates.3mf');
+    const two = await w.reach(a, await w.slice(a, { plate: 2, copies: 2 }), 'done', 'failed');
+    check('done', two.status === 'done' && two.copies === 2, [two.status, two.copies, two.error]);
+    check('one job', w.openJobs(a.request).length === 1, w.openJobs(a.request));
+    check('no warning about the layout', two.warnings.length === 0, two.warnings);
+  },
+  { onlyNewBridge: true },
+);
+
 const wanted = args.only?.split(',');
 const list = scenarios.filter((s) =>
   wanted ? wanted.includes(s.id) : (!args.basic || s.basic) && !(s.onlyNewBridge && args['old-bridge']),

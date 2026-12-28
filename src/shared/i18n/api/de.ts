@@ -462,6 +462,10 @@ export const de = {
         'Dieses Filament ist nicht für die Platte auf dem Bett gedacht. Leg eine andere Platte auf oder wähle eine andere Spule.',
       does_not_fit:
         'Das Modell passt so gedreht nicht auf die Platte: Nichts davon ließ sich slicen, oder es ragt über den Rand.',
+      copies_do_not_fit: (fit: string | null, asked: string) =>
+        fit === null
+          ? 'So viele Stück passen nicht auf die Platte. Wähle weniger.'
+          : `Nur ${fit} von ${asked} Stück ${fit === '1' ? 'passt' : 'passen'} so gedreht auf die Platte. Wähle ${fit === '1' ? 'ein Stück' : `höchstens ${fit}`}.`,
       too_complex:
         'Das Modell ist für den Server zu groß oder zu fein: Speicher oder Zeit haben nicht gereicht. Slice es in OrcaSlicer am Desktop.',
       timeout: 'Das Slicen hat zu lange gedauert und wurde gestoppt.',

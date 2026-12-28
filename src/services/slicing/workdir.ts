@@ -60,6 +60,8 @@ export type SlicerJob = {
   filament_colours?: string[];
   /** `false`: the objects stay where the clean copy of a project puts them. Default `true`. */
   arrange?: boolean;
+  /** How often the model or the plate lies on the bed, arranged by OrcaSlicer. Left out: once. */
+  copies?: number;
 };
 
 export const MODEL_FILE = 'model.stl';

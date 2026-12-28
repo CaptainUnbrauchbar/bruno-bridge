@@ -48,6 +48,7 @@ import type { ParsedFilament } from '../../shared/threemf.ts';
 import {
   isActiveSlicing,
   SLICING_DEFAULT_FILAMENTS,
+  SLICING_MAX_COPIES,
   SLICING_MAX_MODEL_BYTES,
   SLICING_MODEL_FORMATS,
   type SlicingNozzleState,
@@ -249,6 +250,22 @@ export type SlicingFilamentSource =
   | { kind: 'spool'; spoolId: number }
   | { kind: 'material'; material: string; colorHex: string | null };
 
+/**
+ * How many whole sets of a plate's `each` objects are among the `names` of a result. OrcaSlicer names a copy after its
+ * object (`object 3_1`), and may have found room for more copies of one object than of another.
+ */
+export function wholeSets(names: readonly string[], each: number): number {
+  const all = Math.floor(names.length / each);
+  if (each === 1) return all;
+  const counts = new Map<string, number>();
+  for (const name of names) {
+    const object = name.replace(/_\d+$/, '');
+    counts.set(object, (counts.get(object) ?? 0) + 1);
+  }
+  if (counts.size < each) return 0;
+  return counts.size === each ? Math.min(...counts.values()) : all;
+}
+
 /** A filament as the API and the channel name it. */
 export function sourceOf(choice: SlicingFilamentChoice): SlicingFilamentSource {
   if (choice.kind === 'slot') return choice;
@@ -268,6 +285,8 @@ export type BeginSlicing = {
   filaments: { colour: number | null; source: SlicingFilamentSource }[];
   rotate?: { x: number; y: number; z: number };
   orient: boolean;
+  /** How often the model or the plate lies on the bed. Left out: once. */
+  copies?: number;
   replacesJobId?: number | null;
   origin: SlicingOrigin;
   /** The app's id of a slicing through the app. */
@@ -286,6 +305,7 @@ export type SlicingCatalog = {
   max_model_bytes: number;
   model_formats: string[];
   max_filaments: number;
+  max_copies: number;
   mock: boolean;
   profiles: {
     id: string;
@@ -759,6 +779,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
 
       let filaments = plan.filaments;
       let copy: CopyResult | null = null;
+      const copies = record.params.copies ?? 1;
       if (isProject) {
         const { rotate, orient } = record.params;
         copy = await copyProject(
@@ -769,6 +790,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
             filaments: filaments.map((entry) => entry.colours ?? null),
             orient,
             turn: rotate,
+            apart: copies > 1,
           },
           { signal },
         );
@@ -820,6 +842,9 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         orient: record.params.orient,
         bed_type: ORCA_BED_TYPES[record.params.plateType],
         thumbnails: true,
+        // OrcaSlicer places several copies, whatever the author's arrangement. For one the key is left out, which a
+        // wrapper from before it would refuse.
+        ...(copies > 1 ? { arrange: true, copies } : {}),
         ...(!copy && only.filament.colorHex ? { filament_colour: only.filament.colorHex } : {}),
       };
       await writeInput(folder, JOB_FILE, job);
@@ -847,6 +872,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         let run = await slice(record, folder, signal);
         if (
           copy &&
+          copies === 1 &&
           (copy.arrange
             ? copy.single && filaments.length > 1 && !job.orient && run.failure?.exitCode === NO_ROOM
             : run.failure?.exitCode === PATH_CONFLICT)
@@ -906,9 +932,13 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         if (unverified.includes(choice.preset))
           tell({ code: 'filament_preset_unverified', detail: choice.preset });
       }
+      // No room for the copies beside the prime tower, or one of them in its way: how many would fit is not known.
+      if (copies > 1 && (failure?.exitCode === NO_ROOM || failure?.exitCode === PATH_CONFLICT))
+        failure = { ...failure, code: 'copies_do_not_fit', detail: null };
       if (failure) throw new Failed(failure);
       if (copy?.setDown) warnings.push({ code: 'objects_set_down', detail: null });
-      if (copy && arranged && !copy.single) warnings.push({ code: 'objects_arranged', detail: null });
+      if (copy && arranged && !copy.single && copies === 1)
+        warnings.push({ code: 'objects_arranged', detail: null });
       for (const text of result?.warnings ?? []) warnings.push({ code: 'slicer_warning', detail: text });
 
       // --- importing: from here on there is a job, and no way back ----------------------------------------------
@@ -961,9 +991,18 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           add: (job) => {
             // Discarded while the file was read and saved: no job, and the earlier result stays.
             if (stop.unwanted) throw new Unwanted();
+            // Nor does it say that it left out an object it could not arrange, or how many copies found room.
+            const names = (job.metadata?.objects ?? []).map((object) => object.name);
+            const objects = names.length;
+            const each = copy?.printed ?? 1;
+            if (copies > 1 && objects < copies * each) {
+              const fit = wholeSets(names, each);
+              throw new Failed('copies_do_not_fit', fit === 0 ? null : `${fit} of ${copies}`);
+            }
+            // More pieces than asked for are as wrong as fewer.
+            if (copies > 1 && objects > copies * each)
+              throw new Failed('result_invalid', `${objects} objects instead of ${copies * each}`);
             if (copy) {
-              // Nor does it say that it left out an object it could not arrange.
-              const objects = job.metadata?.objects?.length ?? 0;
               if (objects < copy.printed)
                 throw new Failed('does_not_fit', `${objects} of ${copy.printed} objects sliced`);
               // OrcaSlicer prints a colour it has no filament for in the first one, without a word: a result that
@@ -1301,6 +1340,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       formats: ['stl'],
       model_formats: [...SLICING_MODEL_FORMATS],
       max_filaments: maxFilaments(),
+      max_copies: SLICING_MAX_COPIES,
       mock: slicer.kind === 'mock',
     };
   }
@@ -1437,6 +1477,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           // OrcaSlicer's own orientation takes the place of a turn.
           rotate: input.orient ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0, z: 0, ...input.rotate },
           orient: input.orient,
+          copies: input.copies ?? 1,
           plateType,
           replacesJobId,
           ...(input.byAdmin ? { byAdmin: true } : {}),
@@ -1466,6 +1507,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         nozzle_flow: nozzle.flow,
         machine_preset: machine.name,
         plate: record.plate,
+        copies: record.params.copies,
         filaments: filaments.length,
         filament_preset: record.params.filament?.preset,
         preset_source: record.params.filament?.preset_source,
@@ -1521,6 +1563,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           : [{ colour: null, source: { kind: 'slot', target: input.target! } }],
         rotate: input.rotate,
         orient: input.orient,
+        copies: input.copies ?? 1,
         replacesJobId: input.replaces_job_id ?? null,
         origin: 'admin',
       });
@@ -1561,6 +1604,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         max_model_bytes: list.max_model_bytes,
         model_formats: list.model_formats,
         max_filaments: list.max_filaments,
+        max_copies: list.max_copies,
         mock: list.mock,
         profiles:
           reason === null

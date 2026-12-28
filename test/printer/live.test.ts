@@ -832,6 +832,7 @@ describe('the slicings in the live feed', () => {
         filament_changes: null,
         rotate: { x: 0, y: 0, z: 0 },
         orient: false,
+        copies: 1,
         plate_type: 'textured_plate',
         replaces_job_id: null,
         fetched_bytes: null,

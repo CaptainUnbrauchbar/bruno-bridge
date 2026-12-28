@@ -141,6 +141,7 @@ describe('GET /api/slicing/profiles', () => {
       machine: 'P2S 0.4 nozzle (server)',
       max_model_bytes: 64 * 1024 * 1024,
       formats: ['stl'],
+      max_copies: 100,
       mock: true,
     });
     expect(list.profiles.map((profile) => profile.id)).toEqual([
@@ -229,6 +230,7 @@ describe('POST /api/slicings', () => {
       },
       rotate: { x: 0, y: 0, z: 0 },
       orient: false,
+      copies: 1,
       plate_type: 'textured_plate',
       replaces_job_id: null,
       // The last count of the download stays: the whole model.
@@ -249,6 +251,26 @@ describe('POST /api/slicings', () => {
     expect(job.estimated_time_s).toBe(done.result!.print_time_seconds);
     // Its picture is there for the queue, the panel and the printer's screen.
     expect((await get(`/api/jobs/${done.job_id}/thumbnail`)).headers.get('Content-Type')).toBe('image/png');
+  });
+
+  it('slices several copies, and says how many fit when that is fewer than asked for', async () => {
+    const three = await sliced({ ...BODY, copies: 3 });
+    expect(three).toMatchObject({ status: 'done', copies: 3 });
+    const job = JobSchema.parse(await (await get(`/api/jobs/${three.job_id}`)).json());
+    expect(job.objects).toHaveLength(3);
+
+    // 40 × 30 mm: five in a row, seven rows.
+    const many = await sliced({ ...BODY, copies: 100 });
+    expect(many).toMatchObject({
+      status: 'failed',
+      copies: 100,
+      job_id: null,
+      error: { code: 'copies_do_not_fit', detail: '35 of 100' },
+    });
+    expect(many.error!.message).toContain('Only 35 of 100 copies fit');
+
+    for (const copies of [0, 101, 1.5, '2'])
+      expect((await post('/api/slicings', { ...BODY, copies })).status).toBe(400);
   });
 
   it('replaces the job of an earlier result when asked to, and says when it could not', async () => {

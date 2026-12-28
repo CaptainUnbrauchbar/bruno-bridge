@@ -30,6 +30,8 @@ export type SlicingParams = {
   filaments?: Omit<SlicingUsedFilament, 'grams' | 'purged_grams'>[];
   rotate: { x: number; y: number; z: number };
   orient: boolean;
+  /** How often the model or the plate lies on the bed; not there in rows from before it could be asked for. */
+  copies?: number;
   plateType: PlateType;
   /** The job the result is to replace in the queue; not there in rows from before it could be asked for. */
   replacesJobId?: number | null;

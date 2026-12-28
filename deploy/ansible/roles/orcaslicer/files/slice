@@ -77,6 +77,9 @@ JOB_DEFAULTS = {
     "filament_colours": None,
     # False: the objects stay where the project puts them (it fits the bed, as the bridge has measured).
     "arrange": True,
+    # How often the model, or the whole plate of a project, lies on the bed; OrcaSlicer arranges them. What finds no
+    # room it leaves out without a word (exit code 0): the bridge counts the objects of the result.
+    "copies": 1,
     "rotate": {"x": 0, "y": 0, "z": 0},
     "orient": False,
     "bed_type": "Textured PEI Plate",
@@ -91,6 +94,8 @@ JOB_DEFAULTS = {
 FLUSH_MULTIPLIER = "1"
 # Four AMS with four slots each: more filaments no print can have.
 MAX_FILAMENTS = 16
+# The bridge asks for no more (SLICING_MAX_COPIES); OrcaSlicer itself takes 512.
+MAX_COPIES = 100
 COLOUR_PATTERN = re.compile(r"#[0-9A-Fa-f]{6}")
 
 ID_PATTERN = re.compile(r"[a-z0-9-]{8,64}")
@@ -241,6 +246,11 @@ def parse_job(raw):
     for key in ("orient", "thumbnails", "arrange"):
         if not isinstance(result[key], bool):
             raise Refused(f"job.json: {key} must be true or false")
+    copies = result["copies"]
+    if isinstance(copies, bool) or not isinstance(copies, int) or not 1 <= copies <= MAX_COPIES:
+        raise Refused(f"job.json: copies must be a whole number from 1 to {MAX_COPIES}")
+    if copies > 1 and not result["arrange"]:
+        raise Refused("job.json: several copies are always arranged")
     colour = result["filament_colour"]
     if colour is not None and not (isinstance(colour, str) and COLOUR_PATTERN.fullmatch(colour)):
         raise Refused("job.json: filament_colour must be #RRGGBB")
@@ -318,10 +328,16 @@ def orca_argv(job, apprun, datadir, outdir, model, presets):
     if project:
         # The clean copy says it is of Bambu Studio, in whose newer versions OrcaSlicer reads nothing without this.
         argv += ["--allow-newer-file"]
+    several = job["copies"] > 1
+    if several:
+        # Two options for the same, as each works for one kind of model only (tried with 2.5.4): --repetitions needs a
+        # plate, which an STL has none of (-2), and --clone-objects takes no 3MF.
+        argv += ["--repetitions" if project else "--clone-objects", str(job["copies"])]
     argv += [
         "--curr-bed-type", job["bed_type"],
-        # A project holds the one plate to slice; 0 would put the objects of all plates onto one.
-        "--slice", "1" if project else "0",
+        # A project holds the one plate to slice; 0 would put the objects of all plates onto one. For an STL 0 makes a
+        # new plate for each copy that finds no room; 1 keeps to the first.
+        "--slice", "1" if project or several else "0",
         "--export-statistics",
         "--outputdir", outdir,
         "--export-3mf", OUTPUT_3MF,

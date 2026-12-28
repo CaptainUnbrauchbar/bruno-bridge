@@ -47,7 +47,7 @@ let code = 1;
 try {
   mkdirSync(join(folder, 'projects'));
   for (const { name, bytes } of EXAMPLE_PROJECTS)
-    if (['two-colours.3mf', 'painted.3mf'].includes(name))
+    if (['two-colours.3mf', 'painted.3mf', 'plates.3mf'].includes(name))
       writeFileSync(join(folder, 'projects', name), bytes());
   const large = join(folder, 'projects', 'large.3mf');
   const triangles = await writeLargeProject(large, Number(args.triangles));

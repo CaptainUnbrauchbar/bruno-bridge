@@ -49,6 +49,8 @@ export type CopyInput = {
   filaments: FilamentColours[];
   orient: boolean;
   turn: Turn;
+  /** For several copies: `writeCleanCopy`. */
+  apart?: boolean;
 };
 
 /** The clean copy without what was read: only this crosses over. */

@@ -538,8 +538,10 @@ when they need it. Read the section of the area you change; keep it current in t
     "filament_colour": "#RRGGBB"}`; the first four are required, the others have these defaults (no colour: the 3MF
     says the filament preset's own). **For several filaments** `filaments` (1 to 16 presets, each once; a place is the
     filament number of the project) with `filament_colours` (`#RRGGBB` for each) stand in place of `filament` and
-    `filament_colour`; `"arrange": false` leaves the objects where the project has them. A wrapper from before
-    2026-12-22 refuses these keys: roll the role out before the bridge. An STL's `job.json` is as it was. A `<preset>` is a path below the type folder, `[<folder>/…]<name>.json`: a plain
+    `filament_colour`; `"arrange": false` leaves the objects where the project has them. **`copies`** (1 to 100, only
+    together with `arrange`) is how often the model, or the project's whole plate, lies on the bed. A wrapper that is
+    older than a key refuses it: roll the role out before the bridge. The bridge writes the new keys only when they are
+    needed, so an ordinary STL's `job.json` is as it was. A `<preset>` is a path below the type folder, `[<folder>/…]<name>.json`: a plain
     name is looked up in `in/`, then `base/<type>/`, then `profiles/<type>/`; one with a folder (such as
     `base/My PLA.json`, a filament made with "Create filament") in `base/` and `profiles/` only. The preset must be a
     JSON object with `name`, `version` (without it OrcaSlicer skips the preset silently) and `from` (`"User"` for a
@@ -581,7 +583,9 @@ when they need it. Read the section of the area you change; keep it current in t
     10, `RuntimeMaxSec` 900, inside `xvfb-run` when `thumbnails` is true (Mesa's software OpenGL), with the flags of
     spike D (`model.3mf`: `--slice 1 --allow-newer-file`, `--arrange 0` when told so, and the filament presets and
     colours joined with `;`): `--orient 0|1 --arrange 1 --ensure-on-bed --rotate-x X --rotate-y Y --rotate Z [--filament-colour C]
-    --curr-bed-type <bed> --slice 0 --export-statistics --export-3mf model.gcode.3mf`. It reads nothing outside
+    --curr-bed-type <bed> --slice 0 --export-statistics --export-3mf model.gcode.3mf`. Several copies of an STL are
+    `--clone-objects N`, of a project `--repetitions N`, both with `--slice 1`: each option is refused for the other kind
+    of model (tried with 2.5.4 on the server). It reads nothing outside
     `base/`, `profiles/`, the OrcaSlicer install and `work/<id>/`, and opens what lies in `work/<id>` (the bridge's)
     through directory descriptors without following links. At the end it removes `datadir/`.
   - **Measured on the server** (2026-12-20, N150, with pictures): a small model with overhangs 1.3 s without and
@@ -3673,7 +3677,7 @@ when they need it. Read the section of the area you change; keep it current in t
     return code as a byte (-5 leaves as 251). OrcaSlicer's `result.json` (`return_code`, `error_string`, warnings)
     is believed before the byte. Its codes map to `model_invalid` (-6), `preset_invalid` (-5, -7, -15 to -17),
     `settings_refused` (-2, -4, -8, -18, -51, -62 to -65), `profile_missing` (-3), `does_not_fit` (-21, -50, -52,
-    -60), `filament_plate_mismatch` (-61), `too_complex` (-14, -58, -59), `slicer_unavailable` (-1, a command that
+    -60; with several copies `copies_do_not_fit`), `filament_plate_mismatch` (-61), `too_complex` (-14, -58, -59), `slicer_unavailable` (-1, a command that
     fails and leaves no exit code, a small positive code), anything else `slicing_failed`. A run the kernel ended
     leaves no word of OrcaSlicer: the bridge reads systemd-run's summary from `run.log`
     (`[systemd-run] Finished with result: …`, `readRunNotes`) – `oom-kill`, the unit's memory limit, is
@@ -3766,10 +3770,21 @@ when they need it. Read the section of the area you change; keep it current in t
     block 15 ms, 6 ms while reducing), and gzip runs off the loop. The build takes an abort signal: **a bridge that
     is stopping does not wait for a preview** – the slicing ends `done` with its job and `no_preview`, instead of
     staying `importing` and failing as `interrupted` at the next start while its job sits in the queue.
+  - **Several copies** (`copies` of a start, 1 to 100, `max_copies` of the profile list and the catalog; to-do
+    `slicing-copies`, 2026-12-28): OrcaSlicer copies the STL, or the whole plate of a project, and arranges the copies
+    itself. When there is no room for all, 2.5.4 still ends well with **only as many as fit** and says nothing, so the
+    bridge counts the objects of the result, which have to be the copies times the plate's objects. Fewer fail the
+    slicing as `copies_do_not_fit`, never a job with fewer pieces than asked for; the detail is `16 of 40` (whole sets
+    that fit, of those asked for), or `null` where nobody knows. The author's arrangement does not stand with several
+    copies, so there is no `objects_arranged` warning and no second run in another arrangement. The job is one print:
+    its figures are those of all copies. **An object with several places on the plate** 2.5.4 copies once for each of
+    them: three objects, two of them the same, became eight for two copies. So the clean copy for several copies
+    (`apart` in `project/copy.ts`) writes every place as an object of its own, and more objects than asked for are no
+    job either (`result_invalid`). Tried on the server: 6 of 6 and 15 of 15, 60 copies end with 24 of 180 objects.
   - **API** (all `allow('admin')`: the app's browser reaches the bridge over the VPN, as for the extended control;
     the panel and the slicer's key get none of it): `GET /api/slicing/profiles` (the profiles for the nozzle in
     the printer, `nozzle`, `machine`); `POST /api/slicings`
-    (`request_id`, `file_id`, `profile_id`, `target`, `rotate`, `orient`, `replaces_job_id`; 202 with the slicing,
+    (`request_id`, `file_id`, `profile_id`, `target`, `rotate`, `orient`, `copies`, `replaces_job_id`; 202 with the slicing,
     the rest in the background); `GET /api/slicings` (`?request_id=`, the newest first, `active_id`); `GET /api/slicings/{id}`;
     `POST /api/slicings/{id}/cancel`; `GET /api/slicings/{id}/preview`. **Live:** a `slicing` message for the admin
     at every change, with the texts in the client's language, and right after the plug's status when a connection
@@ -3858,6 +3873,8 @@ when they need it. Read the section of the area you change; keep it current in t
       printer prints): the checkout's clean copy and wrapper in a folder of their own beside the installed ones, removed
       afterwards. On the N150 (2026-12-22) a made-up column of 1,502,394 triangles (19 MB, two colours, a cut-out) took
       9 s and 114 MB for the clean copy, 21 s and 1.3 GB for OrcaSlicer; a small part in two colours 1.3 s and 0.3 GB.
+      It also slices an STL of 40 × 30 mm four and a hundred times and a project three times (2026-12-28): 4 of 4, 42 of
+      100 – with exit code 0 – and 3 of 3, in at most 2.7 s.
       With `--read <folder>` it also reads the projects there in a unit with the limits and the hardening of the
       bridge's own (this checkout's template), and once in one too small. 14 files made to hold the bridge up
       (2026-12-22): the reading process took at most 146 MB, the unit 171 MB of its 768, and the process in the bridge's
