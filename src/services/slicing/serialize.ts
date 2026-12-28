@@ -39,9 +39,11 @@ export function errorText(error: StoredError, m: ApiMessages): string {
   if (error.code === 'colours_lost')
     return m.slicing.failures.colours_lost(/^[\d, ]+$/.test(error.detail ?? '') ? error.detail : null);
   if (error.code === 'copies_do_not_fit') {
-    // Kept as "how many fit of how many".
-    const [, fit = null, asked = ''] = /^(\d+) of (\d+)$/.exec(error.detail ?? '') ?? [];
-    return m.slicing.failures.copies_do_not_fit(fit, asked);
+    // Kept as "how many fit of how many", with "pieces" when there were several models.
+    const [, fit = null, asked = '', several] = /^(\d+) of (\d+)( pieces)?$/.exec(error.detail ?? '') ?? [];
+    return fit !== null && several
+      ? m.slicing.failures.pieces_do_not_fit(fit, asked)
+      : m.slicing.failures.copies_do_not_fit(fit, asked);
   }
   const text = m.slicing.failures[error.code];
   return typeof text === 'function' ? text(MAX_MODEL_MB) : text;
@@ -102,6 +104,7 @@ export function serializeSlicing(
     rotate: params.rotate,
     orient: params.orient,
     copies: params.copies ?? 1,
+    others: params.others ?? [],
     plate_type: params.plateType,
     replaces_job_id: params.replacesJobId ?? null,
     fetched_bytes: record.fetchedBytes,

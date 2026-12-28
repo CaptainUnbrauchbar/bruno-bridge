@@ -360,6 +360,7 @@ export function createAppSlicing(deps: AppSlicingDeps): AppSlicing {
             ...(m.rotate ? { rotate: m.rotate } : {}),
             orient: m.orient,
             copies: m.copies ?? 1,
+            others: m.others ?? [],
             replacesJobId: m.replaces_job_id ?? null,
             origin: 'app',
             appSlicingId: m.slicing_id,

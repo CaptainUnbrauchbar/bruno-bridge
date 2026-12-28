@@ -152,7 +152,8 @@ export function slicingRoutes({ slicing, defaultLanguage }: SlicingRouteDeps) {
         'with OrcaSlicer on the server – the chosen profile, the filament of the chosen slot, the plate on the ' +
         'bed, turned as asked and set down on the bed, `copies` times with OrcaSlicer arranging them (at most ' +
         '`max_copies` of the profile list; when not all fit it ends `failed` with `copies_do_not_fit`, whose ' +
-        '`detail` says how many do: `16 of 40`) – and queues the result as an ordinary job: on hold, linked ' +
+        '`detail` says how many do: `16 of 40`), beside them further STLs of the request (`others`, at most ' +
+        '`max_models` in all) – and queues the result as an ordinary job: on hold, linked ' +
         'to the print request, with the chosen spools, the release pre-flight run. Follow it ' +
         'by the `slicing` messages of the live WebSocket or `GET /api/slicings/{id}`; `done` names the job ' +
         '(`job_id`). **Nothing is released or started:** the job waits for a person’s release and the plate ' +

@@ -54,11 +54,18 @@ const FILAMENT = {
 /** Writes `in/` as the bridge does and runs the mock; answers its exit and where `out/` is. */
 async function slice(
   job: Record<string, unknown> = JOB,
-  options: { model?: Buffer; filament?: Record<string, unknown> | null; signal?: AbortSignal } = {},
+  options: {
+    model?: Buffer;
+    others?: Buffer[];
+    filament?: Record<string, unknown> | null;
+    signal?: AbortSignal;
+  } = {},
 ) {
   const folder = join(dirs.slicer.workDir, ID);
   mkdirSync(join(folder, 'in'), { recursive: true });
   writeFileSync(join(folder, 'in', 'model.stl'), options.model ?? boxStl([40, 30, 10]));
+  for (const [index, bytes] of (options.others ?? []).entries())
+    writeFileSync(join(folder, 'in', `model-${index + 2}.stl`), bytes);
   writeFileSync(join(folder, 'in', 'job.json'), JSON.stringify(job));
   if (options.filament !== null) {
     writeFileSync(join(folder, 'in', 'filament.json'), JSON.stringify(options.filament ?? FILAMENT));
@@ -164,6 +171,32 @@ describe('the mock slicer', () => {
     const many = await slice({ ...JOB, copies: 100 });
     expect(many.exit).toEqual({ kind: 'exited', code: 0 });
     expect(await objects(many.sliced)).toBe(35);
+  });
+
+  it('lays several STLs on one plate, each as often as asked, by the names OrcaSlicer gives them', async () => {
+    const others = [boxStl([60, 60, 20]), boxStl([10, 10, 5])];
+    const { sliced } = await slice({ ...JOB, copies: 2, others: [1, 3] }, { others });
+    const names = (await parseThreeMf(sliced)).plates[0]!.objects.map((object) => object.name);
+    expect(names).toEqual([
+      'model.stl',
+      'model.stl_1',
+      'model-2.stl',
+      'model-3.stl',
+      'model-3.stl_1',
+      'model-3.stl_2',
+    ]);
+    const preview = await withPlateGcode(sliced, 1, (gcode) => buildPreview(gcode));
+    // As high as the highest of them.
+    expect(decodePreview(preview!.file).header.bbox_mm[5]).toBe(20);
+
+    const refused = async (more: Record<string, unknown>) =>
+      (await slice({ ...JOB, ...more }, { others })).exit;
+    const refusal = { kind: 'exited', code: 125 };
+    expect(await refused({ others: [1], rotate: { x: 90, y: 0, z: 0 } })).toEqual(refusal);
+    expect(await refused({ others: [1], arrange: false })).toEqual(refusal);
+    expect(await refused({ others: [0] })).toEqual(refusal);
+    expect(await refused({ copies: 60, others: [41] })).toEqual(refusal);
+    expect(await refused({ others: Array.from({ length: 16 }, () => 1) })).toEqual(refusal);
   });
 
   it('adds supports with a profile that generates them, and turns the model as asked', async () => {

@@ -539,7 +539,10 @@ when they need it. Read the section of the area you change; keep it current in t
     says the filament preset's own). **For several filaments** `filaments` (1 to 16 presets, each once; a place is the
     filament number of the project) with `filament_colours` (`#RRGGBB` for each) stand in place of `filament` and
     `filament_colour`; `"arrange": false` leaves the objects where the project has them. **`copies`** (1 to 100, only
-    together with `arrange`) is how often the model, or the project's whole plate, lies on the bed. A wrapper that is
+    together with `arrange`) is how often the model, or the project's whole plate, lies on the bed. **`others`** (at most
+    15 counts of 1 to 100) puts further STLs on the same plate: `[1, 3]` is `in/model-2.stl` once and `in/model-3.stl`
+    three times, at most 100 pieces with `copies`; only beside an STL, with `arrange` and without a `rotate`, which
+    OrcaSlicer would do to every model. A wrapper that is
     older than a key refuses it: roll the role out before the bridge. The bridge writes the new keys only when they are
     needed, so an ordinary STL's `job.json` is as it was. A `<preset>` is a path below the type folder, `[<folder>/…]<name>.json`: a plain
     name is looked up in `in/`, then `base/<type>/`, then `profiles/<type>/`; one with a folder (such as
@@ -585,7 +588,8 @@ when they need it. Read the section of the area you change; keep it current in t
     colours joined with `;`): `--orient 0|1 --arrange 1 --ensure-on-bed --rotate-x X --rotate-y Y --rotate Z [--filament-colour C]
     --curr-bed-type <bed> --slice 0 --export-statistics --export-3mf model.gcode.3mf`. Several copies of an STL are
     `--clone-objects N`, of a project `--repetitions N`, both with `--slice 1`: each option is refused for the other kind
-    of model (tried with 2.5.4 on the server). It reads nothing outside
+    of model (tried with 2.5.4 on the server). Several STLs are the files one after the other with a number for each,
+    `--clone-objects 2,1,3`. It reads nothing outside
     `base/`, `profiles/`, the OrcaSlicer install and `work/<id>/`, and opens what lies in `work/<id>` (the bridge's)
     through directory descriptors without following links. At the end it removes `datadir/`.
   - **Measured on the server** (2026-12-20, N150, with pictures): a small model with overhangs 1.3 s without and
@@ -3493,8 +3497,8 @@ when they need it. Read the section of the area you change; keep it current in t
   preview a BLP file of 109 KB, the work folder empty afterwards; see "Open" for what that run found): the bridge
   turns one STL of a print request in the app into an
   ordinary job of the queue, for the slicing view of the app (AP-61). The limits are the owner's
-  (`../docs/DECISIONS.md`, "Slicing on the server"): one model, the existing profiles, turning
-  only. Three things hold whatever is added: **the result goes the way of every upload** (`queueSavedThreeMf`: on
+  (`../docs/DECISIONS.md`, "Slicing on the server"): models of one request in one filament, or a project, the
+  existing profiles, turning only. Three things hold whatever is added: **the result goes the way of every upload** (`queueSavedThreeMf`: on
   hold, pre-flight pending; then `queue.edit` gives the one filament its slot and runs the release pre-flight) and
   nothing here releases or starts a job or touches the plate; **one slicing at a time**; and the bridge **writes only
   into its own work folder** – the model is the app's, the presets are the server's and the desktop's.
@@ -3536,7 +3540,7 @@ when they need it. Read the section of the area you change; keep it current in t
     slots' refusals carry theirs; a client acts on them (`SLICING_REFUSAL_CODES`).
   - **The model** stays the app's. The bridge asks the app with its `APP_API_TOKEN` for the request's model files
     (`GET /api/bridge/requests/{request_id}/files`) and fetches the chosen one
-    (`GET …/files/{file_id}`, streamed to `in/model.stl`, retried like any GET; `AppModels` in
+    (`GET …/files/{file_id}`, streamed to `in/model.stl`, further ones to `in/model-2.stl` and so on, retried like any GET; `AppModels` in
     `src/adapters/app/client.ts`, the fake app holds four files per request). STL only, by the file's name and by
     its content (a binary STL has the size its triangle count says, an ASCII one starts with `solid`); at most
     64 MiB (the app takes models up to 50 MB), by the size the app names, by `Content-Length` and while the file
@@ -3781,10 +3785,22 @@ when they need it. Read the section of the area you change; keep it current in t
     them: three objects, two of them the same, became eight for two copies. So the clean copy for several copies
     (`apart` in `project/copy.ts`) writes every place as an object of its own, and more objects than asked for are no
     job either (`result_invalid`). Tried on the server: 6 of 6 and 15 of 15, 60 copies end with 24 of 180 objects.
+  - **Several STLs on one plate** (`others` of a start, `[{ file_id, copies }]`; `max_models` of the profile list and the
+    catalog; to-do `slicing-several-models`, 2026-12-28): further STLs of the same request, each with its own count, in
+    the filament and the profile of the first. It stays **one slicing of the file of `file_id`**: the job, "slice again"
+    and `sliced_by_admin` go by that file alone, and its name is `<name> and 2 more.gcode.3mf`. Each file once, at most 16
+    with the first, at most 100 pieces and `SLICING_MAX_MODEL_BYTES` together; a project beside an STL, or as one of
+    several, is `project_unsupported`. OrcaSlicer turns every model of a run alike (`--rotate`, `--orient`), so **a turn
+    of the first is written into its STL** (`turnStl` in `stl.ts`, in pieces, an ASCII one becomes binary) and the job
+    has none; `orient` lays all of them down. 2.5.4 names the pieces after the files (`model-2.stl`, `model-2.stl_1`), so
+    the bridge counts them per model: fewer than asked for are `copies_do_not_fit` with `16 of 50 pieces`, the right
+    number of the wrong ones is `result_invalid`. Tried on the server: 2 + 2, 1 + 5 + 3 and, laid down by OrcaSlicer,
+    2 + 1 all lie on one plate; of 20 + 30 it laid 16 of the larger one and none of the other; a turn by the bridge gives
+    the layers and the weight of OrcaSlicer's own.
   - **API** (all `allow('admin')`: the app's browser reaches the bridge over the VPN, as for the extended control;
     the panel and the slicer's key get none of it): `GET /api/slicing/profiles` (the profiles for the nozzle in
     the printer, `nozzle`, `machine`); `POST /api/slicings`
-    (`request_id`, `file_id`, `profile_id`, `target`, `rotate`, `orient`, `copies`, `replaces_job_id`; 202 with the slicing,
+    (`request_id`, `file_id`, `profile_id`, `target`, `rotate`, `orient`, `copies`, `others`, `replaces_job_id`; 202 with the slicing,
     the rest in the background); `GET /api/slicings` (`?request_id=`, the newest first, `active_id`); `GET /api/slicings/{id}`;
     `POST /api/slicings/{id}/cancel`; `GET /api/slicings/{id}/preview`. **Live:** a `slicing` message for the admin
     at every change, with the texts in the client's language, and right after the plug's status when a connection

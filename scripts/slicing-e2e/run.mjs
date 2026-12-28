@@ -811,6 +811,58 @@ scenario(
   { onlyNewBridge: true },
 );
 
+scenario(
+  '10c',
+  'several STLs of a request in one job, each as often as asked',
+  async () => {
+    const a = await w.friend({ size: [40, 30, 10] });
+    const { body: catalog } = await a.call('GET', '/api/slicing/catalog');
+    check('the app offers several models', catalog.max_models === 16, catalog.max_models);
+    const tower = await w.upload(a, a.request, { name: 'tower.stl', size: [20, 20, 60] });
+    const others = [{ file_id: tower, copies: 3 }];
+    const five = await w.reach(
+      a,
+      await w.slice(a, { copies: 2, others, rotate: { x: 90, y: 0, z: 0 } }),
+      'done',
+      'failed',
+    );
+    check('done', five.status === 'done' && five.copies === 2, [five.status, five.error]);
+    check(
+      'the app names the other one',
+      JSON.stringify(five.others) === JSON.stringify([{ file_id: tower, filename: 'tower.stl', copies: 3 }]),
+      five.others,
+    );
+    const jobs = () => w.openJobs(a.request).map((j) => j.id);
+    check('one job', jobs().join() === String(five.job_id), jobs());
+    const [{ objects_json: objects }] = bridge.rows(
+      'SELECT objects_json FROM jobs WHERE id = ?',
+      five.job_id,
+    );
+    check('of five pieces', JSON.parse(objects).length === 5, objects);
+    const many = await w.reach(
+      a,
+      await w.slice(a, { copies: 50, others: [{ file_id: tower, copies: 50 }] }),
+      'done',
+      'failed',
+    );
+    check('a hundred do not fit', many.error?.code === 'copies_do_not_fit', many);
+    check('how many do', /^\d+ of 100 pieces$/.test(many.error?.detail ?? ''), many.error);
+    w.note = many.error?.message ?? '';
+    check('the job of the five stays', jobs().join() === String(five.job_id), jobs());
+    const refused = async (options) => (await w.ask(a, options)).status;
+    check('itself is refused', (await refused({ others: [{ file_id: a.file, copies: 1 }] })) === 400);
+    check('101 pieces are refused', (await refused({ copies: 98, others })) === 400);
+    const b = await w.friend();
+    check(
+      "another request's is refused",
+      (await refused({ others: [{ file_id: b.file, copies: 1 }] })) === 400,
+    );
+    await w.project(a, 'plates.3mf');
+    check('beside a project is refused', (await refused({ plate: 1, others })) === 400);
+  },
+  { onlyNewBridge: true },
+);
+
 const wanted = args.only?.split(',');
 const list = scenarios.filter((s) =>
   wanted ? wanted.includes(s.id) : (!args.basic || s.basic) && !(s.onlyNewBridge && args['old-bridge']),

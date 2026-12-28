@@ -31,7 +31,7 @@
 //     job's pre-flight compares it with the nozzle the printer reports then.
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
@@ -50,6 +50,7 @@ import {
   SLICING_DEFAULT_FILAMENTS,
   SLICING_MAX_COPIES,
   SLICING_MAX_MODEL_BYTES,
+  SLICING_MAX_MODELS,
   SLICING_MODEL_FORMATS,
   type SlicingNozzleState,
   type SlicingOrigin,
@@ -103,7 +104,7 @@ import {
 import { ProjectError, ReadingStopped } from './project/error.ts';
 import { copyInProcess, filamentsOfPlate, type CopyResult } from './project/process.ts';
 import { buildPreview, PreviewAbortedError, type PreviewBuilder } from './preview.ts';
-import { stlKindOfFile } from './stl.ts';
+import { StlError, stlKindOfFile, turnStl } from './stl.ts';
 import { createSlicingStore, type SlicingRecord, type StoredResult, type StoredWarning } from './store.ts';
 import {
   clearOutput,
@@ -115,12 +116,14 @@ import {
   MODEL_FILE,
   openSlicedFile,
   ORCA_BED_TYPES,
+  otherModelFile,
   PROJECT_FILE,
   readOutputText,
   readRunNotes,
   removeWorkFolder,
   RESULT_FILE,
   SOURCE_FILE,
+  TURNED_FILE,
   workFolderIds,
   writeInput,
   type SlicerJob,
@@ -266,6 +269,21 @@ export function wholeSets(names: readonly string[], each: number): number {
   return counts.size === each ? Math.min(...counts.values()) : all;
 }
 
+/**
+ * Whether a result has exactly the pieces asked for of several STLs, by the names OrcaSlicer gives them: the model's
+ * file, for a copy with a number (`model-2.stl_1`).
+ */
+export function hasPieces(names: readonly string[], asked: ReadonlyMap<string, number>): boolean {
+  const left = new Map(asked);
+  for (const name of names) {
+    const model = left.has(name) ? name : name.replace(/_\d+$/, '');
+    const count = left.get(model) ?? 0;
+    if (count === 0) return false;
+    left.set(model, count - 1);
+  }
+  return [...left.values()].every((count) => count === 0);
+}
+
 /** A filament as the API and the channel name it. */
 export function sourceOf(choice: SlicingFilamentChoice): SlicingFilamentSource {
   if (choice.kind === 'slot') return choice;
@@ -287,6 +305,8 @@ export type BeginSlicing = {
   orient: boolean;
   /** How often the model or the plate lies on the bed. Left out: once. */
   copies?: number;
+  /** Further STLs of the request on the same plate. */
+  others?: readonly { file_id: number; copies: number }[];
   replacesJobId?: number | null;
   origin: SlicingOrigin;
   /** The app's id of a slicing through the app. */
@@ -306,6 +326,7 @@ export type SlicingCatalog = {
   model_formats: string[];
   max_filaments: number;
   max_copies: number;
+  max_models: number;
   mock: boolean;
   profiles: {
     id: string;
@@ -490,10 +511,14 @@ export function parseStatistics(text: string): PlateStatistics {
   };
 }
 
-/** The name of the job's file: the model's, with the plate of a project with several and the ending of a sliced file. */
-function slicedName(model: string | null, plate: number | null): string {
+/**
+ * The name of the job's file: the model's, with the plate of a project with several or the number of further models, and
+ * the ending of a sliced file.
+ */
+function slicedName(model: string | null, plate: number | null, others: number): string {
   const base = (model ?? '').replace(/(?:\.stl)?\.3mf$|\.stl$/i, '').trim();
-  return `${base === '' ? 'model' : base}${plate === null ? '' : ` - plate ${plate}`}.gcode.3mf`;
+  const more = others > 0 ? ` and ${others} more` : plate === null ? '' : ` - plate ${plate}`;
+  return `${base === '' ? 'model' : base}${more}.gcode.3mf`;
 }
 
 export function createSlicingService(options: SlicingServiceOptions): SlicingService {
@@ -631,13 +656,19 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
    * OrcaSlicer's word on a run. It knows the model by the name the bridge gave its copy (`model.stl`); a person
    * knows it by the name of the file they uploaded, so that name stands in what OrcaSlicer says.
    */
-  async function readResult(folder: WorkFolder, filename: string | null): Promise<SlicerResult | null> {
+  async function readResult(
+    folder: WorkFolder,
+    { filename, params }: SlicingRecord,
+  ): Promise<SlicerResult | null> {
     const text = await readOutputText(folder, RESULT_FILE, MAX_RESULT_BYTES);
     const result = text === null ? null : parseSlicerResult(text);
     if (!result || !filename) return result;
-    const own = filename.toLowerCase().endsWith('.3mf') ? PROJECT_FILE : MODEL_FILE;
-    if (filename === own) return result;
-    const named = (said: string) => said.replaceAll(own, filename);
+    const names = new Map([[filename.toLowerCase().endsWith('.3mf') ? PROJECT_FILE : MODEL_FILE, filename]]);
+    for (const [index, other] of (params.others ?? []).entries())
+      if (other.filename) names.set(otherModelFile(index), other.filename);
+    // In one go: a name that was put in is not looked at again.
+    const named = (said: string) =>
+      said.replace(/\bmodel(?:-\d+)?\.(?:stl|3mf)/g, (own) => names.get(own) ?? own);
     return {
       ...result,
       errorText: result.errorText === null ? null : named(result.errorText),
@@ -733,7 +764,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
   ): Promise<{ failure: SlicingFailure | null; result: SlicerResult | null }> {
     const exit = await runner.run(record.id, { signal });
     if (signal.aborted) throw new Failed('interrupted');
-    const result = await readResult(folder, record.filename);
+    const result = await readResult(folder, record);
     const notes = await readRunNotes(folder);
     const failure = failureOf(exit, result, notes.ended);
     // Where OrcaSlicer said nothing, the server's wrapper may have: why it refused the job.
@@ -752,34 +783,68 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       // --- fetching -------------------------------------------------------------------------------------------
       if (!models) throw new Failed('app_unreachable');
       const listed = await models.listRequestFiles(record.requestId, { signal });
-      const file = listed.find((entry) => entry.id === record.fileId);
-      if (!file) throw new Failed('model_not_found');
-      record = save(record, { filename: file.filename, totalBytes: file.size, fetchedBytes: 0 });
-      const extension = file.filename.split('.').pop()?.toLowerCase() ?? '';
+      const fileOf = (id: number) => {
+        const found = listed.find((entry) => entry.id === id);
+        if (!found) throw new Failed('model_not_found');
+        return found;
+      };
+      const file = fileOf(record.fileId);
+      const others = (record.params.others ?? []).map((other) => ({ ...other, file: fileOf(other.file_id) }));
+      const totalBytes = others.reduce((all, other) => all + other.file.size, file.size);
+      record = save(record, {
+        filename: file.filename,
+        totalBytes,
+        fetchedBytes: 0,
+        ...(others.length > 0
+          ? {
+              params: {
+                ...record.params,
+                others: others.map(({ file: { filename }, ...other }) => ({ ...other, filename })),
+              },
+            }
+          : {}),
+      });
+      const extensionOf = (name: string) => name.split('.').pop()?.toLowerCase() ?? '';
+      const extension = extensionOf(file.filename);
       if (!(SLICING_MODEL_FORMATS as readonly string[]).includes(extension))
         throw new Failed('model_not_stl');
-      if (file.size > SLICING_MAX_MODEL_BYTES) throw new Failed('model_too_large');
       const isProject = extension === '3mf';
+      // OrcaSlicer reads one project alone, and a colour of it could not be told from an STL's.
+      if (
+        others.length > 0 &&
+        (isProject || others.some((other) => extensionOf(other.file.filename) !== 'stl'))
+      )
+        throw new Failed('project_unsupported', 'several models in one print have to be STL files');
+      if (totalBytes > SLICING_MAX_MODEL_BYTES) throw new Failed('model_too_large');
 
       const folder = await createWorkFolder(slicer.workDir, record.id);
       const model = isProject ? join(folder.root, SOURCE_FILE) : join(folder.in, MODEL_FILE);
       let told = 0;
-      const { bytes } = await models.downloadRequestFile(record.requestId, record.fileId, model, {
-        maxBytes: SLICING_MAX_MODEL_BYTES,
-        signal,
-        onProgress: (fetched) => {
-          const at = now().getTime();
-          if (at - told < PROGRESS_INTERVAL_MS) return;
-          told = at;
-          record = save(record, { fetchedBytes: fetched });
-        },
-      });
-      stopped();
-      record = save(record, { fetchedBytes: bytes, totalBytes: bytes });
+      let fetchedBytes = 0;
+      const stls = others.map((_, index) => join(folder.in, otherModelFile(index)));
+      for (const [index, path] of [model, ...stls].entries()) {
+        const before = fetchedBytes;
+        const id = index === 0 ? record.fileId : others[index - 1]!.file_id;
+        const { bytes } = await models.downloadRequestFile(record.requestId, id, path, {
+          maxBytes: SLICING_MAX_MODEL_BYTES - before,
+          signal,
+          onProgress: (fetched) => {
+            const at = now().getTime();
+            if (at - told < PROGRESS_INTERVAL_MS) return;
+            told = at;
+            record = save(record, { fetchedBytes: before + fetched });
+          },
+        });
+        stopped();
+        fetchedBytes += bytes;
+      }
+      record = save(record, { fetchedBytes, totalBytes: fetchedBytes });
 
       let filaments = plan.filaments;
       let copy: CopyResult | null = null;
       const copies = record.params.copies ?? 1;
+      /** Everything on the plate, a project's plate as one. */
+      const pieces = others.reduce((all, other) => all + other.copies, copies);
       if (isProject) {
         const { rotate, orient } = record.params;
         copy = await copyProject(
@@ -806,7 +871,17 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       } else {
         if (record.plate !== null && record.plate !== 1) throw new Failed('plate_unknown_in_project');
         if (filaments.length > 1) throw new Failed('project_unsupported', 'an STL has one colour');
-        if ((await stlKindOfFile(model)) === null) throw new Failed('model_invalid');
+        for (const [index, path] of [model, ...stls].entries()) {
+          if ((await stlKindOfFile(path)) !== null) continue;
+          throw new Failed('model_invalid', index === 0 ? null : others[index - 1]!.file.filename);
+        }
+        // OrcaSlicer would turn all models of the plate alike: the one that is turned gets it into its file.
+        const { rotate } = record.params;
+        if (others.length > 0 && (rotate.x !== 0 || rotate.y !== 0 || rotate.z !== 0)) {
+          const turned = join(folder.root, TURNED_FILE);
+          await turnStl(model, turned, rotate, { signal });
+          await rename(turned, model);
+        }
         if (record.plate !== null) record = save(record, { plate: null });
       }
       stopped();
@@ -837,14 +912,15 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
               arrange: copy.arrange,
             }
           : { filament: FILAMENT_FILE }),
-        // The copy of a project is turned already.
-        rotate: copy ? { x: 0, y: 0, z: 0 } : record.params.rotate,
+        // The copy of a project is turned already, and so is an STL that shares the plate.
+        rotate: copy || others.length > 0 ? { x: 0, y: 0, z: 0 } : record.params.rotate,
         orient: record.params.orient,
         bed_type: ORCA_BED_TYPES[record.params.plateType],
         thumbnails: true,
         // OrcaSlicer places several copies, whatever the author's arrangement. For one the key is left out, which a
         // wrapper from before it would refuse.
-        ...(copies > 1 ? { arrange: true, copies } : {}),
+        ...(pieces > 1 ? { arrange: true, copies } : {}),
+        ...(others.length > 0 ? { others: others.map((other) => other.copies) } : {}),
         ...(!copy && only.filament.colorHex ? { filament_colour: only.filament.colorHex } : {}),
       };
       await writeInput(folder, JOB_FILE, job);
@@ -933,7 +1009,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           tell({ code: 'filament_preset_unverified', detail: choice.preset });
       }
       // No room for the copies beside the prime tower, or one of them in its way: how many would fit is not known.
-      if (copies > 1 && (failure?.exitCode === NO_ROOM || failure?.exitCode === PATH_CONFLICT))
+      if (pieces > 1 && (failure?.exitCode === NO_ROOM || failure?.exitCode === PATH_CONFLICT))
         failure = { ...failure, code: 'copies_do_not_fit', detail: null };
       if (failure) throw new Failed(failure);
       if (copy?.setDown) warnings.push({ code: 'objects_set_down', detail: null });
@@ -977,7 +1053,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         const severalPlates = copy !== null && copy.plates > 1;
         const saved = await files.saveNodeUpload(
           source,
-          slicedName(record.filename, severalPlates ? record.plate : null),
+          slicedName(record.filename, severalPlates ? record.plate : null, others.length),
         );
         const replacesJobId = record.params.replacesJobId ?? null;
         queued = await queueSavedThreeMf({
@@ -995,13 +1071,23 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
             const names = (job.metadata?.objects ?? []).map((object) => object.name);
             const objects = names.length;
             const each = copy?.printed ?? 1;
-            if (copies > 1 && objects < copies * each) {
+            if (copies > 1 && others.length === 0 && objects < copies * each) {
               const fit = wholeSets(names, each);
               throw new Failed('copies_do_not_fit', fit === 0 ? null : `${fit} of ${copies}`);
             }
             // More pieces than asked for are as wrong as fewer.
-            if (copies > 1 && objects > copies * each)
+            if (copies > 1 && others.length === 0 && objects > copies * each)
               throw new Failed('result_invalid', `${objects} objects instead of ${copies * each}`);
+            if (others.length > 0) {
+              if (objects < pieces) throw new Failed('copies_do_not_fit', `${objects} of ${pieces} pieces`);
+              // As many as asked for, but of the right ones? Too many of one would hide that another is missing.
+              const asked = new Map([
+                [MODEL_FILE, copies],
+                ...others.map((other, index) => [otherModelFile(index), other.copies] as const),
+              ]);
+              if (!hasPieces(names, asked))
+                throw new Failed('result_invalid', 'not as many of each model as asked for');
+            }
             if (copy) {
               if (objects < copy.printed)
                 throw new Failed('does_not_fit', `${objects} of ${copy.printed} objects sliced`);
@@ -1183,11 +1269,13 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
               ? error
               : error instanceof ProjectError
                 ? new Failed(error.code, error.detail)
-                : error instanceof AppRequestError
-                  ? appFailure(error)
-                  : error instanceof AppDownloadTooLargeError
-                    ? new Failed('model_too_large')
-                    : null;
+                : error instanceof StlError
+                  ? new Failed('model_invalid')
+                  : error instanceof AppRequestError
+                    ? appFailure(error)
+                    : error instanceof AppDownloadTooLargeError
+                      ? new Failed('model_too_large')
+                      : null;
         const failure = failed?.failure ?? { code: 'internal' as const, detail: null, exitCode: null };
         if (failed) {
           log.warn('A slicing failed', {
@@ -1341,6 +1429,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
       model_formats: [...SLICING_MODEL_FORMATS],
       max_filaments: maxFilaments(),
       max_copies: SLICING_MAX_COPIES,
+      max_models: SLICING_MAX_MODELS,
       mock: slicer.kind === 'mock',
     };
   }
@@ -1478,6 +1567,9 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
           rotate: input.orient ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0, z: 0, ...input.rotate },
           orient: input.orient,
           copies: input.copies ?? 1,
+          ...(input.others?.length
+            ? { others: input.others.map((other) => ({ ...other, filename: null })) }
+            : {}),
           plateType,
           replacesJobId,
           ...(input.byAdmin ? { byAdmin: true } : {}),
@@ -1508,6 +1600,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         machine_preset: machine.name,
         plate: record.plate,
         copies: record.params.copies,
+        ...(record.params.others ? { others: record.params.others.length } : {}),
         filaments: filaments.length,
         filament_preset: record.params.filament?.preset,
         preset_source: record.params.filament?.preset_source,
@@ -1564,6 +1657,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         rotate: input.rotate,
         orient: input.orient,
         copies: input.copies ?? 1,
+        others: input.others ?? [],
         replacesJobId: input.replaces_job_id ?? null,
         origin: 'admin',
       });
@@ -1605,6 +1699,7 @@ export function createSlicingService(options: SlicingServiceOptions): SlicingSer
         model_formats: list.model_formats,
         max_filaments: list.max_filaments,
         max_copies: list.max_copies,
+        max_models: list.max_models,
         mock: list.mock,
         profiles:
           reason === null

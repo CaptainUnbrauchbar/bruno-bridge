@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { boxStl, turnStl } from '../../src/services/slicing/stl.ts';
 import { EXAMPLE_PROJECTS } from '../../src/shared/example-projects.ts';
 import { writeLargeProject } from './large.mjs';
 
@@ -41,6 +42,26 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SSH = ['-o', 'BatchMode=yes', target];
 const ssh = (command, options) => execFileSync('ssh', [...SSH, command], { encoding: 'utf8', ...options });
 
+/** A corner of a box: three legs of different length, as an ASCII STL. */
+function wedgeStl([x, y, z]) {
+  const corners = [
+    [0, 0, 0],
+    [x, 0, 0],
+    [0, y, 0],
+    [0, 0, z],
+  ];
+  const facets = [
+    [0, 2, 1],
+    [0, 1, 3],
+    [0, 3, 2],
+    [1, 2, 3],
+  ].map(
+    (facet) =>
+      `facet normal 0 0 0\nouter loop\n${facet.map((corner) => `vertex ${corners[corner].join(' ')}`).join('\n')}\nendloop\nendfacet`,
+  );
+  return `solid a wedge\n${facets.join('\n')}\nendsolid a wedge\n`;
+}
+
 const folder = mkdtempSync(join(tmpdir(), 'bruno-slicer-trial-'));
 let there = null;
 let code = 1;
@@ -52,6 +73,15 @@ try {
   const large = join(folder, 'projects', 'large.3mf');
   const triangles = await writeLargeProject(large, Number(args.triangles));
   console.log(`large.3mf: ${triangles} triangles, ${(statSync(large).size / 1e6).toFixed(1)} MB`);
+
+  // Several STLs on one plate, and a wedge with no two sides alike, whose copy the bridge has turned: `server.py` has
+  // OrcaSlicer turn the other one and compares.
+  const stls = join(folder, 'stls');
+  mkdirSync(stls);
+  writeFileSync(join(stls, 'bar.stl'), boxStl([40, 30, 10]));
+  writeFileSync(join(stls, 'block.stl'), boxStl([60, 60, 20]));
+  writeFileSync(join(stls, 'wedge.stl'), wedgeStl([70, 45, 25]));
+  await turnStl(join(stls, 'wedge.stl'), join(stls, 'wedge-turned.stl'), { x: 90, y: -90, z: 30 });
 
   copyFileSync(
     join(root, 'deploy', 'ansible', 'roles', 'orcaslicer', 'files', 'slice'),

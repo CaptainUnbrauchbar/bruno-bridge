@@ -9,8 +9,9 @@
 // parts: a filament per colour, a change of the filament per colour and layer, a prime tower and the purged grams. A
 // colour it was given no filament for it prints in the first one without a word, as OrcaSlicer does.
 //
-// Several copies (`copies`) it lays in rows, a project's objects each on their own, as many as fit; what does not fit it
-// leaves out without a word, too. Of an object with several places it copies all of them once for each, as 2.5.4 does.
+// Several copies (`copies`) and several STLs (`others`) it lays in rows, a project's objects each on their own, as many as
+// fit; what does not fit it leaves out without a word, too. Of an object with several places it copies all of them once
+// for each, as 2.5.4 does.
 //
 // It refuses and fails as the real one does, so that those paths can be tried:
 //   - a `job.json` it cannot read or with a key it does not know, a model of another name than the two, a preset file it
@@ -44,13 +45,14 @@ import {
   JOB_FILE,
   MODEL_FILE,
   ORCA_BED_TYPES,
+  otherModelFile,
   PROJECT_FILE,
   RUN_LOG_FILE,
   workFolder,
   type SlicerJob,
 } from '../../services/slicing/workdir.ts';
 import { normalizePlateType } from '../../shared/plate.ts';
-import { SLICING_MAX_COPIES } from '../../shared/slicing.ts';
+import { SLICING_MAX_COPIES, SLICING_MAX_MODELS } from '../../shared/slicing.ts';
 import type { SlicerRunner } from './command.ts';
 import { plainPng, zipArchive } from './zip.ts';
 
@@ -419,6 +421,7 @@ const JOB_KEYS = new Set([
   'filament_colours',
   'arrange',
   'copies',
+  'others',
 ]);
 
 /**
@@ -443,6 +446,7 @@ function jobOf(value: Record<string, unknown> | null): SlicerJob | string {
   const { model, machine, process, filament, filaments, filament_colours: colours } = value;
   const arrange = value.arrange ?? true;
   const copies = value.copies ?? 1;
+  const others = value.others ?? [];
   const rotate = value.rotate ?? { x: 0, y: 0, z: 0 };
   const orient = value.orient ?? false;
   const bedType = value.bed_type ?? 'Textured PEI Plate';
@@ -481,9 +485,18 @@ function jobOf(value: Record<string, unknown> | null): SlicerJob | string {
   ) {
     return 'job.json has a value of the wrong kind';
   }
-  if (typeof copies !== 'number' || !Number.isInteger(copies) || copies < 1 || copies > SLICING_MAX_COPIES)
-    return `job.json: copies must be a whole number from 1 to ${SLICING_MAX_COPIES}`;
-  if (copies > 1 && !arrange) return 'job.json: several copies are always arranged';
+  const isCount = (count: unknown): count is number =>
+    typeof count === 'number' && Number.isInteger(count) && count >= 1 && count <= SLICING_MAX_COPIES;
+  if (!isCount(copies)) return `job.json: copies must be a whole number from 1 to ${SLICING_MAX_COPIES}`;
+  if (!Array.isArray(others) || others.length >= SLICING_MAX_MODELS || !others.every(isCount))
+    return `job.json: others must be a list of at most ${SLICING_MAX_MODELS - 1} whole numbers`;
+  if (others.length > 0 && model !== MODEL_FILE) return 'job.json: others are only for an STL';
+  if (others.length > 0 && [rotate.x, rotate.y, rotate.z].some((angle) => angle !== 0))
+    return 'job.json: with others there is no rotate, which would turn every model';
+  const pieces = others.reduce((all, count) => all + count, copies);
+  if (pieces > SLICING_MAX_COPIES)
+    return `job.json: more than ${SLICING_MAX_COPIES} copies of all models together`;
+  if (pieces > 1 && !arrange) return 'job.json: several copies are always arranged';
   return {
     model,
     machine: machine as string,
@@ -493,6 +506,7 @@ function jobOf(value: Record<string, unknown> | null): SlicerJob | string {
       : { filaments: list as string[], filament_colours: colours as string[] }),
     arrange,
     copies,
+    others,
     rotate: { x: rotate.x as number, y: rotate.y as number, z: rotate.z as number },
     orient,
     bed_type: bedType,
@@ -640,14 +654,19 @@ export function createMockSlicer(options: MockSlicerOptions): MockSlicer {
       }
     }
 
-    let model: Buffer;
-    try {
-      model = await readFile(join(folder.in, job.model));
-    } catch {
-      return refuse(`model not found: ${job.model}`);
+    const counts = [job.copies ?? 1, ...(job.others ?? [])];
+    const models: { name: string; bytes: Buffer }[] = [];
+    for (const [index] of counts.entries()) {
+      const name = index === 0 ? job.model : otherModelFile(index - 1);
+      try {
+        models.push({ name, bytes: await readFile(join(folder.in, name)) });
+      } catch {
+        return refuse(`model not found: ${name}`);
+      }
     }
+    const model = models[0]!.bytes;
     const isProject = job.model === PROJECT_FILE;
-    const directives = isProject ? '' : stlHeaderText(model);
+    const directives = isProject ? '' : models.map(({ bytes }) => stlHeaderText(bytes)).join(' ');
     const delay = Number(/mock:delay=(\d+)/.exec(directives)?.[1] ?? delayMs);
     await wait(delay, signal);
     if (signal.aborted) return 143;
@@ -685,7 +704,8 @@ export function createMockSlicer(options: MockSlicerOptions): MockSlicer {
         )
       : null;
     const box = isProject ? plate && plateBox(plate) : stlBounds(model);
-    if (!box) return fail(-6);
+    const otherBoxes = models.slice(1).map(({ bytes }) => stlBounds(bytes));
+    if (!box || otherBoxes.includes(null)) return fail(-6);
 
     const inheritedBy = (values: Record<string, unknown>) =>
       typeof values.inherits === 'string' ? values.inherits : null;
@@ -711,10 +731,13 @@ export function createMockSlicer(options: MockSlicerOptions): MockSlicer {
     const height = Number(first(setting('layer_height')) ?? /^(\d+(?:\.\d+)?)\s*mm/.exec(name)?.[1] ?? 0.2);
     const supports = ['1', 'true'].includes(String(first(setting('enable_support')) ?? '0').toLowerCase());
 
-    let size = turnedSize(box, job.orient ? { x: 0, y: 0, z: 0 } : job.rotate);
-    // "Auto-orient": the flattest way round.
-    if (job.orient) size = [...size].sort((a, b) => b - a) as [number, number, number];
-    if (size[0] > 256 || size[1] > 256 || size[2] > 256) return fail(-50);
+    const sizeOf = (of: Box) => {
+      const size = turnedSize(of, job.orient ? { x: 0, y: 0, z: 0 } : job.rotate);
+      // "Auto-orient": the flattest way round.
+      return job.orient ? (size.sort((a, b) => b - a) as [number, number, number]) : size;
+    };
+    const sizes = [box, ...otherBoxes].map((of) => sizeOf(of!));
+    if (sizes.flat().some((length) => length > 256)) return fail(-50);
 
     const colours = job.filament_colours ?? [job.filament_colour ?? '#FFFFFF'];
     const given = filaments.map((values, index) => {
@@ -733,20 +756,28 @@ export function createMockSlicer(options: MockSlicerOptions): MockSlicer {
       diameter: (machineChain && machineDiameter(machineChain)) ?? 0.4,
       flow: (machineChain && machineFlow(machineChain)) ?? 'standard',
     };
-    const printed = size.map((value) => Math.max(value, 0.4)) as [number, number, number];
+    const boxes = sizes.map((size) => size.map((value) => Math.max(value, 0.4)) as [number, number, number]);
+    // The room each of them is given: that of the largest.
+    const printed = [0, 1, 2].map((axis) => Math.max(...boxes.map((size) => size[axis]!))) as [
+      number,
+      number,
+      number,
+    ];
     const copies = job.copies ?? 1;
-    const one =
-      plate && plate.shown.concat(plate.colours).some((colour) => colour > 1) && !job.orient
-        ? printsOf(plate, given.length)
-        : [{ filament: 1, boxes: [wholeBox(printed)] }];
+    const inColours =
+      plate !== null && plate.shown.concat(plate.colours).some((colour) => colour > 1) && !job.orient;
     // OrcaSlicer arranges the objects of a plate on their own, here in rows with room for the largest.
     const apart = plate !== null && plate.placed.length > 1 && copies > 1;
     const pieces = apart
       ? piecesOf(plate, given.length, copies)
-      : Array.from({ length: copies }, (_, index) => ({
-          name: `object 1${index ? `_${index}` : ''}`,
-          prints: one,
-        }));
+      : counts.flatMap((count, index) =>
+          Array.from({ length: count }, (_, copy) => ({
+            name: `${isProject ? 'object 1' : models[index]!.name}${copy ? `_${copy}` : ''}`,
+            prints: inColours
+              ? printsOf(plate, given.length)
+              : [{ filament: 1, boxes: [wholeBox(boxes[index]!)] }],
+          })),
+        );
     const sides = (axis: 0 | 1) =>
       apart ? Math.max(...plate.placed.map(({ box }) => box.max[axis]! - box.min[axis]!)) : printed[axis];
     const { offsets, width, depth } = copiesOnBed(sides(0), sides(1), pieces.length);

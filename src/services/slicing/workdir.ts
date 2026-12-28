@@ -1,6 +1,7 @@
 // The work folder of a slicing (AP-60), `<SLICER_WORK_DIR>/<id>/`: the only thing the bridge and the slicer share.
 //
 //   in/model.stl       the model, fetched from the app – or in/model.3mf, the clean copy of a project (`project/`)
+//   in/model-2.stl, …  the further STLs on the same plate, each with its count in `others` of the job
 //   in/job.json        what to slice with (`SlicerJob`); the slicer refuses a key it does not know
 //   in/filament.json   the spool's own filament preset; for a project in/filament-1.json, -2.json, … per filament
 //   project.3mf        a stranger's project while its clean copy is written: never in `in/`, gone before the slicer runs
@@ -62,13 +63,19 @@ export type SlicerJob = {
   arrange?: boolean;
   /** How often the model or the plate lies on the bed, arranged by OrcaSlicer. Left out: once. */
   copies?: number;
+  /** How often each further STL lies there: `in/model-2.stl`, `in/model-3.stl`, … Never together with a turn. */
+  others?: number[];
 };
 
 export const MODEL_FILE = 'model.stl';
+/** A further STL of the job, by its place in `others`. */
+export const otherModelFile = (index: number) => `model-${index + 2}.stl`;
 /** The clean copy of a 3MF project (`project/copy.ts`). */
 export const PROJECT_FILE = 'model.3mf';
 /** The project as the app has it, beside `in/`, while its copy is written. */
 export const SOURCE_FILE = 'project.3mf';
+/** The turned copy of an STL, beside `in/`, until it takes the place of the model. */
+export const TURNED_FILE = 'turned.stl';
 export const JOB_FILE = 'job.json';
 export const FILAMENT_FILE = 'filament.json';
 export const filamentFile = (number: number) => `filament-${number}.json`;

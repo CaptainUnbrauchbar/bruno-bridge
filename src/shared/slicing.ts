@@ -22,6 +22,8 @@ export const SLICING_MAX_COLOUR = 64;
 export const SLICING_MAX_PLATE = 1000;
 /** How often a model may lie on the bed in one slicing; the server's wrapper takes no more either. */
 export const SLICING_MAX_COPIES = 100;
+/** How many different STLs one slicing may put on the plate; all their copies together are at most the number above. */
+export const SLICING_MAX_MODELS = 16;
 /** Filaments per print where the slots are not known yet: one AMS. */
 export const SLICING_DEFAULT_FILAMENTS = 4;
 /** The id of a slicing, also the name of its work folder: a lower-case UUID. */
@@ -228,6 +230,16 @@ export const SlicingProfileListSchema = z
           'Absent (an older bridge, which ignores `copies`): 1',
         example: SLICING_MAX_COPIES,
       }),
+    max_models: z
+      .number()
+      .int()
+      .min(1)
+      .meta({
+        description:
+          'How many different STLs of a request one slicing puts on the plate at most: the model of the start and its ' +
+          '`others`. Absent (an older bridge, which ignores `others`): 1',
+        example: SLICING_MAX_MODELS,
+      }),
     mock: z.boolean().meta({
       description: 'A stand-in slices, not OrcaSlicer (a bridge with mock hardware): the results are made up',
     }),
@@ -278,6 +290,27 @@ export type SlicingFilamentChoice = z.infer<typeof SlicingFilamentChoiceSchema>;
 const colourNumber = () => z.number().int().min(1).max(SLICING_MAX_COLOUR);
 export const coloursOnce = (list: readonly { colour: number }[]) =>
   new Set(list.map((entry) => entry.colour)).size === list.length;
+
+/** Another STL of the same request on the same plate. */
+const other = () =>
+  z.object({
+    file_id: z.number().int().positive(),
+    copies: z.number().int().min(1).max(SLICING_MAX_COPIES),
+  });
+/** The `others` of a start, over the API and over the channel: no model twice, and no more pieces than for one. */
+export const othersFit = (start: {
+  file_id: number;
+  copies?: number | null | undefined;
+  others?: readonly { file_id: number; copies: number }[] | null | undefined;
+}): boolean => {
+  const others = start.others ?? [];
+  return (
+    new Set([start.file_id, ...others.map((entry) => entry.file_id)]).size === others.length + 1 &&
+    (others.length === 0 ||
+      others.reduce((all, entry) => all + entry.copies, start.copies ?? 1) <= SLICING_MAX_COPIES)
+  );
+};
+export const SlicingOthersSchema = z.array(other()).max(SLICING_MAX_MODELS - 1);
 
 export const StartSlicingBodySchema = z
   .object({
@@ -343,6 +376,15 @@ export const StartSlicingBodySchema = z
           '(`copies_do_not_fit`) and says how many do: never fewer without a word. Absent: 1',
         example: 4,
       }),
+    others: SlicingOthersSchema.optional().meta({
+      description:
+        'Further STLs of the same request on the same plate, each `copies` times: one job with all of them, in the ' +
+        'same filament and profile, arranged by OrcaSlicer. Only beside an STL (`project_unsupported` otherwise), each ' +
+        'file once, at most `max_models` with the one of `file_id` and at most `max_copies` pieces in all. `rotate` ' +
+        'turns the model of `file_id` alone, the others lie as their files have them; `orient` lays all of them down. ' +
+        'The job counts as the result of `file_id`',
+      example: [{ file_id: 12, copies: 2 }],
+    }),
     replaces_job_id: z
       .number()
       .int()
@@ -364,6 +406,7 @@ export const StartSlicingBodySchema = z
       }),
   })
   .refine((body) => (body.target === undefined) !== (body.filaments === undefined), { path: ['filaments'] })
+  .refine(othersFit, { path: ['others'] })
   .meta({ id: 'StartSlicingRequest' });
 export type StartSlicingBody = z.infer<typeof StartSlicingBodySchema>;
 
@@ -455,7 +498,7 @@ export const SlicingErrorSchema = z
         'preset; `settings_refused`: OrcaSlicer refused the settings; `filament_plate_mismatch`: the filament is ' +
         'not meant for the plate on the bed; `does_not_fit`: nothing of the model lies on the plate, or it ' +
         'reaches over its edge; `copies_do_not_fit`: not all of the `copies` fit on the plate (`detail` `4 of 6`: ' +
-        'four do; `null`: not known how many); `too_complex`: memory, triangle count or OrcaSlicer’s own time limit; `timeout`; ' +
+        'four do; with `others` `18 of 50 pieces`; `null`: not known how many); `too_complex`: memory, triangle count or OrcaSlicer’s own time limit; `timeout`; ' +
         '`slicer_busy`; `slicer_unavailable`: the server could not run the slicer; `slicing_failed`: any other ' +
         'error of OrcaSlicer; `result_invalid`: the result is missing or cannot be read; `interrupted`: the ' +
         'bridge was restarted, or the slicer was stopped on the server; `internal`. Only for a slicing started ' +
@@ -635,6 +678,19 @@ export const SlicingSchema = z
       description:
         'How often the model, or the plate of a project, lies on the bed. Time and grams are those of all of them',
     }),
+    others: z
+      .array(
+        z.object({
+          file_id: z.number().int().positive(),
+          filename: z.string().nullable(),
+          copies: z.number().int().min(1),
+        }),
+      )
+      .meta({
+        description:
+          'The further STLs on the same plate (`others` of the start), with their names once the bridge has asked for ' +
+          'them. Time and grams are those of everything on the plate',
+      }),
     replaces_job_id: z
       .number()
       .int()

@@ -316,6 +316,22 @@ describe('slicing through the app', () => {
     expect(error!.message.de).toContain(`Nur ${fit} von 100`);
   });
 
+  it('slices several STLs on one plate as the app asks for, and takes no start that names one twice', async () => {
+    start(ID_A, { copies: 2, others: [{ file_id: 2, copies: 3 }] });
+    await until(() => endedOf(ID_A) !== undefined, 'the end');
+    expect(endedOf(ID_A)!.status).toBe('done');
+    expect(service.findByAppId(ID_A)!.params).toMatchObject({
+      copies: 2,
+      others: [{ file_id: 2, filename: 'tower.stl', copies: 3 }],
+    });
+    expect(queue.job(endedOf(ID_A)!.job_id!).objects).toHaveLength(5);
+
+    // `null` is what the app sends for none.
+    start(ID_B, { others: null });
+    await until(() => endedOf(ID_B) !== undefined, 'the end of the other');
+    expect(service.findByAppId(ID_B)!.params).not.toHaveProperty('others');
+  });
+
   it('answers a repeated start with its state and starts nothing new', async () => {
     start(ID_A);
     await until(() => endedOf(ID_A) !== undefined, 'the end');

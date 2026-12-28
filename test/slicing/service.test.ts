@@ -36,6 +36,7 @@ import {
 } from '../../src/services/slicing/preview.ts';
 import {
   createSlicingService,
+  hasPieces,
   parseStatistics,
   SLICINGS_KEPT,
   type SlicingService,
@@ -43,7 +44,7 @@ import {
   wholeSets,
 } from '../../src/services/slicing/service.ts';
 import { serializeSlicing } from '../../src/services/slicing/serialize.ts';
-import { boxStl } from '../../src/services/slicing/stl.ts';
+import { boxStl, stlBounds } from '../../src/services/slicing/stl.ts';
 import type { SlicingRecord } from '../../src/services/slicing/store.ts';
 import {
   SLICING_MAX_MODEL_BYTES,
@@ -232,7 +233,7 @@ job = wrapper.parse_job(open(sys.argv[2], "rb").read())
 for path in wrapper.selected_presets(job, "filament"):
     wrapper.check_preset(open(sys.argv[3] + "/" + path, "rb").read(), "filament", path)
 presets = {kind: ["/d/" + kind + "/" + path for path in wrapper.selected_presets(job, kind)] for kind in wrapper.PRESET_TYPES}
-argv = wrapper.orca_argv(job, "AppRun", "/d", "/o", "/d/input/" + job["model"], presets)
+argv = wrapper.orca_argv(job, "AppRun", "/d", "/o", ["/d/input/" + name for name in wrapper.model_files(job)], presets)
 print(json.dumps({"job": job, "argv": argv}))
 `;
 
@@ -434,6 +435,7 @@ describe('a slicing', () => {
         filament_colours: null,
         arrange: true,
         copies: 1,
+        others: [],
         rotate: { x: 90, y: -45.5, z: 0 },
         orient: false,
         bed_type: 'Textured PEI Plate',
@@ -446,6 +448,19 @@ describe('a slicing', () => {
           '--filament-colour #FFFFFF --curr-bed-type Textured PEI Plate --slice 0',
       );
       expect(argv).toContain(`/d/machine/${SERVER_MACHINE}.json;/d/process/my own/My fine.json`);
+      expect(argv.at(-1)).toBe('/d/input/model.stl');
+
+      // Turned as well, which the wrapper would refuse for several models: the bridge has turned the first by then.
+      const several = await sliced({
+        rotate: { x: 90, y: 0, z: 0 },
+        copies: 2,
+        others: [{ file_id: 2, copies: 3 }],
+      });
+      expect(several.status).toBe('done');
+      expect(checked[1]).toMatchObject({ status: 0, stderr: '' });
+      const both = (JSON.parse(checked[1]!.stdout) as { argv: string[] }).argv;
+      expect(both.join(' ')).toContain('--clone-objects 2,3');
+      expect(both.slice(-2)).toEqual(['/d/input/model.stl', '/d/input/model-2.stl']);
     },
   );
 
@@ -466,6 +481,7 @@ describe('a slicing', () => {
     // One is written as before there were copies: a wrapper that does not know the key takes it.
     await sliced({ copies: 1 });
     expect(seen[2]!.job).not.toHaveProperty('copies');
+    expect(seen[2]!.job).not.toHaveProperty('others');
   });
 
   it('says one copy for a slicing from before it could be asked for', async () => {
@@ -710,6 +726,167 @@ describe('the nozzle in the printer', () => {
   });
 });
 
+describe('several STLs on one plate', () => {
+  /** What the slicer finds in `in/`: its job, and the box around each model. */
+  type Found = { job: Record<string, unknown>; boxes: Record<string, number[]> };
+  const looking = (found: Found[]): SlicerRunner => ({
+    stop: (id) => mock.stop(id),
+    async run(id, options) {
+      const input = join(dirs.slicer.workDir, id, 'in');
+      const stls = readdirSync(input).filter((name) => name.endsWith('.stl'));
+      found.push({
+        job: JSON.parse(readFileSync(join(input, 'job.json'), 'utf8')) as Record<string, unknown>,
+        boxes: Object.fromEntries(
+          stls.sort().map((name) => {
+            const { min, max } = stlBounds(readFileSync(join(input, name)))!;
+            return [name, max.map((value, axis) => Math.round(value - min[axis]!))];
+          }),
+        ),
+      });
+      return mock.run(id, options);
+    },
+  });
+
+  it('become one job with each as often as asked, under the name of the first', async () => {
+    const found: Found[] = [];
+    service = create({ runner: looking(found) });
+
+    const done = await sliced({ copies: 2, others: [{ file_id: 2, copies: 3 }] });
+
+    expect(found[0]!.job).toMatchObject({ model: 'model.stl', arrange: true, copies: 2, others: [3] });
+    expect(found[0]!.boxes).toEqual({ 'model.stl': [40, 30, 10], 'model-2.stl': [20, 20, 60] });
+    expect(done).toMatchObject({
+      status: 'done',
+      fileId: 1,
+      filename: 'box.stl',
+      params: { copies: 2, others: [{ file_id: 2, filename: 'tower.stl', copies: 3 }] },
+    });
+    // The bytes of both.
+    expect(done.totalBytes).toBe(2 * boxStl([1, 1, 1]).length);
+    expect(done.fetchedBytes).toBe(done.totalBytes);
+    const job = queue.job(done.jobId!);
+    expect(job).toMatchObject({ filename: 'box and 1 more.gcode.3mf', requestId: 12, sliced: { fileId: 1 } });
+    expect(job.objects).toHaveLength(5);
+    expect(serializeSlicing(done, API_MESSAGES.en, () => true)).toMatchObject({
+      copies: 2,
+      others: [{ file_id: 2, filename: 'tower.stl', copies: 3 }],
+    });
+  });
+
+  it('are arranged also when there is one of each', async () => {
+    const found: Found[] = [];
+    service = create({ runner: looking(found) });
+
+    expect(await sliced({ others: [{ file_id: 2, copies: 1 }] })).toMatchObject({ status: 'done' });
+    expect(found[0]!.job).toMatchObject({ arrange: true, copies: 1, others: [1] });
+  });
+
+  it('turn the first alone, in its file, as the slicer would turn all of them', async () => {
+    const found: Found[] = [];
+    service = create({ runner: looking(found) });
+
+    const done = await sliced({ rotate: { x: 90, y: 0, z: 0 }, others: [{ file_id: 2, copies: 1 }] });
+
+    expect(done).toMatchObject({ status: 'done', params: { rotate: { x: 90, y: 0, z: 0 } } });
+    expect(found[0]!.boxes).toEqual({ 'model.stl': [40, 10, 30], 'model-2.stl': [20, 20, 60] });
+    expect(found[0]!.job.rotate).toEqual({ x: 0, y: 0, z: 0 });
+  });
+
+  it('become no job when only some of them fit, and say how many', async () => {
+    const jobs = queue.jobs().length;
+    const done = await sliced({ copies: 50, others: [{ file_id: 2, copies: 50 }] });
+
+    expect(done).toMatchObject({ status: 'failed', jobId: null, error: { code: 'copies_do_not_fit' } });
+    const [, fit] = /^(\d+) of 100 pieces$/.exec(done.error!.detail!)!;
+    expect(serializeSlicing(done, API_MESSAGES.en, () => true).error!.message).toContain(
+      `Only ${fit} of the 100 pieces fit`,
+    );
+    expect(serializeSlicing(done, API_MESSAGES.de, () => true).error!.message).toContain(
+      `Nur ${fit} von 100 Teilen passen`,
+    );
+    expect(queue.jobs()).toHaveLength(jobs);
+  });
+
+  it('become no job when the slicer laid other ones than asked for', async () => {
+    // As many as asked for, but two of the first and one of the second.
+    service = create({
+      runner: {
+        stop: (id) => mock.stop(id),
+        run: (id, options) => {
+          const path = join(dirs.slicer.workDir, id, 'in', 'job.json');
+          const job = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+          writeFileSync(path, JSON.stringify({ ...job, copies: 2, others: [1] }));
+          return mock.run(id, options);
+        },
+      },
+    });
+
+    const done = await sliced({ copies: 1, others: [{ file_id: 2, copies: 2 }] });
+
+    expect(done).toMatchObject({ status: 'failed', jobId: null, error: { code: 'result_invalid' } });
+  });
+
+  it('counts the pieces of each model by the names of the objects', () => {
+    const asked = new Map([
+      ['model.stl', 2],
+      ['model-2.stl', 1],
+    ]);
+    expect(hasPieces(['model.stl', 'model.stl_1', 'model-2.stl'], asked)).toBe(true);
+    expect(hasPieces(['model.stl', 'model-2.stl', 'model-2.stl_1'], asked)).toBe(false);
+    expect(hasPieces(['model.stl', 'model.stl_1'], asked)).toBe(false);
+    expect(hasPieces(['model.stl', 'model.stl_1', 'model-2.stl', 'model-2.stl_1'], asked)).toBe(false);
+    expect(hasPieces(['model.stl', 'model.stl_1', 'other.stl'], asked)).toBe(false);
+  });
+
+  it.each([
+    ['a 3MF project beside an STL', { others: [{ file_id: 10, copies: 1 }] }, 'project_unsupported'],
+    ['a file the request does not have', { others: [{ file_id: 99, copies: 1 }] }, 'model_not_found'],
+  ])('is refused with %s, before anything is fetched', async (_name, input, code) => {
+    const done = await sliced(input);
+    expect(done).toMatchObject({ status: 'failed', jobId: null, error: { code } });
+    expect(done.fetchedBytes ?? 0).toBe(0);
+  });
+
+  it('name the model that is no STL, and hold all of them together to the limit', async () => {
+    app.setRequestFiles(12, [
+      { id: 1, filename: 'a.stl', data: boxStl([5, 5, 5]) },
+      { id: 2, filename: 'b.stl', data: Buffer.from('no model at all') },
+    ]);
+    expect(await sliced({ others: [{ file_id: 2, copies: 1 }] })).toMatchObject({
+      status: 'failed',
+      error: { code: 'model_invalid', detail: 'b.stl' },
+    });
+
+    const half = Math.ceil(SLICING_MAX_MODEL_BYTES / 2) + 1;
+    const list = models.listRequestFiles.bind(models);
+    models.listRequestFiles = async (...args) =>
+      (await list(...args)).map((file) => ({ ...file, size: half }));
+    expect(await sliced()).toMatchObject({ error: null });
+    expect(await sliced({ others: [{ file_id: 2, copies: 1 }] })).toMatchObject({
+      status: 'failed',
+      error: { code: 'model_too_large' },
+    });
+  });
+
+  it('are said by their own names in what OrcaSlicer says', async () => {
+    service = create({
+      runner: ending(
+        { kind: 'exited', code: 156 },
+        {
+          'result.json': JSON.stringify({
+            return_code: -100,
+            error_string: 'model-2.stl_1: One object has an empty first layer, not model.stl',
+          }),
+        },
+      ),
+    });
+
+    const done = await sliced({ others: [{ file_id: 2, copies: 1 }] });
+
+    expect(done.error!.detail).toContain('tower.stl_1: One object has an empty first layer, not box.stl');
+  });
+});
+
 describe('what is refused before a slicing begins', () => {
   it('is a second slicing while one is under way', async () => {
     app.setDownloadsHang(true);
@@ -804,6 +981,7 @@ describe('what is refused before a slicing begins', () => {
       model_formats: ['stl', '3mf'],
       max_filaments: 1,
       max_copies: 100,
+      max_models: 16,
       mock: true,
     });
     expect(service.list().slicings).toEqual([]);

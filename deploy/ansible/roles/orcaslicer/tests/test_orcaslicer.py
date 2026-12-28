@@ -100,6 +100,16 @@ class ParseJob(unittest.TestCase):
             "copies no whole number": job_bytes(copies=2.5),
             "copies as text": job_bytes(copies="2"),
             "copies without arranging": project_bytes(copies=2),
+            "others no list": job_bytes(others=2),
+            "others with none of one": job_bytes(others=[1, 0]),
+            "others bool": job_bytes(others=[True]),
+            "others no whole number": job_bytes(others=[1.5]),
+            "others by name": job_bytes(others=["../model.stl"]),
+            "too many others": job_bytes(others=[1] * 16),
+            "too many of all": job_bytes(copies=60, others=[41]),
+            "others of a project": project_bytes(arrange=True, others=[1]),
+            "others turned": job_bytes(others=[1], rotate={"z": 90}),
+            "others without arranging": job_bytes(others=[1], arrange=False),
             "parent folder": job_bytes(machine="../m.json"),
             "hidden folder": job_bytes(filament=".base/f.json"),
             "too deep": job_bytes(filament="a/b/c/d/f.json"),
@@ -226,7 +236,7 @@ class CommandLines(unittest.TestCase):
 
     def test_orca_argv(self):
         job = slice_.parse_job(job_bytes(rotate={"x": 90, "y": 0, "z": 12.5}, filament_colour="#FF0000"))
-        argv = slice_.orca_argv(job, "/o/AppRun", "/w/datadir", "/w/out", "/w/datadir/input/model.stl", self.presets)
+        argv = slice_.orca_argv(job, "/o/AppRun", "/w/datadir", "/w/out", ["/w/datadir/input/model.stl"], self.presets)
         self.assertEqual(argv[:4], ["/usr/bin/xvfb-run", "-a", "-s", "-screen 0 1280x800x24"])
         self.assertEqual(argv[-1], "/w/datadir/input/model.stl")
         joined = " ".join(argv)
@@ -242,7 +252,7 @@ class CommandLines(unittest.TestCase):
         job = slice_.parse_job(project_bytes())
         self.assertEqual(slice_.selected_presets(job, "filament"), ["filament-1.json", "b.json"])
         presets = dict(self.presets, filament=["/d/1.json", "/d/b.json"])
-        argv = slice_.orca_argv(job, "/o/AppRun", "/d", "/o", "/d/input/model.3mf", presets)
+        argv = slice_.orca_argv(job, "/o/AppRun", "/d", "/o", ["/d/input/model.3mf"], presets)
         self.assertEqual(argv[argv.index("--load-filaments") + 1], "/d/1.json;/d/b.json")
         self.assertEqual(argv[argv.index("--filament-colour") + 1], "#FFFFFF;#1a2B3c")
         self.assertEqual(argv[argv.index("--arrange") + 1], "0")
@@ -251,7 +261,7 @@ class CommandLines(unittest.TestCase):
 
     def test_only_several_filaments_get_the_flush_multiplier(self):
         def argv(data):
-            return slice_.orca_argv(slice_.parse_job(data), "/o/AppRun", "/d", "/o", "/m", self.presets)
+            return slice_.orca_argv(slice_.parse_job(data), "/o/AppRun", "/d", "/o", ["/m"], self.presets)
 
         several = argv(project_bytes())
         self.assertEqual(several[several.index("--flush-multiplier") + 1], "1")
@@ -259,14 +269,14 @@ class CommandLines(unittest.TestCase):
         self.assertNotIn("--flush-multiplier", argv(job_bytes()))
 
     def test_an_stl_is_sliced_as_before(self):
-        argv = slice_.orca_argv(slice_.parse_job(job_bytes()), "/o/AppRun", "/d", "/o", "/m", self.presets)
+        argv = slice_.orca_argv(slice_.parse_job(job_bytes()), "/o/AppRun", "/d", "/o", ["/m"], self.presets)
         self.assertEqual(argv[argv.index("--arrange") + 1], "1")
         self.assertEqual(argv[argv.index("--slice") + 1], "0")
         self.assertNotIn("--allow-newer-file", argv)
 
     def test_copies(self):
         def argv(data):
-            return slice_.orca_argv(slice_.parse_job(data), "/o/AppRun", "/d", "/o", "/m", self.presets)
+            return slice_.orca_argv(slice_.parse_job(data), "/o/AppRun", "/d", "/o", ["/m"], self.presets)
 
         stl = argv(job_bytes(copies=6))
         self.assertEqual(stl[stl.index("--clone-objects") + 1], "6")
@@ -281,9 +291,24 @@ class CommandLines(unittest.TestCase):
             self.assertNotIn("--repetitions", one)
         self.assertEqual(argv(job_bytes(copies=1)), argv(job_bytes()))
 
+    def test_several_models(self):
+        job = slice_.parse_job(job_bytes(copies=2, others=[1, 3]))
+        self.assertEqual(slice_.model_files(job), ["model.stl", "model-2.stl", "model-3.stl"])
+        models = [f"/d/input/{name}" for name in slice_.model_files(job)]
+        argv = slice_.orca_argv(job, "/o/AppRun", "/d", "/o", models, self.presets)
+        self.assertEqual(argv[argv.index("--clone-objects") + 1], "2,1,3")
+        self.assertEqual(argv[argv.index("--slice") + 1], "1")
+        self.assertEqual(argv[-3:], models)
+        # One of each: still a number for every file, and one plate for all.
+        single = slice_.parse_job(job_bytes(others=[1]))
+        argv = slice_.orca_argv(single, "/o/AppRun", "/d", "/o", models[:2], self.presets)
+        self.assertEqual(argv[argv.index("--clone-objects") + 1], "1,1")
+        self.assertEqual(argv[argv.index("--slice") + 1], "1")
+        self.assertEqual(slice_.model_files(slice_.parse_job(project_bytes())), ["model.3mf"])
+
     def test_without_pictures_and_colour(self):
         job = slice_.parse_job(job_bytes(thumbnails=False, orient=True))
-        argv = slice_.orca_argv(job, "/o/AppRun", "/d", "/o", "/m", self.presets)
+        argv = slice_.orca_argv(job, "/o/AppRun", "/d", "/o", ["/m"], self.presets)
         self.assertEqual(argv[0], "/o/AppRun")
         self.assertNotIn("--filament-colour", argv)
         self.assertEqual(argv[argv.index("--orient") + 1], "1")
@@ -415,6 +440,28 @@ class Files(unittest.TestCase):
         self.assertFalse((user / "filament/linked").exists())
         self.assertEqual((self.work / "datadir/input/model.stl").read_bytes(), b"solid x\nendsolid x\n")
         self.assertEqual(sorted(os.listdir(self.work / "datadir/system")), sorted(slice_.SYSTEM_BUNDLES))
+
+    def test_compose_several_models(self):
+        (self.root / "base/machine/m.json").write_bytes(self.preset("m", "machine"))
+        (self.root / "base/process/p.json").write_bytes(self.preset("p", "process"))
+        (self.work / "in/filament.json").write_bytes(self.preset("spool", "filament"))
+        for name in ("model.stl", "model-2.stl", "model-3.stl", "model-4.stl"):
+            (self.work / "in" / name).write_bytes(name.encode())
+        job = slice_.parse_job(job_bytes(others=[1, 3]))
+        self.run_compose(job)
+        copied = self.work / "datadir/input"
+        # The fourth is not in the job.
+        self.assertEqual(sorted(os.listdir(copied)), ["model-2.stl", "model-3.stl", "model.stl"])
+        for path in copied.iterdir():
+            self.assertEqual(path.read_bytes(), path.name.encode())
+        shutil.rmtree(self.work / "datadir")
+        (self.work / "in/model-3.stl").unlink()
+        with self.assertRaises(slice_.Refused):
+            self.run_compose(job)
+        os.symlink(self.work / "in/model-4.stl", self.work / "in/model-3.stl")
+        shutil.rmtree(self.work / "datadir", ignore_errors=True)
+        with self.assertRaises(slice_.Refused):
+            self.run_compose(job)
 
     def test_links_in_the_work_folder_are_refused(self):
         secret = self.root / "secret.json"

@@ -32,6 +32,8 @@ export type SlicingParams = {
   orient: boolean;
   /** How often the model or the plate lies on the bed; not there in rows from before it could be asked for. */
   copies?: number;
+  /** Further STLs on the same plate; not there when there are none. The names once the app has told them. */
+  others?: { file_id: number; filename: string | null; copies: number }[];
   plateType: PlateType;
   /** The job the result is to replace in the queue; not there in rows from before it could be asked for. */
   replacesJobId?: number | null;

@@ -1,5 +1,5 @@
 """The server's half of run.mjs: slices projects/*.3mf below this file's folder with the wrapper `slice` beside it, the
-smallest of them and an STL also several times on one plate.
+smallest of them and an STL also several times on one plate, and stls/ together and turned.
 
 Runs as root (the wrapper does). Reads the installed OrcaSlicer, the base presets and the packages of the running
 release; writes only below its own folder, with a lock of its own.
@@ -10,6 +10,7 @@ import json
 import os
 import pwd
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -210,6 +211,59 @@ def several(wrapper, user, group, name, copies, fits, plate=0):
     return good
 
 
+def slice_stls(wrapper, user, group, job_id, models, **more):
+    """Slices STLs of stls/ on one plate; returns the exit code, the objects' names, the plates, the figures and the time."""
+    work = f"{wrapper.WORK_DIR}/{job_id}"
+    for folder in (work, work + "/in"):
+        os.mkdir(folder)
+        os.chown(folder, user.pw_uid, group)
+        os.chmod(folder, 0o750)
+    for index, name in enumerate(models):
+        shutil.copyfile(f"{HERE}/stls/{name}", f"{work}/in/model{f'-{index + 1}' if index else ''}.stl")
+    with open(f"{work}/in/filament.json", "w", encoding="utf-8") as file:
+        json.dump({"type": "filament", "from": "User", "name": "Trial", "version": "2.5.4.0",
+                   "inherits": "Bambu PLA Basic @BBL P2S"}, file)
+    with open(work + "/in/job.json", "w", encoding="utf-8") as file:
+        json.dump({"model": "model.stl", "machine": MACHINE, "process": PROCESS, "filament": "filament.json", **more},
+                  file)
+    started = time.monotonic()
+    code = wrapper.run_job(job_id, {})
+    seconds = time.monotonic() - started
+    if code != 0:
+        with open(work + "/out/run.log", encoding="utf-8", errors="replace") as file:
+            print(file.read()[-1500:])
+        return code, [], 0, {}, seconds
+    with zipfile.ZipFile(work + "/out/model.gcode.3mf") as result:
+        info = result.read("Metadata/slice_info.config").decode("utf-8", "replace")
+        figures = json.loads(result.read("Metadata/plate_1.statistics.json"))["summary"]
+    return code, re.findall(r'<object [^>]*name="([^"]*)"', info), len(re.findall(r"<plate>", info)), figures, seconds
+
+
+def together(wrapper, user, group, job_id, models, counts, fits=True, **more):
+    """Several STLs, each as often as `counts` says; the names the bridge counts them by have to be as it takes them."""
+    code, names, plates, _, seconds = slice_stls(wrapper, user, group, job_id, models, copies=counts[0],
+                                                 others=counts[1:], **more)
+    found = [sum(1 for name in names if re.sub(r"_\d+$", "", name) == f"model{f'-{index + 1}' if index else ''}.stl")
+             for index in range(len(models))]
+    good = code == 0 and plates == 1 and sum(found) == len(names)
+    good = good and (found == counts if fits else 0 < sum(found) < sum(counts))
+    print(f"{' + '.join(models)} {counts} {more or ''}: exit {code}, {seconds:.1f} s, {found} on {plates} plate(s)"
+          f"{'' if good else f' – NOT AS EXPECTED: {names[:12]}'}", flush=True)
+    return good
+
+
+def turned(wrapper, user, group):
+    """The wedge turned by OrcaSlicer and by the bridge: the same print."""
+    prints = [slice_stls(wrapper, user, group, f"trial-turned-{index}", [name], **more)[3]
+              for index, (name, more) in enumerate((("wedge.stl", {"rotate": {"x": 90, "y": -90, "z": 30}}),
+                                                    ("wedge-turned.stl", {}), ("wedge.stl", {})))]
+    figures = [(one.get("layer_count"), round(one.get("weight", 0), 2)) for one in prints]
+    good = figures[0] == figures[1] != figures[2]
+    print(f"turned by OrcaSlicer {figures[0]}, by the bridge {figures[1]}, not turned {figures[2]} (layers, g)"
+          f"{'' if good else ' – NOT AS EXPECTED'}", flush=True)
+    return good
+
+
 def main():
     wrapper = load_wrapper()
     user = pwd.getpwuid(int(os.environ["SUDO_UID"]))
@@ -243,6 +297,17 @@ def main():
             print(f"stopped before the copies: {why}")
             return 2
         good = several(wrapper, user, group, name, copies, fits, plate) and good
+    why = busy()
+    if why:
+        print(f"stopped before the several models: {why}")
+        return 2
+    bar, block, wedge = "bar.stl", "block.stl", "wedge.stl"
+    for number, (models, counts, fits, more) in enumerate((
+            ([bar, block], [2, 2], True, {}), ([bar, block], [1, 1], True, {}), ([bar, block, wedge], [1, 5, 3], True, {}),
+            ([wedge, bar], [2, 1], True, {"orient": True}), ([bar, block], [20, 30], False, {}),
+            ([block, bar], [50, 50], False, {}))):
+        good = together(wrapper, user, group, f"trial-together-{number}", models, counts, fits, **more) and good
+    good = turned(wrapper, user, group) and good
     return 0 if good else 1
 
 
