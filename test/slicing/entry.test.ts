@@ -342,6 +342,7 @@ describe('the bridge as it starts', () => {
       model_formats: ['stl', '3mf'],
       max_filaments: expect.any(Number),
       max_copies: 100,
+      max_models: 16,
     });
     start(ID_A, profile);
     const stl = await until(() => endOf(ID_A), 'the end of the STL');

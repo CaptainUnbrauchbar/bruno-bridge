@@ -142,6 +142,7 @@ describe('GET /api/slicing/profiles', () => {
       max_model_bytes: 64 * 1024 * 1024,
       formats: ['stl'],
       max_copies: 100,
+      max_models: 16,
       mock: true,
     });
     expect(list.profiles.map((profile) => profile.id)).toEqual([
@@ -231,6 +232,7 @@ describe('POST /api/slicings', () => {
       rotate: { x: 0, y: 0, z: 0 },
       orient: false,
       copies: 1,
+      others: [],
       plate_type: 'textured_plate',
       replaces_job_id: null,
       // The last count of the download stays: the whole model.
@@ -271,6 +273,34 @@ describe('POST /api/slicings', () => {
 
     for (const copies of [0, 101, 1.5, '2'])
       expect((await post('/api/slicings', { ...BODY, copies })).status).toBe(400);
+  });
+
+  it('slices several STLs of a request on one plate', async () => {
+    const done = await sliced({ ...BODY, copies: 2, others: [{ file_id: 2, copies: 2 }] });
+    expect(done).toMatchObject({
+      status: 'done',
+      file_id: 1,
+      copies: 2,
+      others: [{ file_id: 2, filename: 'tower.stl', copies: 2 }],
+    });
+    const job = JobSchema.parse(await (await get(`/api/jobs/${done.job_id}`)).json());
+    expect(job.objects).toHaveLength(4);
+    expect(job.filename).toBe('box and 1 more.gcode.3mf');
+
+    for (const [copies, others] of [
+      [1, [{ file_id: 1, copies: 1 }]],
+      [
+        1,
+        [
+          { file_id: 2, copies: 1 },
+          { file_id: 2, copies: 1 },
+        ],
+      ],
+      [1, [{ file_id: 2, copies: 0 }]],
+      [51, [{ file_id: 2, copies: 50 }]],
+      [1, Array.from({ length: 16 }, (_, index) => ({ file_id: index + 2, copies: 1 }))],
+    ])
+      expect((await post('/api/slicings', { ...BODY, copies, others })).status).toBe(400);
   });
 
   it('replaces the job of an earlier result when asked to, and says when it could not', async () => {

@@ -1,11 +1,13 @@
 // What the bridge needs to know of an STL file (AP-60): whether a file is one at all, before OrcaSlicer is started
-// for it, and – for the mock slicer and the fake app – the box around a model and a model to slice. No dependency.
+// for it, a turned copy of one that shares its plate with others, and – for the mock slicer and the fake app – the box
+// around a model and a model to slice. No dependency.
 //
 // A binary STL is 80 bytes of free text, the number of triangles (uint32, little endian) and 50 bytes per triangle
 // (a normal and three corners as float32, two bytes of attributes). An ASCII STL starts with `solid` and names its
 // corners as `vertex x y z`. Nothing else tells an STL apart, so this is all the check there is.
 
-import { open } from 'node:fs/promises';
+import { open, type FileHandle } from 'node:fs/promises';
+import { turnMatrix, type Matrix, type Turn } from './project/matrix.ts';
 
 const HEADER_BYTES = 80;
 const TRIANGLE_BYTES = 50;
@@ -45,6 +47,131 @@ export async function stlKindOfFile(path: string): Promise<StlKind | null> {
     }
   } catch {
     return null;
+  }
+}
+
+/** Triangles turned in one go, with a look at the signal and a turn of the event loop between two of them. */
+const TRIANGLES_AT_ONCE = 20_000;
+const FLOATS_PER_TRIANGLE = 12;
+
+/** Turns the normal and the corners of a binary triangle where it lies. */
+function turnTriangle(view: DataView, at: number, m: Matrix): void {
+  for (let point = 0; point < FLOATS_PER_TRIANGLE; point += 3) {
+    const [x, y, z] = [0, 4, 8].map((offset) => view.getFloat32(at + point * 4 + offset, true)) as [
+      number,
+      number,
+      number,
+    ];
+    for (let axis = 0; axis < 3; axis += 1)
+      view.setFloat32(at + (point + axis) * 4, x * m[axis]! + y * m[axis + 3]! + z * m[axis + 6]!, true);
+  }
+}
+
+/** The triangles of an ASCII STL as binary ones, in pieces; its normals stay 0, as slicers work them out themselves. */
+async function* asciiTriangles(from: FileHandle): AsyncGenerator<Buffer> {
+  let rest = '';
+  /** Between `outer loop` and `endloop`: a word of the solid's name is no keyword. */
+  let inLoop = false;
+  let corner: number[] | null = null;
+  let corners: number[] = [];
+  let triangles: number[] = [];
+  const pack = () => {
+    const count = triangles.length / 9;
+    const bytes = Buffer.alloc(count * TRIANGLE_BYTES);
+    for (let index = 0; index < triangles.length; index += 1)
+      bytes.writeFloatLE(triangles[index]!, Math.floor(index / 9) * TRIANGLE_BYTES + 12 + (index % 9) * 4);
+    triangles = [];
+    return bytes;
+  };
+  const take = (word: string) => {
+    // Before the first and after the last word of a piece; as a number it would be a 0.
+    if (word === '') return;
+    if (corner) {
+      const value = Number(word);
+      if (!Number.isFinite(value)) throw new StlError();
+      corner.push(value);
+      if (corner.length === 3) {
+        corners.push(...corner);
+        corner = null;
+      }
+    } else if (/^(?:end)?loop$/i.test(word)) inLoop = /^loop$/i.test(word);
+    else if (inLoop && /^vertex$/i.test(word)) corner = [];
+    else if (/^endfacet$/i.test(word)) {
+      // A facet with more corners than three is none of an STL.
+      if (corners.length !== 9) throw new StlError();
+      triangles.push(...corners);
+      corners = [];
+    }
+  };
+  for await (const chunk of from.createReadStream({ encoding: 'latin1', autoClose: false, start: 0 })) {
+    const words = (rest + String(chunk)).split(/\s+/);
+    rest = words.pop() ?? '';
+    // Longer than any number or keyword: no text of an STL.
+    if (rest.length > 1000) throw new StlError();
+    words.forEach(take);
+    if (triangles.length > 0) yield pack();
+  }
+  take(rest);
+  if (corner || corners.length > 0) throw new StlError();
+  if (triangles.length > 0) yield pack();
+}
+
+/** A file that is no readable STL. */
+export class StlError extends Error {
+  constructor() {
+    super('No readable STL');
+    this.name = 'StlError';
+  }
+}
+
+/**
+ * Writes `from` turned to `to`, as a binary STL, whatever kind it is: OrcaSlicer's command line turns all models of a
+ * plate alike, so one of several is turned here. In pieces, never the whole model in the memory. Rejects with an
+ * `StlError` for a file that is no STL, and with the signal's reason once it is aborted.
+ */
+export async function turnStl(
+  from: string,
+  to: string,
+  turn: Turn,
+  { signal }: { signal?: AbortSignal } = {},
+): Promise<void> {
+  const matrix = turnMatrix(turn);
+  const source = await open(from, 'r');
+  try {
+    const { size } = await source.stat();
+    const head = Buffer.alloc(Math.min(size, 512));
+    await source.read(head, 0, head.length, 0);
+    const kind = stlKind(head, size);
+    if (kind === null) throw new StlError();
+    const target = await open(to, 'w', 0o640);
+    try {
+      let triangles = 0;
+      const write = async (bytes: Buffer) => {
+        signal?.throwIfAborted();
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        for (let at = 0; at < bytes.length; at += TRIANGLE_BYTES) turnTriangle(view, at, matrix);
+        await target.write(bytes, 0, bytes.length, binarySize(triangles));
+        triangles += bytes.length / TRIANGLE_BYTES;
+      };
+      if (kind === 'binary') {
+        for (let at = binarySize(0); at < size; at += TRIANGLES_AT_ONCE * TRIANGLE_BYTES) {
+          const bytes = Buffer.alloc(Math.min(TRIANGLES_AT_ONCE * TRIANGLE_BYTES, size - at));
+          const { bytesRead } = await source.read(bytes, 0, bytes.length, at);
+          if (bytesRead !== bytes.length) throw new StlError();
+          await write(bytes);
+        }
+      } else for await (const bytes of asciiTriangles(source)) await write(bytes);
+      if (triangles === 0) throw new StlError();
+      const header = Buffer.alloc(binarySize(0));
+      // The free text of a binary one stays; an ASCII one must not begin like one of its kind.
+      if (kind === 'binary') head.copy(header, 0, 0, HEADER_BYTES);
+      header.writeUInt32LE(triangles, HEADER_BYTES);
+      await target.write(header, 0, header.length, 0);
+    } finally {
+      await target.close();
+    }
+  } finally {
+    await source.close();
   }
 }
 

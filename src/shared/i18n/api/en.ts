@@ -435,7 +435,7 @@ export const en = {
       model_not_stl:
         'Only STL files and 3MF projects of Bambu Studio or OrcaSlicer can be sliced on the server. Slice other files in OrcaSlicer on the desktop.',
       model_too_large: (maxMb: string) =>
-        `The model file is larger than ${maxMb} MB. Slice it in OrcaSlicer on the desktop.`,
+        `The model file is larger than ${maxMb} MB, or all the models of this print together are. Slice it in OrcaSlicer on the desktop.`,
       model_invalid: 'The model file is not a readable STL.',
       profile_missing: 'A preset this slicing needs is no longer on the server. Choose the profile again.',
       job_refused:
@@ -452,6 +452,9 @@ export const en = {
         fit === null
           ? 'That many copies do not fit on the plate. Choose fewer.'
           : `Only ${fit} of ${asked} copies ${fit === '1' ? 'fits' : 'fit'} on the plate as the model is turned. Choose ${fit === '1' ? 'one copy' : `at most ${fit}`}.`,
+      /** `fit` of `asked` pieces of several models. */
+      pieces_do_not_fit: (fit: string, asked: string) =>
+        `Only ${fit} of the ${asked} pieces ${fit === '1' ? 'fits' : 'fit'} on the plate together. Choose fewer, or slice the models in several prints.`,
       too_complex:
         'The model is too large or too detailed for the server: it ran out of memory or time. Slice it in OrcaSlicer on the desktop.',
       timeout: 'Slicing took too long and was stopped.',

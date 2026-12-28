@@ -5,9 +5,11 @@
 import { z } from 'zod';
 import {
   coloursOnce,
+  othersFit,
   SLICING_MAX_COLOUR,
   SLICING_MAX_COPIES,
   SLICING_MAX_PLATE,
+  SlicingOthersSchema,
   type SlicingErrorCode,
   type SlicingWarningCode,
 } from './slicing.ts';
@@ -77,12 +79,15 @@ export const SlicingStartMessageSchema = z
     orient: z.boolean().default(false),
     /** How often the model or the plate lies on the bed; `null` or absent (an older app): once. */
     copies: z.number().int().min(1).max(SLICING_MAX_COPIES).nullable().optional(),
+    /** Further STLs of the request on the same plate; `null` or absent (an older app): none. */
+    others: SlicingOthersSchema.nullable().optional(),
     replaces_job_id: z.number().int().positive().nullable().optional(),
     user_id: z.number().int().positive(),
     /** The person is an admin; an app from before the field does not say so. */
     by_admin: z.boolean().default(false),
   })
-  .refine((start) => (start.filament == null) !== (start.filaments == null));
+  .refine((start) => (start.filament == null) !== (start.filaments == null))
+  .refine(othersFit);
 export type SlicingStartMessage = z.infer<typeof SlicingStartMessageSchema>;
 
 /** What the app sends in the area `slicing`; other types are ignored. */
@@ -120,6 +125,8 @@ export type SlicingCatalogMessage = {
   max_filaments: number;
   /** How many copies of a model one slicing takes; absent from an older bridge, which ignores `copies`: 1. */
   max_copies: number;
+  /** How many different STLs one slicing takes; absent from an older bridge, which ignores `others`: 1. */
+  max_models: number;
   mock: boolean;
   profiles: {
     id: string;

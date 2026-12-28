@@ -1,8 +1,16 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { boxStl, stlBounds, stlHeaderText, stlKind, stlKindOfFile } from '../../src/services/slicing/stl.ts';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  boxStl,
+  StlError,
+  stlBounds,
+  stlHeaderText,
+  stlKind,
+  stlKindOfFile,
+  turnStl,
+} from '../../src/services/slicing/stl.ts';
 
 const ASCII = `solid box
  facet normal 0 0 1
@@ -63,5 +71,75 @@ describe('an STL file', () => {
   it('carries a free text at its start', () => {
     expect(stlHeaderText(boxStl([1, 1, 1], 'mock:exit=206'))).toBe('mock:exit=206');
     expect(stlHeaderText(Buffer.from(ASCII))).toBe('');
+  });
+});
+
+describe('a turned copy of an STL', () => {
+  let dir: string;
+  beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'bruno-stl-'))));
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const turned = async (bytes: Buffer | string, turn: { x: number; y: number; z: number }) => {
+    writeFileSync(join(dir, 'from.stl'), bytes);
+    await turnStl(join(dir, 'from.stl'), join(dir, 'to.stl'), turn);
+    return readFileSync(join(dir, 'to.stl'));
+  };
+  const rounded = (bytes: Buffer) => {
+    const { min, max } = stlBounds(bytes)!;
+    return [...min, ...max].map((value) => Math.round(value * 1000) / 1000 + 0);
+  };
+
+  it('is turned about X, then Y, then Z, as OrcaSlicer turns; its text and its triangles stay', async () => {
+    const box = boxStl([20, 30, 10], 'mock:exit=206');
+    box.writeFloatLE(1, 92); // The normal of the first triangle: up.
+
+    expect(rounded(await turned(box, { x: 90, y: 0, z: 0 }))).toEqual([0, -10, 0, 20, 0, 30]);
+    // About X: (x, -z, y); about Y by -90: (-y, -z, x); about Z by 90: (z, -y, x).
+    const all = await turned(box, { x: 90, y: -90, z: 90 });
+    expect(rounded(all)).toEqual([0, -30, 0, 10, 0, 20]);
+    expect(all).toHaveLength(box.length);
+    expect(stlHeaderText(all)).toBe('mock:exit=206');
+    // Its normals turn with it.
+    expect([84, 88, 92].map((at) => Math.round(all.readFloatLE(at)) + 0)).toEqual([1, 0, 0]);
+  });
+
+  it('becomes a binary one from an ASCII one, wherever the text is cut while it is read', async () => {
+    const facet = (index: number) =>
+      ` facet normal 0 0 1\n  outer loop\n   vertex 1 2 ${index}\n   vertex 10.25 2 5\n   vertex 10 -4.5e0 5\n  endloop\n endfacet\n`;
+    const count = 5000;
+    // A name with the words of the format in it.
+    const text = `solid vertex of a box\n${Array.from({ length: count }, (_, index) => facet(index)).join('')}endsolid vertex\n`;
+    expect(text.length).toBeGreaterThan(6 * 65_536);
+
+    const binary = await turned(text, { x: 0, y: 0, z: 180 });
+
+    expect(stlKind(binary, binary.length)).toBe('binary');
+    expect(binary.readUInt32LE(80)).toBe(count);
+    expect(rounded(binary)).toEqual([-10.25, -2, 0, -1, 4.5, count - 1]);
+    const heights = Array.from({ length: count }, (_, index) => binary.readFloatLE(84 + index * 50 + 20));
+    expect(heights.every((height, index) => Math.abs(height - index) < 1e-3)).toBe(true);
+  });
+
+  it.each([
+    ['no STL', 'just a text'],
+    ['an STL without a facet', 'solid nothing\nendsolid nothing\n'],
+    ['a corner that is none', ASCII.replace('-4.5', 'left')],
+    ['a facet with two corners', ASCII.replace('   vertex 10 0 5\n', '')],
+    ['one that ends in the middle', ASCII.slice(0, 80)],
+  ])('is none of %s', async (_name, text) => {
+    await expect(turned(text, { x: 90, y: 0, z: 0 })).rejects.toBeInstanceOf(StlError);
+  });
+
+  it('stops when it is told to', async () => {
+    writeFileSync(join(dir, 'from.stl'), boxStl([1, 1, 1]));
+    const reason = new Error('cancelled');
+    await expect(
+      turnStl(
+        join(dir, 'from.stl'),
+        join(dir, 'to.stl'),
+        { x: 90, y: 0, z: 0 },
+        { signal: AbortSignal.abort(reason) },
+      ),
+    ).rejects.toBe(reason);
   });
 });

@@ -57,7 +57,8 @@ PRESET_TYPES = ("machine", "process", "filament")
 # An STL, or the clean copy of a 3MF project (docs/SLICING_3MF.md of the main repository): the bridge writes that file
 # itself, with the shapes and the kinds of the parts of one plate and no setting, script or G-code of the project.
 PROJECT_NAME = "model.3mf"
-MODEL_NAMES = ("model.stl", PROJECT_NAME)
+STL_NAME = "model.stl"
+MODEL_NAMES = (STL_NAME, PROJECT_NAME)
 OUTPUT_3MF = "model.gcode.3mf"
 # The plate types OrcaSlicer 2.5.4 takes for --curr-bed-type (an unknown one ends its run with 254).
 BED_TYPES = (
@@ -80,6 +81,9 @@ JOB_DEFAULTS = {
     # How often the model, or the whole plate of a project, lies on the bed; OrcaSlicer arranges them. What finds no
     # room it leaves out without a word (exit code 0): the bridge counts the objects of the result.
     "copies": 1,
+    # Further STLs on the same plate, beside in/model.stl: how often each of in/model-2.stl, in/model-3.stl, … lies
+    # there. OrcaSlicer would turn all of them alike, so the bridge turns the first itself.
+    "others": [],
     "rotate": {"x": 0, "y": 0, "z": 0},
     "orient": False,
     "bed_type": "Textured PEI Plate",
@@ -96,6 +100,8 @@ FLUSH_MULTIPLIER = "1"
 MAX_FILAMENTS = 16
 # The bridge asks for no more (SLICING_MAX_COPIES); OrcaSlicer itself takes 512.
 MAX_COPIES = 100
+# Different STLs in one job (SLICING_MAX_MODELS); their copies together are at most MAX_COPIES.
+MAX_MODELS = 16
 COLOUR_PATTERN = re.compile(r"#[0-9A-Fa-f]{6}")
 
 ID_PATTERN = re.compile(r"[a-z0-9-]{8,64}")
@@ -184,6 +190,19 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def model_files(job):
+    """The names of the job's models in in/, in the order of their counts (`model_counts`)."""
+    return [job["model"]] + [f"model-{number}.stl" for number in range(2, len(job["others"]) + 2)]
+
+
+def model_counts(job):
+    return [job["copies"]] + job["others"]
+
+
+def _is_count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_COPIES
+
+
 def selected_presets(job, kind):
     """The preset paths a job names of a kind: one, or for the filaments a list of them."""
     if kind == "filament" and job["filaments"] is not None:
@@ -246,10 +265,19 @@ def parse_job(raw):
     for key in ("orient", "thumbnails", "arrange"):
         if not isinstance(result[key], bool):
             raise Refused(f"job.json: {key} must be true or false")
-    copies = result["copies"]
-    if isinstance(copies, bool) or not isinstance(copies, int) or not 1 <= copies <= MAX_COPIES:
+    if not _is_count(result["copies"]):
         raise Refused(f"job.json: copies must be a whole number from 1 to {MAX_COPIES}")
-    if copies > 1 and not result["arrange"]:
+    others = result["others"]
+    if not isinstance(others, list) or len(others) >= MAX_MODELS or not all(map(_is_count, others)):
+        raise Refused(
+            f"job.json: others must be a list of at most {MAX_MODELS - 1} whole numbers from 1 to {MAX_COPIES}")
+    if others and result["model"] != STL_NAME:
+        raise Refused("job.json: others are only for an STL")
+    if others and any(rotate.values()):
+        raise Refused("job.json: with others there is no rotate, which would turn every model")
+    if sum(model_counts(result)) > MAX_COPIES:
+        raise Refused(f"job.json: more than {MAX_COPIES} copies of all models together")
+    if sum(model_counts(result)) > 1 and not result["arrange"]:
         raise Refused("job.json: several copies are always arranged")
     colour = result["filament_colour"]
     if colour is not None and not (isinstance(colour, str) and COLOUR_PATTERN.fullmatch(colour)):
@@ -302,9 +330,9 @@ def _degrees(value):
     return str(int(value)) if float(value).is_integer() else repr(float(value))
 
 
-def orca_argv(job, apprun, datadir, outdir, model, presets):
-    """OrcaSlicer's command line, as spike D found it (bridge spikes/README.md). `presets`: per kind the paths of
-    its files, in the job's order."""
+def orca_argv(job, apprun, datadir, outdir, models, presets):
+    """OrcaSlicer's command line, as spike D found it (bridge spikes/README.md). `models`: the paths of the job's
+    models, in its order; `presets`: per kind the paths of its files, in the job's order."""
     project = job["model"] == PROJECT_NAME
     argv = [
         apprun,
@@ -328,11 +356,12 @@ def orca_argv(job, apprun, datadir, outdir, model, presets):
     if project:
         # The clean copy says it is of Bambu Studio, in whose newer versions OrcaSlicer reads nothing without this.
         argv += ["--allow-newer-file"]
-    several = job["copies"] > 1
+    counts = model_counts(job)
+    several = sum(counts) > 1
     if several:
         # Two options for the same, as each works for one kind of model only (tried with 2.5.4): --repetitions needs a
-        # plate, which an STL has none of (-2), and --clone-objects takes no 3MF.
-        argv += ["--repetitions" if project else "--clone-objects", str(job["copies"])]
+        # plate, which an STL has none of (-2), and --clone-objects takes no 3MF, but a number for each STL.
+        argv += ["--repetitions" if project else "--clone-objects", ",".join(map(str, counts))]
     argv += [
         "--curr-bed-type", job["bed_type"],
         # A project holds the one plate to slice; 0 would put the objects of all plates onto one. For an STL 0 makes a
@@ -341,7 +370,7 @@ def orca_argv(job, apprun, datadir, outdir, model, presets):
         "--export-statistics",
         "--outputdir", outdir,
         "--export-3mf", OUTPUT_3MF,
-        model,
+        *models,
     ]
     if job["thumbnails"]:
         # A virtual display with software OpenGL, only for the pictures in the 3MF.
@@ -717,7 +746,7 @@ def find_preset(kind, path, in_fd, base_fd, profiles_fd):
 
 def compose(job, run, in_fd, orca_uid, slicer_gid):
     """work/<id>/datadir: system/ with the bundles, user/default/<kind>/ with profiles (subfolders kept), then
-    base, then the job's presets (a later one wins over an earlier one of the same path), input/ with the model."""
+    base, then the job's presets (a later one wins over an earlier one of the same path), input/ with the models."""
     base_fd = open_optional_dir(BASE_DIR)
     profiles_fd = open_optional_dir(PROFILES_DIR)
     fds = []
@@ -765,8 +794,8 @@ def compose(job, run, in_fd, orca_uid, slicer_gid):
                     write_path(kind_fd, path, data, orca_uid, slicer_gid)
         input_fd = make_dir(data_fd, "input", orca_uid, slicer_gid)
         fds.append(input_fd)
-        copy_regular(in_fd, job["model"], input_fd, job["model"], MODEL_MAX_BYTES, orca_uid, slicer_gid,
-                     f"the model in/{job['model']}")
+        for name in model_files(job):
+            copy_regular(in_fd, name, input_fd, name, MODEL_MAX_BYTES, orca_uid, slicer_gid, f"the model in/{name}")
     finally:
         for fd in fds + [base_fd, profiles_fd]:
             if fd is not None:
@@ -841,7 +870,8 @@ def slice_in_work(run, job_id, limits, orca_uid, slicer_gid):
         outdir = f"{workdir}/out"
         user = f"{datadir}/user/default"
         presets = {kind: [f"{user}/{kind}/{path}" for path in selected_presets(job, kind)] for kind in PRESET_TYPES}
-        inner = orca_argv(job, ORCA_DIR + "/AppRun", datadir, outdir, f"{datadir}/input/{job['model']}", presets)
+        models = [f"{datadir}/input/{name}" for name in model_files(job)]
+        inner = orca_argv(job, ORCA_DIR + "/AppRun", datadir, outdir, models, presets)
         argv = systemd_run_argv(job_id, workdir, outdir, datadir, inner, limits)
 
         started = time.monotonic()

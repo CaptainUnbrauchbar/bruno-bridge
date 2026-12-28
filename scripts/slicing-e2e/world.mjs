@@ -90,7 +90,7 @@ export async function createWorld({ appDir, bridgeDir, basePort = 5320 }) {
   /** Asks for a slicing with the spool PETG Black, or with a filament per colour of a project; answers the call. */
   w.ask = (
     person,
-    { request = person.request, file = person.file, filament, filaments, plate, copies } = {},
+    { request = person.request, file = person.file, filament, filaments, plate, copies, others, rotate } = {},
   ) =>
     person.call('POST', `/api/slicing/requests/${request}`, {
       file_id: file,
@@ -98,6 +98,8 @@ export async function createWorld({ appDir, bridgeDir, basePort = 5320 }) {
       ...(filaments ? { filaments } : { filament: filament ?? { kind: 'spool', spool_id: 7 } }),
       ...(plate === undefined ? {} : { plate }),
       ...(copies === undefined ? {} : { copies }),
+      ...(others === undefined ? {} : { others }),
+      ...(rotate === undefined ? {} : { rotate }),
     });
   w.slice = async (person, options) => {
     const res = await w.ask(person, options);
