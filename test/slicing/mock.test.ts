@@ -152,6 +152,20 @@ describe('the mock slicer', () => {
     expect(statistics.summary.filaments[0].support.weight).toBe(0);
   });
 
+  it('lays several copies in rows, and leaves out without a word what does not fit', async () => {
+    const objects = async (file: string) => (await parseThreeMf(file)).plates[0]!.objects.length;
+
+    const four = await slice({ ...JOB, copies: 4 });
+    expect(await objects(four.sliced)).toBe(4);
+    const preview = await withPlateGcode(four.sliced, 1, (gcode) => buildPreview(gcode));
+    // Two by two boxes of 40 × 30 mm, 2 mm apart, around the middle of the bed.
+    expect(decodePreview(preview!.file).header.bbox_mm).toEqual([87, 97, 0, 169, 159, 10]);
+
+    const many = await slice({ ...JOB, copies: 100 });
+    expect(many.exit).toEqual({ kind: 'exited', code: 0 });
+    expect(await objects(many.sliced)).toBe(35);
+  });
+
   it('adds supports with a profile that generates them, and turns the model as asked', async () => {
     const tree = { ...JOB, process: `${SERVER_TREE_PROFILE}.json` };
     const supported = await slice({ ...tree, rotate: { x: 90, y: 0, z: 0 } });

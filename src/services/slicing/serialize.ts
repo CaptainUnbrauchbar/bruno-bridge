@@ -38,6 +38,11 @@ const MAX_MODEL_MB = String(Math.floor(SLICING_MAX_MODEL_BYTES / (1024 * 1024)))
 export function errorText(error: StoredError, m: ApiMessages): string {
   if (error.code === 'colours_lost')
     return m.slicing.failures.colours_lost(/^[\d, ]+$/.test(error.detail ?? '') ? error.detail : null);
+  if (error.code === 'copies_do_not_fit') {
+    // Kept as "how many fit of how many".
+    const [, fit = null, asked = ''] = /^(\d+) of (\d+)$/.exec(error.detail ?? '') ?? [];
+    return m.slicing.failures.copies_do_not_fit(fit, asked);
+  }
   const text = m.slicing.failures[error.code];
   return typeof text === 'function' ? text(MAX_MODEL_MB) : text;
 }
@@ -96,6 +101,7 @@ export function serializeSlicing(
     filament_changes: record.result?.filament_changes ?? null,
     rotate: params.rotate,
     orient: params.orient,
+    copies: params.copies ?? 1,
     plate_type: params.plateType,
     replaces_job_id: params.replacesJobId ?? null,
     fetched_bytes: record.fetchedBytes,

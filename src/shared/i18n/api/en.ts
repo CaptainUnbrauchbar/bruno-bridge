@@ -447,6 +447,11 @@ export const en = {
         'This filament is not meant for the plate on the bed. Put another plate on the bed, or choose another spool.',
       does_not_fit:
         'The model does not fit on the plate as it is turned: nothing of it could be sliced, or it reaches over the edge.',
+      /** `fit` of `asked` copies; `null` when it is not known how many. */
+      copies_do_not_fit: (fit: string | null, asked: string) =>
+        fit === null
+          ? 'That many copies do not fit on the plate. Choose fewer.'
+          : `Only ${fit} of ${asked} copies ${fit === '1' ? 'fits' : 'fit'} on the plate as the model is turned. Choose ${fit === '1' ? 'one copy' : `at most ${fit}`}.`,
       too_complex:
         'The model is too large or too detailed for the server: it ran out of memory or time. Slice it in OrcaSlicer on the desktop.',
       timeout: 'Slicing took too long and was stopped.',

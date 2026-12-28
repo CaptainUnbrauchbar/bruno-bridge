@@ -187,10 +187,16 @@ export async function writeCleanCopy(input: {
   orient?: boolean;
   /** How the person turned what they saw; the slicer is given no angles then. */
   turn?: Turn;
+  /**
+   * The slicer makes several copies of the plate: every object is written on its own, also one the plate has several
+   * times, and goes to the middle for OrcaSlicer to arrange. Of an object with several places OrcaSlicer 2.5.4 copies
+   * all of them once for each: two copies of an object placed twice are six.
+   */
+  apart?: boolean;
   limits?: ProjectLimits;
   signal?: AbortSignal;
 }): Promise<CleanCopy> {
-  const { limits = PROJECT_LIMITS } = input;
+  const { limits = PROJECT_LIMITS, apart = false } = input;
   const archive = await openArchive(input.from, limits, input.signal);
   try {
     const project = await readProjectFrom(archive);
@@ -220,7 +226,7 @@ export async function writeCleanCopy(input: {
     // With several filaments a prime tower needs its place as well, and OrcaSlicer may have to arrange after all
     // (`service.ts`): everything then has to lie on the bed the copy is taken as made for.
     const largest = several ? COPY_BED_MM : room;
-    const arrange = single || box.max[0] - box.min[0] > largest || box.max[1] - box.min[1] > largest;
+    const arrange = single || apart || box.max[0] - box.min[0] > largest || box.max[1] - box.min[1] > largest;
     // The plates of a project lie beside each other: the author's arrangement goes to the middle of the bed. Where
     // OrcaSlicer arranges, every object goes there on its own: it leaves out, without a word, what lies beside the bed.
     const onBed = (placed: Placed): Matrix => {
@@ -238,17 +244,19 @@ export async function writeCleanCopy(input: {
     };
 
     // Every use of a mesh is written on its own: OrcaSlicer knows a part by the id of its mesh.
-    const placedOf = new Map<ProjectObject, Placed[]>();
+    const placedOf = new Map<ProjectObject | Placed, Placed[]>();
     for (const entry of plate.placed) {
-      const known = placedOf.get(entry.object);
+      const key = apart ? entry : entry.object;
+      const known = placedOf.get(key);
       if (known) known.push(entry);
-      else placedOf.set(entry.object, [entry]);
+      else placedOf.set(key, [entry]);
     }
     const passes: Map<string, Map<number, Use>>[] = [];
     const seen = new Map<Mesh, number>();
     let nextId = 1;
     let bytes = 0;
-    const written = [...placedOf].map(([object, placed]) => {
+    const written = [...placedOf.values()].map((placed) => {
+      const { object } = placed[0]!;
       // A mesh and an object may lie far from their own origin. OrcaSlicer then loses the object in its lists, so both
       // are written around their middles, and their places say the rest.
       const own = emptyBox();

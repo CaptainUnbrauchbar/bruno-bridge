@@ -21,7 +21,8 @@ const FILE = 3;
 const PROJECT_FILE = 4;
 const PROJECT = Buffer.from(exampleProject('two-colours.3mf'));
 const SPOOL = 7;
-const MODEL = boxStl([20, 20, 10]);
+/** 35 of them fit on the bed. */
+const MODEL = boxStl([40, 30, 10]);
 const APP_TOKEN = `pq_${'a'.repeat(43)}`;
 const ADMIN_TOKEN = 'admin-token-of-the-entry-test-000000';
 
@@ -311,10 +312,37 @@ describe('the bridge as it starts', () => {
     expect(previews).toEqual([{ path: `/api/bridge/slicings/${ID_A}/preview`, bytes: expect.any(Number) }]);
   }, 45_000);
 
+  it('slices as many copies as the app asks for into one job, and says when they do not fit', async () => {
+    const profile = await ready();
+    start(ID_A, profile, { copies: 3 });
+    const three = await until(() => endOf(ID_A), 'the end of three copies');
+    expect(three).toMatchObject({ status: 'done', error: null, job_id: expect.any(Number) });
+    expect(await requestJobs()).toEqual([three.job_id]);
+    const shown = (await (
+      await fetch(`${bridgeUrl}/api/slicings/${three.slicing_id as string}`, { headers })
+    ).json()) as { copies: number };
+    expect(shown.copies).toBe(3);
+
+    // As many as the channel allows, but more than the bed holds.
+    start(ID_B, profile, { copies: 100 });
+    const many = await until(() => endOf(ID_B), 'the end of a hundred');
+    expect(many).toMatchObject({
+      status: 'failed',
+      job_id: null,
+      error: { code: 'copies_do_not_fit', detail: '35 of 100' },
+    });
+    // The three stay: a slicing that fails replaces nothing.
+    expect(await requestJobs()).toEqual([three.job_id]);
+  }, 45_000);
+
   it('slices a 3MF project in two colours into one job, beside the job of the STL', async () => {
     const profile = await ready();
     const catalog = messages.find((m) => m.type === 'slicing.catalog' && m.available === true);
-    expect(catalog).toMatchObject({ model_formats: ['stl', '3mf'], max_filaments: expect.any(Number) });
+    expect(catalog).toMatchObject({
+      model_formats: ['stl', '3mf'],
+      max_filaments: expect.any(Number),
+      max_copies: 100,
+    });
     start(ID_A, profile);
     const stl = await until(() => endOf(ID_A), 'the end of the STL');
     start(ID_B, profile, {

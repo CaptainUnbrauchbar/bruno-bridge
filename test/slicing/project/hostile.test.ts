@@ -415,6 +415,24 @@ describe('the clean copy', () => {
     }
   });
 
+  it('writes every object on its own for several copies, each in the middle', async () => {
+    const from = file('from.3mf', exampleProject('plates.3mf'));
+    const to = join(dir, 'to.3mf');
+
+    const copy = await writeCleanCopy({ from, to, plate: 2, colours: each, apart: true });
+
+    expect(copy).toMatchObject({ printed: 3, single: false, arrange: true });
+    const { placed } = (await readProject(to)).plates[0]!;
+    // Two of the three are one object of the project.
+    expect(new Set(placed.map((entry) => entry.object.id)).size).toBe(3);
+    const middles = placed.map(({ box }) => [0, 1].map((axis) => (box.min[axis]! + box.max[axis]!) / 2));
+    expect(middles).toEqual([
+      [100, 100],
+      [100, 100],
+      [100, 100],
+    ]);
+  });
+
   it('turns a single object about x, y and z in this order, after the turn it has', async () => {
     // Scaled to three different sides, and turned by its author by 90° about x and then about z.
     const from = file(

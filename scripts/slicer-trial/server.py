@@ -1,4 +1,5 @@
-"""The server's half of run.mjs: slices projects/*.3mf below this file's folder with the wrapper `slice` beside it.
+"""The server's half of run.mjs: slices projects/*.3mf below this file's folder with the wrapper `slice` beside it, the
+smallest of them and an STL also several times on one plate.
 
 Runs as root (the wrapper does). Reads the installed OrcaSlicer, the base presets and the packages of the running
 release; writes only below its own folder, with a lock of its own.
@@ -9,6 +10,7 @@ import json
 import os
 import pwd
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -58,7 +60,7 @@ def peak(text):
     return found[-1] if found else "?"
 
 
-def clean(source, model, user):
+def clean(source, model, user, plate=0, copies=1):
     """The bridge's clean copy, in a unit of its own for its memory; returns (what it says, seconds, peak)."""
     started = time.monotonic()
     done = subprocess.run(
@@ -67,7 +69,7 @@ def clean(source, model, user):
          "-p", f"ReadWritePaths={os.path.dirname(model)}", "-p", "MemoryMax=1G", "-p", "MemorySwapMax=0", "-p", "Nice=10",
          "-p", "CPUWeight=20", "--", "/usr/bin/bash", "-c",
          '/usr/bin/node --no-warnings "$@" && cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.peak"',
-         "bash", HERE + "/bridge/scripts/slicer-trial/clean.mjs", source, model],
+         "bash", HERE + "/bridge/scripts/slicer-trial/clean.mjs", source, model, str(plate), str(copies)],
         capture_output=True, text=True, timeout=300)
     seconds = time.monotonic() - started
     if done.returncode != 0:
@@ -155,6 +157,59 @@ def trial(wrapper, user, group, name):
     return True
 
 
+def write_box(path, x, y, z):
+    """A binary STL of a box."""
+    corners = [(a * x, b * y, c * z) for a in (0, 1) for b in (0, 1) for c in (0, 1)]
+    faces = ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3))
+    triangles = [t for a, b, c, d in faces for t in ((a, b, c), (a, c, d))]
+    with open(path, "wb") as file:
+        file.write(bytes(80) + struct.pack("<I", len(triangles)))
+        for triangle in triangles:
+            file.write(struct.pack("<12fH", 0, 0, 0, *(v for corner in triangle for v in corners[corner]), 0))
+
+
+def several(wrapper, user, group, name, copies, fits, plate=0):
+    """Slices an STL (`name` None) or a project `copies` times; `fits`: whether all of them have to be there."""
+    job_id = f"trial-copies-{copies}-{'project' if name else 'stl'}"
+    work = f"{wrapper.WORK_DIR}/{job_id}"
+    for folder in (work, work + "/in"):
+        os.mkdir(folder)
+        os.chown(folder, user.pw_uid, group)
+        os.chmod(folder, 0o750)
+    said = {"filaments": 1, "printed": 1}
+    if name:
+        said = clean(f"{HERE}/projects/{name}", work + "/in/model.3mf", user, plate, copies)[0]
+    else:
+        write_box(work + "/in/model.stl", 40, 30, 10)
+    count = said["filaments"]
+    presets = [f"trial-{number}.json" for number in range(1, count + 1)]
+    for number, preset in enumerate(presets, 1):
+        with open(f"{work}/in/{preset}", "w", encoding="utf-8") as file:
+            json.dump({"type": "filament", "from": "User", "name": f"Trial {number}", "version": "2.5.4.0",
+                       "inherits": "Bambu PLA Basic @BBL P2S"}, file)
+    with open(work + "/in/job.json", "w", encoding="utf-8") as file:
+        json.dump({"model": "model.3mf" if name else "model.stl", "machine": MACHINE, "process": PROCESS,
+                   "arrange": True, "copies": copies,
+                   **({"filaments": presets, "filament_colours": COLOURS[:count]} if name
+                      else {"filament": presets[0]})}, file)
+    started = time.monotonic()
+    code = wrapper.run_job(job_id, {})
+    seconds = time.monotonic() - started
+    if code != 0:
+        with open(work + "/out/run.log", encoding="utf-8", errors="replace") as file:
+            print(file.read()[-1500:])
+        return False
+    with zipfile.ZipFile(work + "/out/model.gcode.3mf") as result:
+        info = result.read("Metadata/slice_info.config").decode("utf-8", "replace")
+    objects = len(re.findall(r"<object ", info))
+    plates = len(re.findall(r"<plate>", info))
+    asked = copies * said["printed"]
+    good = plates == 1 and (objects == asked if fits else 0 < objects < asked)
+    print(f"{name or 'an STL'} {copies} times: {seconds:.1f} s, {objects} of {asked} objects on {plates} plate(s)"
+          f"{'' if good else ' – NOT AS EXPECTED'}", flush=True)
+    return good
+
+
 def main():
     wrapper = load_wrapper()
     user = pwd.getpwuid(int(os.environ["SUDO_UID"]))
@@ -170,12 +225,24 @@ def main():
             print(f"stopped before reading: {why}")
             return 2
         good = read(user, names)
-    for name in sorted(os.listdir(HERE + "/projects"), key=lambda n: os.path.getsize(f"{HERE}/projects/{n}")):
+    # Only a plate of it, below.
+    several_plates = "plates.3mf"
+    names = [name for name in os.listdir(HERE + "/projects") if name != several_plates]
+    for name in sorted(names, key=lambda n: os.path.getsize(f"{HERE}/projects/{n}")):
         why = busy()
         if why:
             print(f"stopped before {name}: {why}")
             return 2
         good = trial(wrapper, user, group, name) and good
+    # Plate 2 has one object in two places and another one.
+    for name, copies, fits, plate in ((None, 4, True, 0), (None, 100, False, 0), ("two-colours.3mf", 3, True, 0),
+                                      (several_plates, 2, True, 2), (several_plates, 5, True, 2),
+                                      (several_plates, 60, False, 2)):
+        why = busy()
+        if why:
+            print(f"stopped before the copies: {why}")
+            return 2
+        good = several(wrapper, user, group, name, copies, fits, plate) and good
     return 0 if good else 1
 
 

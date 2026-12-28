@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   coloursOnce,
   SLICING_MAX_COLOUR,
+  SLICING_MAX_COPIES,
   SLICING_MAX_PLATE,
   type SlicingErrorCode,
   type SlicingWarningCode,
@@ -74,6 +75,8 @@ export const SlicingStartMessageSchema = z
       .optional(),
     rotate: z.object({ x: Degrees, y: Degrees, z: Degrees }).nullable().optional(),
     orient: z.boolean().default(false),
+    /** How often the model or the plate lies on the bed; `null` or absent (an older app): once. */
+    copies: z.number().int().min(1).max(SLICING_MAX_COPIES).nullable().optional(),
     replaces_job_id: z.number().int().positive().nullable().optional(),
     user_id: z.number().int().positive(),
     /** The person is an admin; an app from before the field does not say so. */
@@ -115,6 +118,8 @@ export type SlicingCatalogMessage = {
   model_formats: string[];
   /** How many different filaments one print may have; absent from an older bridge: 1. */
   max_filaments: number;
+  /** How many copies of a model one slicing takes; absent from an older bridge, which ignores `copies`: 1. */
+  max_copies: number;
   mock: boolean;
   profiles: {
     id: string;

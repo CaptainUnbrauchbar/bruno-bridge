@@ -9,6 +9,9 @@
 // parts: a filament per colour, a change of the filament per colour and layer, a prime tower and the purged grams. A
 // colour it was given no filament for it prints in the first one without a word, as OrcaSlicer does.
 //
+// Several copies (`copies`) it lays in rows, a project's objects each on their own, as many as fit; what does not fit it
+// leaves out without a word, too. Of an object with several places it copies all of them once for each, as 2.5.4 does.
+//
 // It refuses and fails as the real one does, so that those paths can be tried:
 //   - a `job.json` it cannot read or with a key it does not know, a model of another name than the two, a preset file it
 //     does not find, or a preset without `name`, `version` and `"from": "User"`: exit code 125 with the reason in
@@ -47,6 +50,7 @@ import {
   type SlicerJob,
 } from '../../services/slicing/workdir.ts';
 import { normalizePlateType } from '../../shared/plate.ts';
+import { SLICING_MAX_COPIES } from '../../shared/slicing.ts';
 import type { SlicerRunner } from './command.ts';
 import { plainPng, zipArchive } from './zip.ts';
 
@@ -142,7 +146,8 @@ type Plan = {
   /** Every filament given, and the numbers (from 1) of those something is printed in, each with its boxes. */
   filaments: { material: string; colour: string; filamentId: string }[];
   prints: { filament: number; boxes: Rectangle[] }[];
-  objects: number;
+  /** Their names. */
+  objects: string[];
   bedType: string;
   thumbnails: boolean;
 };
@@ -294,9 +299,8 @@ function threeMfOf(plan: Plan): Buffer {
     `    <metadata key="prediction" value="${seconds}"/>`,
     `    <metadata key="weight" value="${grams.toFixed(2)}"/>`,
     `    <metadata key="support_used" value="${plan.supports}"/>`,
-    ...Array.from(
-      { length: plan.objects },
-      (_, index) => `    <object identify_id="${index + 1}" name="object ${index + 1}" skipped="false"/>`,
+    ...plan.objects.map(
+      (name, index) => `    <object identify_id="${index + 1}" name="${name}" skipped="false"/>`,
     ),
     ...used.map((of) => {
       const { filamentId, material, colour } = plan.filaments[of.id - 1] as Plan['filaments'][number];
@@ -414,6 +418,7 @@ const JOB_KEYS = new Set([
   'filaments',
   'filament_colours',
   'arrange',
+  'copies',
 ]);
 
 /**
@@ -437,6 +442,7 @@ function jobOf(value: Record<string, unknown> | null): SlicerJob | string {
   if (unknown !== undefined) return `job.json has an unknown key: ${unknown}`;
   const { model, machine, process, filament, filaments, filament_colours: colours } = value;
   const arrange = value.arrange ?? true;
+  const copies = value.copies ?? 1;
   const rotate = value.rotate ?? { x: 0, y: 0, z: 0 };
   const orient = value.orient ?? false;
   const bedType = value.bed_type ?? 'Textured PEI Plate';
@@ -475,6 +481,9 @@ function jobOf(value: Record<string, unknown> | null): SlicerJob | string {
   ) {
     return 'job.json has a value of the wrong kind';
   }
+  if (typeof copies !== 'number' || !Number.isInteger(copies) || copies < 1 || copies > SLICING_MAX_COPIES)
+    return `job.json: copies must be a whole number from 1 to ${SLICING_MAX_COPIES}`;
+  if (copies > 1 && !arrange) return 'job.json: several copies are always arranged';
   return {
     model,
     machine: machine as string,
@@ -483,12 +492,62 @@ function jobOf(value: Record<string, unknown> | null): SlicerJob | string {
       ? { filament: filament as string }
       : { filaments: list as string[], filament_colours: colours as string[] }),
     arrange,
+    copies,
     rotate: { x: rotate.x as number, y: rotate.y as number, z: rotate.z as number },
     orient,
     bed_type: bedType,
     thumbnails,
     ...(typeof colour === 'string' ? { filament_colour: colour } : {}),
   };
+}
+
+/** What OrcaSlicer leaves between two copies, in mm, and what it keeps free at the edge of the bed. */
+const COPY_GAP = 2;
+const COPY_EDGE = 5;
+
+/**
+ * Copies of what takes `width` by `depth` in rows around the middle of the bed: how far each lies from there, and what
+ * all of them take. Only as many as fit, without a word, as OrcaSlicer does it; one is always there.
+ */
+function copiesOnBed(width: number, depth: number, copies: number) {
+  const fitting = (length: number) =>
+    Math.max(1, Math.floor((2 * BED_CENTRE - 2 * COPY_EDGE + COPY_GAP) / (length + COPY_GAP)));
+  const count = Math.min(copies, fitting(width) * fitting(depth));
+  const columns = Math.min(
+    fitting(width),
+    Math.max(Math.ceil(Math.sqrt(count)), Math.ceil(count / fitting(depth))),
+  );
+  const rows = Math.ceil(count / columns);
+  const at = (index: number, of: number, length: number) => (index - (of - 1) / 2) * (length + COPY_GAP);
+  const all = (of: number, length: number) => of * (length + COPY_GAP) - COPY_GAP;
+  return {
+    offsets: Array.from({ length: count }, (_, index) => ({
+      x: at(index % columns, columns, width),
+      y: at(Math.floor(index / columns), rows, depth),
+    })),
+    width: all(columns, width),
+    depth: all(rows, depth),
+  };
+}
+
+/** What the copies are made of: a thing with its boxes in the middle of the bed, and its name. */
+type Piece = { name: string; prints: Plan['prints'] };
+
+/** The objects of a plate and their copies, in the order they are laid: one set after the other. */
+function piecesOf(plate: Plate, given: number, copies: number): Piece[] {
+  const placed = plate.placed.filter(({ object }) =>
+    object.parts.some((part) => part.kind === 'normal_part'),
+  );
+  const places = (of: (typeof placed)[number]) => placed.filter(({ object }) => object === of.object).length;
+  return Array.from({ length: copies }, (_, set) =>
+    placed.flatMap((entry) => {
+      const piece = {
+        name: `object ${entry.object.id}${set === 0 ? '' : `_${set}`}`,
+        prints: printsOf({ ...plate, placed: [entry] }, given),
+      };
+      return Array.from({ length: set === 0 ? 1 : places(entry) }, () => piece);
+    }),
+  ).flat();
 }
 
 /** The whole model as one box in the middle of the bed. */
@@ -675,17 +734,41 @@ export function createMockSlicer(options: MockSlicerOptions): MockSlicer {
       flow: (machineChain && machineFlow(machineChain)) ?? 'standard',
     };
     const printed = size.map((value) => Math.max(value, 0.4)) as [number, number, number];
+    const copies = job.copies ?? 1;
+    const one =
+      plate && plate.shown.concat(plate.colours).some((colour) => colour > 1) && !job.orient
+        ? printsOf(plate, given.length)
+        : [{ filament: 1, boxes: [wholeBox(printed)] }];
+    // OrcaSlicer arranges the objects of a plate on their own, here in rows with room for the largest.
+    const apart = plate !== null && plate.placed.length > 1 && copies > 1;
+    const pieces = apart
+      ? piecesOf(plate, given.length, copies)
+      : Array.from({ length: copies }, (_, index) => ({
+          name: `object 1${index ? `_${index}` : ''}`,
+          prints: one,
+        }));
+    const sides = (axis: 0 | 1) =>
+      apart ? Math.max(...plate.placed.map(({ box }) => box.max[axis]! - box.min[axis]!)) : printed[axis];
+    const { offsets, width, depth } = copiesOnBed(sides(0), sides(1), pieces.length);
+    const laid = offsets.map((offset, index) => ({ ...pieces[index]!, ...offset }));
+    const prints = new Map<number, Rectangle[]>();
+    for (const { prints: of, x, y } of laid)
+      for (const { filament, boxes } of of)
+        prints.set(filament, [
+          ...(prints.get(filament) ?? []),
+          ...boxes.map((box) => ({ ...box, x0: box.x0 + x, x1: box.x1 + x, y0: box.y0 + y, y1: box.y1 + y })),
+        ]);
     const archive = threeMfOf({
-      size: printed,
+      size: [width, depth, printed[2]],
       nozzle,
       layerHeight: Number.isFinite(height) && height > 0 ? height : 0.2,
       supports,
       filaments: given,
-      prints:
-        plate && plate.shown.concat(plate.colours).some((colour) => colour > 1) && !job.orient
-          ? printsOf(plate, given.length)
-          : [{ filament: 1, boxes: [wholeBox(printed)] }],
-      objects: plate?.placed.length ?? 1,
+      prints: [...prints].sort(([a], [b]) => a - b).map(([filament, boxes]) => ({ filament, boxes })),
+      objects:
+        plate && !apart
+          ? plate.placed.flatMap(() => laid.map(({ name }) => name))
+          : laid.map(({ name }) => name),
       bedType: normalizePlateType(job.bed_type) ?? 'cool_plate',
       thumbnails: job.thumbnails,
     });

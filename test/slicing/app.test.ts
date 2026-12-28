@@ -299,6 +299,23 @@ describe('slicing through the app', () => {
     ).toEqual([[1, 7]]);
   });
 
+  it('slices as many copies as the app asks for, and says so in both languages when they do not fit', async () => {
+    start(ID_A, { copies: 4 });
+    await until(() => endedOf(ID_A) !== undefined, 'the end');
+    expect(endedOf(ID_A)!.status).toBe('done');
+    expect(service.findByAppId(ID_A)!.params.copies).toBe(4);
+    expect(queue.job(endedOf(ID_A)!.job_id!).objects).toHaveLength(4);
+
+    start(ID_B, { copies: 100 });
+    await until(() => endedOf(ID_B) !== undefined, 'the refusal');
+    const { error, job_id } = endedOf(ID_B)!;
+    expect(job_id).toBeNull();
+    expect(error).toMatchObject({ code: 'copies_do_not_fit' });
+    const [, fit] = /^(\d+) of 100$/.exec(error!.detail!)!;
+    expect(error!.message.en).toContain(`Only ${fit} of 100`);
+    expect(error!.message.de).toContain(`Nur ${fit} von 100`);
+  });
+
   it('answers a repeated start with its state and starts nothing new', async () => {
     start(ID_A);
     await until(() => endedOf(ID_A) !== undefined, 'the end');

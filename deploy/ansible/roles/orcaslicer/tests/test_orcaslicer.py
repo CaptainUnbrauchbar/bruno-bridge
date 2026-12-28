@@ -94,6 +94,12 @@ class ParseJob(unittest.TestCase):
             "colours of one filament": job_bytes(filament_colours=["#FFFFFF"]),
             "colour and list": project_bytes(filament_colour="#FFFFFF"),
             "arrange not bool": job_bytes(arrange=0),
+            "no copy": job_bytes(copies=0),
+            "too many copies": job_bytes(copies=101),
+            "copies bool": job_bytes(copies=True),
+            "copies no whole number": job_bytes(copies=2.5),
+            "copies as text": job_bytes(copies="2"),
+            "copies without arranging": project_bytes(copies=2),
             "parent folder": job_bytes(machine="../m.json"),
             "hidden folder": job_bytes(filament=".base/f.json"),
             "too deep": job_bytes(filament="a/b/c/d/f.json"),
@@ -257,6 +263,23 @@ class CommandLines(unittest.TestCase):
         self.assertEqual(argv[argv.index("--arrange") + 1], "1")
         self.assertEqual(argv[argv.index("--slice") + 1], "0")
         self.assertNotIn("--allow-newer-file", argv)
+
+    def test_copies(self):
+        def argv(data):
+            return slice_.orca_argv(slice_.parse_job(data), "/o/AppRun", "/d", "/o", "/m", self.presets)
+
+        stl = argv(job_bytes(copies=6))
+        self.assertEqual(stl[stl.index("--clone-objects") + 1], "6")
+        self.assertEqual(stl[stl.index("--slice") + 1], "1")
+        self.assertNotIn("--repetitions", stl)
+        project = argv(project_bytes(arrange=True, copies=100))
+        self.assertEqual(project[project.index("--repetitions") + 1], "100")
+        self.assertEqual(project[project.index("--slice") + 1], "1")
+        self.assertNotIn("--clone-objects", project)
+        for one in (argv(job_bytes(copies=1)), argv(project_bytes(copies=1))):
+            self.assertNotIn("--clone-objects", one)
+            self.assertNotIn("--repetitions", one)
+        self.assertEqual(argv(job_bytes(copies=1)), argv(job_bytes()))
 
     def test_without_pictures_and_colour(self):
         job = slice_.parse_job(job_bytes(thumbnails=False, orient=True))
