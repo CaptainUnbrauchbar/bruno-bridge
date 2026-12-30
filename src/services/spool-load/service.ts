@@ -125,7 +125,7 @@ import type {
 } from '../../shared/spool-load.ts';
 import { validateSlotAddress } from '../printer/commands.ts';
 import { findSlot, slotsAwaitedError, type PrinterControlService } from '../printer/control.ts';
-import { EXTERNAL_AMS_ID, type SlotDetail } from '../printer/model.ts';
+import { EXTERNAL_AMS_ID, TRAY_READY_UNSET, type SlotDetail } from '../printer/model.ts';
 import type { SlotService } from '../slots/service.ts';
 import type { SlotObservation, SlotSource } from '../slots/source.ts';
 import { SpoolConflictError, type SpoolService } from '../spools/service.ts';
@@ -800,10 +800,16 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
 
   /**
    * Whether such a slot can be set up as the report shows it: it names its values again (a slot filled a moment ago
-   * reports none for a few seconds) and the AMS does not read it.
+   * reports none for a few seconds, nor does one without a filament setting) and the AMS does not read it.
    */
   function takenAsItStands(w: Window, slot: SpoolLoadSlot, detail: SlotDetail | undefined): boolean {
-    return detail !== undefined && detail.bambu !== null && !isReading(detail) && feedsPrint(w, slot);
+    return (
+      detail !== undefined &&
+      detail.bambu !== null &&
+      detail.state !== TRAY_READY_UNSET &&
+      !isReading(detail) &&
+      feedsPrint(w, slot)
+    );
   }
 
   /** One fresh report while the window waits for an insertion. */

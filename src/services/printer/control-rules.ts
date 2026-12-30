@@ -38,7 +38,7 @@ import type { PrinterStateName } from '../../shared/printer.ts';
 import type { Msg } from '../../shared/i18n/api/index.ts';
 import type { PlateState } from '../queue/machine.ts';
 import { AIRDUCT_MODE_ID, validateAmsSlotAddress, type SlotAddress } from './commands.ts';
-import { TRAY_READ_STATES, TRAY_READY, type Feed, type SlotDetail } from './model.ts';
+import { isTrayReady, TRAY_READ_STATES, type Feed, type SlotDetail } from './model.ts';
 import { isObject, type Json, type JsonObject } from './report.ts';
 
 /** What the rules know at the moment of a command. */
@@ -152,7 +152,7 @@ export function requireLoadAllowed(
   const slot = slotAt(ctx.slots, address);
   if (!slot) throw notFound((m) => m.slots.unknownSlot(address.amsId, address.trayId));
   if (slot.present !== true) throw conflict((m) => m.slots.slotEmpty);
-  if (slot.state !== TRAY_READY || slot.reading === true) throw conflict((m) => m.slots.slotNotReady);
+  if (!isTrayReady(slot) || slot.reading === true) throw conflict((m) => m.slots.slotNotReady);
   return { slot, temperature: filamentChangeTemperature(slot) };
 }
 

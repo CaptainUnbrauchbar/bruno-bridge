@@ -24,6 +24,7 @@ const full: JsonObject = {
   ams: {
     tray_exist_bits: '1',
     tray_reading_bits: '0',
+    tray_read_done_bits: '7',
     tray_hall_out_bits: '0',
     tray_now: '255',
     ams: [{ id: '0', tray: [{ id: '0', state: 11, tray_type: 'PLA' }] }],
@@ -116,6 +117,7 @@ describe('slot values that do not come after a connect', () => {
         'units',
         'tray_exist_bits',
         'tray_reading_bits',
+        'tray_read_done_bits',
         'tray_hall_out_bits',
         'snow',
         'tray_now',

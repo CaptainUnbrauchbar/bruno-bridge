@@ -501,6 +501,28 @@ describe('a known tag on the reader', () => {
     expect(events.at(-1)?.state).toEqual(load.state());
   });
 
+  it('writes a slot the printer shows "?" for: read without a tag, no filament set (state 9)', async () => {
+    // At the printer, 2026-12-30: a Bambu spool pulled out, the scanned one pushed in, and the slot stayed at 9.
+    const { nfc, load, kinds, win, writes, assignments, feed } = await setup();
+    const unset = slot(0, 3, { state: 9, ...unread, bambu: false, nozzle_temp_min: null, remain: null });
+    nfc.place(tag(PETG_TAG));
+
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    feed.report(withSlots(unset));
+    await vi.advanceTimersByTimeAsync(2_000);
+    feed.report(withSlots(unset));
+    expect(win().status).toBe('reading');
+    expect(writes).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    feed.report(withSlots(unset));
+    await load.idle();
+
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
+    expect(writes).toMatchObject([{ amsId: 0, trayId: 3, setting: { tray_type: 'PETG' } }]);
+    expect(win()).toMatchObject({ status: 'assigned', source: 'scan', failure: null });
+    expect(assignments()).toEqual([[0, 3, PETG, 'scan']]);
+  });
+
   it('counts the spool as put aside after 60 s without an insertion', async () => {
     const { nfc, kinds, win, push, writes, assignments } = await setup();
     nfc.place(tag(PETG_TAG));

@@ -8,8 +8,8 @@
 //   - A slot assigned an original Bambu spool is released when it shows another Bambu spool ID or no Bambu spool
 //     any more (`tray_changed`).
 //   - A slot assigned any other spool is released when it now shows an original Bambu spool (`bambu_spool`).
-//   - Both only once the AMS has read the slot (`state` 11): while it reads, the tag fields may be zeros for a
-//     moment, and an assignment would end and come back.
+//   - Both only once the AMS has read the slot (`state` 11, or 9 without a filament setting): while it reads, the
+//     tag fields may be zeros for a moment, and an assignment would end and come back.
 //   - An original Bambu spool in a slot without an assignment, whose spool ID a spool of the copy has, is assigned
 //     to that spool (`source: 'bambu'`) – not while the slot is unverified.
 //   - Unverified: a slot seen empty stays so until a report shows a read state (1, 5, 17, 21) for it – after a push,
@@ -24,7 +24,13 @@
 //     now shows none, ready and with the tag fields reported as zeros (`bambu: false`), holds a third-party spool
 //     the AMS has read: retagged too (a stale tag would still show, and a read in progress is no state 11).
 
-import { EXTERNAL_AMS_ID, TRAY_READ_STATES, TRAY_READY, type SlotDetail } from '../printer/model.ts';
+import {
+  EXTERNAL_AMS_ID,
+  isTrayReady,
+  TRAY_READ_STATES,
+  TRAY_READY,
+  type SlotDetail,
+} from '../printer/model.ts';
 import type { SlotReleaseReason } from '../../shared/slots.ts';
 import type { AssignmentRow, SlotTag } from './store.ts';
 
@@ -35,7 +41,7 @@ export function releaseReason(
 ): Exclude<SlotReleaseReason, 'released' | 'moved' | 'replaced'> | null {
   if (assignment.ams_id === EXTERNAL_AMS_ID || !slot) return null;
   if (slot.present === false) return 'removed';
-  if (slot.state !== TRAY_READY) return null;
+  if (!isTrayReady(slot)) return null;
   if (assignment.source === 'bambu') {
     if (slot.bambu === false) return 'tray_changed';
     if (slot.tray_uuid !== null && slot.tray_uuid !== assignment.tray_uuid) return 'tray_changed';
@@ -68,6 +74,8 @@ export function bambuSpoolIdOf(slot: SlotDetail): string | null {
 /**
  * The tag a slot shows once the AMS has read it (state 11, not reading), to be compared after the slot was seen empty;
  * `null` while it says nothing about one (empty, reading, not reported). Both fields `null`: a spool without a tag.
+ * A slot at 9 says nothing here either: what it shows after an insertion during a print, without a read, was never
+ * recorded, so it stays unverified until a report shows the read.
  */
 export function shownTag(slot: SlotDetail): SlotTag | null {
   if (slot.ams_id === EXTERNAL_AMS_ID || slot.present === false || slot.reading === true) return null;

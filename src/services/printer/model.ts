@@ -117,7 +117,8 @@
 //                     shows 1 (to-do snapshot-fans-airduct-recording)
 //   slot details      every AMS tray and the external holder as the printer reports them, for the slot assignment
 //                     (AP-33): the raw tray `state` (10 empty, 1/17 inserted, 5/21 reading, 27 read or rotating,
-//                     11 ready; spike B), tray_type, tray_info_idx, tray_color (RRGGBBAA, as reported),
+//                     11 ready; spike B; 9 ready with no filament set, below), tray_type, tray_info_idx,
+//                     tray_color (RRGGBBAA, as reported),
 //                     nozzle_temp_min/max (strings in vir_slot, numbers or strings in a tray), tray_uuid and tag_uid
 //                     (`null` when absent or all zeros), cali_idx (the K profile; -1 the printer default), remain;
 //                     `reading` the slot's bit of p.ams.tray_reading_bits (the AMS reads its tag), `hall_out` its bit
@@ -125,6 +126,11 @@
 //                     loaded, and for about 1.3 s during a feed check, `ams_select_slot`). Bit unit × 4 + slot, as
 //                     tray_exist_bits; `null` for an AMS HT and when the field is missing. Internal: never in the
 //                     snapshot
+//   state 9           the AMS has read the slot, found no Bambu tag, and the printer keeps no filament setting for it
+//                     (the screen shows "?"): `{ id, state: 9 }` and nothing else, its bit of p.ams.tray_exist_bits
+//                     and p.ams.tray_read_done_bits set (at the printer, 2026-12-30: a third-party spool pushed in
+//                     where a Bambu spool was pulled out). It stays so until somebody sets the filament. So such a
+//                     slot is `bambu: false`, not unknown – unless its read-done bit is 0 or its read bit is 1
 //   slot parts        the pieces of a report all of that is decoded from (`SLOT_PARTS`): the tracker (state.ts) notes
 //                     which of them a report of the current connection has carried, because the merge keeps the
 //                     values of before an outage and a partial report would pass them off as the printer's now
@@ -229,6 +235,11 @@ export const EXTERNAL_AMS_ID = 255;
 export const EXTERNAL_TRAY_ID = 254;
 /** Tray `state` of a slot whose spool the AMS has read and that is ready to load (spike B). */
 export const TRAY_READY = 11;
+/**
+ * Tray `state` of a slot whose spool the AMS has read without finding a Bambu tag and for which the printer keeps no
+ * filament setting: ready too, but it reports nothing else until its filament is set (see the header, "state 9").
+ */
+export const TRAY_READY_UNSET = 9;
 
 /** One filament position as the printer reports it: an AMS tray or the external holder. */
 export type SlotDetail = {
@@ -236,7 +247,10 @@ export type SlotDetail = {
   ams_id: number;
   /** The slot within the unit; 254 for the external holder. */
   tray_id: number;
-  /** The raw tray `state` (10 empty, 11 ready, …); `null` for the external holder, which has no sensor. */
+  /**
+   * The raw tray `state` (10 empty, 11 ready, 9 ready with no filament set, …); `null` for the external holder,
+   * which has no sensor.
+   */
   state: number | null;
   present: boolean | null;
   tray_type: string | null;
@@ -268,6 +282,13 @@ const GCODE_STATES = new Map<string, PrinterStateName>([
   ['FINISH', 'finished'],
   ['FAILED', 'failed'],
 ]);
+
+/**
+ * The AMS is done with the slot's spool: `state` 11, or 9 once the slot counts as read (`bambu: false`). The tag
+ * fields of a slot at 11 may still be missing (`bambu: null`), and the read bit is the caller's to look at.
+ */
+export const isTrayReady = (slot: Pick<SlotDetail, 'state' | 'bambu'>): boolean =>
+  slot.state === TRAY_READY || (slot.state === TRAY_READY_UNSET && slot.bambu === false);
 
 /** Tray `state` of an empty slot. */
 const TRAY_EMPTY = 10;
@@ -451,7 +472,11 @@ function slotDetail(
   present: boolean | null,
   inUse: boolean,
   bits: { reading: boolean | null; hall_out: boolean | null } = { reading: null, hall_out: null },
+  readDone: boolean | null = null,
 ): SlotDetail {
+  // Read without a Bambu tag, and no filament set: the tray has no tag fields to say so (see the header).
+  const readUnset =
+    state === TRAY_READY_UNSET && present !== false && readDone !== false && bits.reading !== true;
   return {
     ...address,
     state,
@@ -465,7 +490,7 @@ function slotDetail(
     tag_uid: tagOf(tray.tag_uid),
     cali_idx: int(tray.cali_idx),
     remain: int(tray.remain),
-    bambu: bambuSpool(tray),
+    bambu: bambuSpool(tray) ?? (readUnset ? false : null),
     in_use: inUse,
     ...bits,
   };
@@ -637,7 +662,8 @@ function decodeUnits(p: JsonObject, feed: Feed): { units: AmsUnit[]; slots: Slot
           reading: id < 4 ? hexBit(ams.tray_reading_bits, id * 4 + slot) : null,
           hall_out: id < 4 ? hexBit(ams.tray_hall_out_bits, id * 4 + slot) : null,
         };
-        slots.push(slotDetail(tray, { ams_id: id, tray_id: slot }, state, present, inUse, bits));
+        const readDone = id < 4 ? hexBit(ams.tray_read_done_bits, id * 4 + slot) : null;
+        slots.push(slotDetail(tray, { ams_id: id, tray_id: slot }, state, present, inUse, bits, readDone));
         // The same reading as the automatic re-check waits for (src/index.ts) and the slot assignment (slots/rules).
         const reading = bits.reading === true || (state !== null && TRAY_READ_STATES.has(state));
         return { slot, ...contents(tray, present, inUse), ...(reading ? { reading: true as const } : {}) };
@@ -806,6 +832,7 @@ function positiveNum(value: Json | undefined): number | null {
  *   units               p.ams.ams (an array): the AMS units with their trays
  *   tray_exist_bits     p.ams.tray_exist_bits: `present`
  *   tray_reading_bits   p.ams.tray_reading_bits: `reading`, and whether a slot named as the feed is only being read
+ *   tray_read_done_bits p.ams.tray_read_done_bits: whether a slot without tag fields was read (`state` 9)
  *   tray_hall_out_bits  p.ams.tray_hall_out_bits: `hall_out`
  *   snow                p.device.extruder.info (an array; `snow` of its first entry): `in_use`
  *   tray_now            p.ams.tray_now: `in_use` without `snow`
@@ -831,6 +858,7 @@ export const SLOT_PARTS = [
   'units',
   'tray_exist_bits',
   'tray_reading_bits',
+  'tray_read_done_bits',
   'tray_hall_out_bits',
   'snow',
   'tray_now',
@@ -867,6 +895,7 @@ const REPORT_PART_VALUE: Record<ReportPart, (p: JsonObject) => Json | undefined>
   units: (p) => arrayOnly(at(p, 'ams', 'ams')),
   tray_exist_bits: (p) => at(p, 'ams', 'tray_exist_bits'),
   tray_reading_bits: (p) => at(p, 'ams', 'tray_reading_bits'),
+  tray_read_done_bits: (p) => at(p, 'ams', 'tray_read_done_bits'),
   tray_hall_out_bits: (p) => at(p, 'ams', 'tray_hall_out_bits'),
   snow: (p) => arrayOnly(at(p, 'device', 'extruder', 'info')),
   tray_now: (p) => at(p, 'ams', 'tray_now'),

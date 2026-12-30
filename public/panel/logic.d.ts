@@ -446,6 +446,7 @@ export function summarizePreflightChecks(
 export const EXTERNAL_AMS_ID: number;
 export const EXTERNAL_TRAY_ID: number;
 export const TRAY_READY: number;
+export const TRAY_READY_UNSET: number;
 export const LOW_FILL_PERCENT: number;
 export const SPOOL_PAGE_LIMIT: number;
 

@@ -140,8 +140,8 @@ export const SlotSchema = z
       .nullable()
       .meta({
         description:
-          'The raw tray state of the AMS: 10 empty, 11 ready, others while it reads a spool; `null` for the ' +
-          'external holder',
+          'The raw tray state of the AMS: 10 empty, 11 ready, 9 ready with no filament set at the printer (it ' +
+          'shows "?"), others while it reads a spool; `null` for the external holder',
       }),
     in_use: z.boolean().meta({ description: 'The printer feeds from this position right now' }),
     reported: SlotReportedSchema.nullable().meta({

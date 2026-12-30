@@ -180,6 +180,10 @@ function harness(options: { publish?: (payload: Record<string, unknown>) => Prom
     setTray: (index: number, change: Tray) => {
       trays = trays.map((tray, i) => (i === index ? { ...tray, ...change } : tray));
     },
+    /** The whole tray, with nothing left of what it reported before. */
+    replaceTray: (index: number, next: Tray) => {
+      trays = trays.map((tray, i) => (i === index ? next : tray));
+    },
     setExtra: (next: Record<string, unknown>) => {
       extra = next;
     },
@@ -481,6 +485,31 @@ describe('writeSlot: refusals', () => {
     expect(error.status).toBe(status);
     expect(text(error)).toContain(words);
     expect(h.published).toEqual([]);
+  });
+
+  it('writes a slot read without a tag that has no filament set (state 9)', async () => {
+    const h = harness();
+    h.replaceTray(0, { id: '0', state: 9 });
+    h.setAms({ tray_read_done_bits: '3', tray_reading_bits: '8' });
+    h.report();
+    const pending = h.control.writeSlot({ ...SLOT_0, setting: PETG });
+    await flush();
+
+    expect(h.published).toMatchObject([
+      { print: { command: 'ams_filament_setting', ams_id: 0, tray_id: 0, tray_type: 'PETG' } },
+    ]);
+    h.clock.fireNext();
+    await rejection(pending);
+
+    // Not read to the end: it may still turn out to hold a Bambu spool.
+    const early = harness();
+    early.replaceTray(0, { id: '0', state: 9 });
+    early.setAms({ tray_read_done_bits: '2' });
+    early.report();
+    const error = await rejection(early.control.writeSlot({ ...SLOT_0, setting: PETG }));
+    expect(error.status).toBe(409);
+    expect(text(error)).toContain('still reading');
+    expect(early.published).toEqual([]);
   });
 
   it('refuses a ready slot whose tag fields are not reported yet', async () => {
@@ -1015,6 +1044,24 @@ describe('rereadSlot', () => {
     expect(result.started_at < result.finished_at).toBe(true);
     expect(h.control.busy()).toBe(false);
     expect(h.clock.pending).toEqual([]);
+  });
+
+  it('ends at a slot without a tag and without a filament set (state 9)', async () => {
+    const h = harness();
+    h.replaceTray(0, { id: '0', state: 9 });
+    h.setAms({ tray_read_done_bits: '3' });
+    h.report();
+    const pending = h.control.rereadSlot(SLOT_0);
+    await flush();
+    h.replaceTray(0, { id: '0', state: 5 });
+    h.setAms({ tray_read_done_bits: '2', tray_reading_bits: '1' });
+    h.report();
+    await flush();
+    h.replaceTray(0, { id: '0', state: 9 });
+    h.setAms({ tray_read_done_bits: '3', tray_reading_bits: '0' });
+    h.report();
+
+    expect((await pending).slot).toMatchObject({ state: 9, bambu: false, tray_type: null });
   });
 
   it('waits through the fill-level estimation of a Bambu spool and answers its new remain', async () => {

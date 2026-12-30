@@ -2143,7 +2143,7 @@ when they need it. Read the section of the area you change; keep it current in t
     Refused (409) while another command waits for its confirmation (and a start or a plate scan is refused while a
     slot is written), during a filament change, for the slot that feeds the extruder, for an AMS slot that is not
     present or not ready (`state` 11 with its tag fields reported – until then it may still turn out to be a Bambu
-    spool), and **always for an original Bambu spool** (own text); 404 for a slot the report does not name; the
+    spool –, or `state` 9 with its read done, below), and **always for an original Bambu spool** (own text); 404 for a slot the report does not name; the
     external holder has no sensor and no state, so neither check applies to it. Sends `ams_filament_setting` – for
     an AMS slot with exactly the seven fields of spike B (`ams_id`, `tray_id`, `tray_info_idx`, `tray_color`,
     `nozzle_temp_min`, `nozzle_temp_max`, `tray_type`; value types as recorded), for the external holder (the
@@ -2151,6 +2151,13 @@ when they need it. Read the section of the area you change; keep it current in t
     `print-external` (the printer's echo at 00:07:02, success, `vir_slot` changed) – and counts it as done only
     when a later report shows material, filament ID, colour (by RGB, any case) and both temperatures in the slot
     (10 s, then 504). A `FAIL` answer or a lost connection fails fast, as for every command.
+  - **Ready without a filament set (`state` 9, `isTrayReady`):** a slot the AMS has read, that has no Bambu tag and
+    for which the printer keeps no filament setting (its screen shows "?"), reports `{ id, state: 9 }` and nothing
+    else, with its bits of `tray_exist_bits` and `tray_read_done_bits` set, until somebody sets its filament
+    (`../docs/HARDWARE.md`, 2026-12-30). The model takes it as `bambu: false` once its read-done bit is set and its
+    read bit is not; everything that asks for a ready slot – the write, the feed check, the re-read, the load window,
+    the panel – takes 9 like 11 then. Only the comparison of tags after a slot was seen empty (`shownTag`) does not:
+    what a slot filled during a print shows without a read was never recorded with 9.
   - **Feed check and re-read** (to-do `ams-slot-check-and-reread`; built 2026-12-18, **not yet tried through the
     bridge** – the two commands are confirmed on the P2S with an AMS 2 Pro from the screen and over MQTT,
     `../docs/HARDWARE.md`): `checkSlotFeed` sends `ams_select_slot`, `rereadSlot` sends `ams_get_rfid`, both
@@ -2478,7 +2485,9 @@ when they need it. Read the section of the area you change; keep it current in t
     `k_profile: null`) and refuses it otherwise (`write_failed` with that text; a choice by hand at once, 409). A
     filament change of the AMS – feeding the new filament to the nozzle – is waited out first, as for any set-up.
   - **Read** (`advanceRead`): the slot is read when it is at `state` 11 without its read bit and with its tag fields
-    reported (until then it may still turn out to hold a Bambu spool). After a read state was seen (1, 5, 17, 21 or
+    reported (until then it may still turn out to hold a Bambu spool). A slot without a filament setting stays at
+    `state` 9 (above) and is taken once it stayed so for 3 s, also after a read: it has no fields to go by, and the
+    fields came one report late once (`slot-insert` 23:45:42). After a read state was seen (1, 5, 17, 21 or
     the read bit) that is at once; without one – during a print or with filament loaded the AMS reads no tag and
     the slot is back within a second with the values of the spool before – only after it stayed ready for 3 s
     (`LOAD_SETTLE_MS`; the read starts about 2.5 s after a push), so that a read that begins late is not cut short.

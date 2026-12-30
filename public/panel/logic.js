@@ -3037,6 +3037,8 @@ export const EXTERNAL_AMS_ID = 255;
 export const EXTERNAL_TRAY_ID = 254;
 /** The tray state of an AMS slot that the AMS has read. */
 export const TRAY_READY = 11;
+/** The same for a slot without a Bambu tag whose filament nobody has set yet (the printer shows "?"). */
+export const TRAY_READY_UNSET = 9;
 /** At or below this fill level a spool counts as low. */
 export const LOW_FILL_PERCENT = 20;
 /** How many spools the picker asks for (the bridge's maximum page). */
@@ -3129,6 +3131,11 @@ export function holderShowsFilament(slot) {
   return filled(slot.reported?.tray_type) || filled(slot.reported?.tray_info_idx);
 }
 
+/** The AMS is done with the slot's spool (the bridge's `isTrayReady`). */
+function trayReady(slot) {
+  return slot.state === TRAY_READY || (slot.state === TRAY_READY_UNSET && slot.reported?.bambu === false);
+}
+
 function actionBlock(slot, action, ctx) {
   if (ctx.appConfigured === false) return 'app_off';
   // Linking changes the spool in the app; the bridge assigns it by itself afterwards.
@@ -3142,7 +3149,7 @@ function actionBlock(slot, action, ctx) {
   if (slot.in_use) return 'in_use';
   if (!slot.external) {
     if (slot.present !== true) return 'empty';
-    if (slot.state !== TRAY_READY || slot.reported.bambu === null) return 'reading';
+    if (!trayReady(slot) || slot.reported.bambu === null) return 'reading';
   }
   return null;
 }
@@ -3271,7 +3278,7 @@ function feederBlock(slot, ctx, reread) {
   if (slot.present !== true) return 'empty';
   if (slot.in_use) return 'in_use';
   if (reread && ctx.extruderLoaded) return 'extruder_loaded';
-  if (slot.state !== TRAY_READY) return 'reading';
+  if (!trayReady(slot)) return 'reading';
   return null;
 }
 
