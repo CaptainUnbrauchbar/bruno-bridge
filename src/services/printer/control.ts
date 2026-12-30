@@ -18,7 +18,7 @@
 //     pre-flight cannot see `ams_status`) and while another command waits for its confirmation.
 //   - `writeSlot` (AP-33) writes a slot with `ams_filament_setting` and then selects its K profile: never for an
 //     original Bambu spool, never for the slot that feeds the extruder, never during a filament change or while
-//     another command waits, and for an AMS slot only once the AMS reports it present and ready (`state` 11). The
+//     another command waits, and for an AMS slot only once the AMS reports it present and ready (`isTrayReady`). The
 //     K profile is the printer's own one for the filament ID and the nozzle (`kprofile.ts`); a K step that fails
 //     leaves the written filament values as they are and says so in the result.
 //   - `clearExternalHolder` resets the external holder's filament setting to empty at the release of its spool (the
@@ -29,7 +29,7 @@
 //     within the slot write's time is logged and answered `not_confirmed`, never sent again.
 //   - `checkSlotFeed` (`ams_select_slot`) and `rereadSlot` (`ams_get_rfid`) act on an AMS slot only, never the
 //     external holder, and only outside a print and a filament change, while no other command waits, and for a slot
-//     that is present, ready (`state` 11, not being read) and not loaded. The re-read also needs an empty extruder
+//     that is present, ready (`isTrayReady`, not being read) and not loaded. The re-read also needs an empty extruder
 //     (feed `none`): the AMS reads no tag while a spool is loaded (HARDWARE.md). Both count as busy while they run.
 //     The feed check is confirmed by a report showing the feeder move (the slot's hall bit or `state` 27) and done
 //     when the slot is ready again; the re-read by a report showing the slot being read (a read state or its
@@ -142,7 +142,7 @@ import {
   EXTERNAL_TRAY_ID,
   SLOT_PARTS,
   TRAY_READ_STATES,
-  TRAY_READY,
+  isTrayReady,
   type PrinterStatus,
   type ReportPart,
   type SlotDetail,
@@ -220,7 +220,7 @@ export function requireWritableSlot(slots: readonly SlotDetail[], address: SlotA
   if (slot.ams_id !== EXTERNAL_AMS_ID) {
     if (slot.present !== true) throw conflict((m) => m.slots.slotEmpty);
     // A slot whose tag fields are not reported yet may still turn out to hold a Bambu spool.
-    if (slot.state !== TRAY_READY || bambu === 'unknown') throw conflict((m) => m.slots.slotNotReady);
+    if (!isTrayReady(slot) || bambu === 'unknown') throw conflict((m) => m.slots.slotNotReady);
   }
   return slot;
 }
@@ -257,7 +257,7 @@ export function requireFeederSlot(
   if (slot.present !== true) throw conflict((m) => m.slots.slotEmpty);
   if (slot.in_use) throw conflict((m) => m.slots.slotInUse);
   if (action === 'reread' && printer.extruderEmpty !== true) throw conflict((m) => m.slots.extruderLoaded);
-  if (slot.state !== TRAY_READY || slot.reading === true) throw conflict((m) => m.slots.slotNotReady);
+  if (!isTrayReady(slot) || slot.reading === true) throw conflict((m) => m.slots.slotNotReady);
   return slot;
 }
 
@@ -1521,7 +1521,7 @@ export function createPrinterControlService({
               if (slot.hall_out === true || slot.state === TRAY_MOVING) movedAt = at;
               return null;
             }
-            return slot.state === TRAY_READY && slot.hall_out !== true ? at : null;
+            return isTrayReady(slot) && slot.hall_out !== true ? at : null;
           },
         );
         log.info('Checked the feed of a slot', { ams_id: address.amsId, tray_id: address.trayId });
@@ -1561,7 +1561,7 @@ export function createPrinterControlService({
             const slot = findSlot(status.slots, address);
             if (!slot) return null;
             if (slot.present === false) return { at, slot, emptied: true };
-            if (slot.state !== TRAY_READY || slot.reading === true || slot.bambu === null) return null;
+            if (!isTrayReady(slot) || slot.reading === true || slot.bambu === null) return null;
             lastRead = { at, slot, emptied: false };
             return slot.bambu === false || (slot.remain !== null && slot.remain >= 0) ? lastRead : null;
           },

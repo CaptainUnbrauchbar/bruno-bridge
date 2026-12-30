@@ -129,6 +129,7 @@ import {
   summarizePreflightChecks,
   TAP_ABSORB_MS,
   TRAY_READY,
+  TRAY_READY_UNSET,
   TEXTS,
   unitLabel,
   validBuild,
@@ -156,6 +157,7 @@ import {
   EXTERNAL_AMS_ID as BRIDGE_EXTERNAL_AMS_ID,
   EXTERNAL_TRAY_ID as BRIDGE_EXTERNAL_TRAY_ID,
   TRAY_READY as BRIDGE_TRAY_READY,
+  TRAY_READY_UNSET as BRIDGE_TRAY_READY_UNSET,
 } from '../src/services/printer/model.ts';
 import { PLATE_TYPES } from '../src/shared/plate.ts';
 import { SLOT_RELEASE_REASONS } from '../src/shared/slots.ts';
@@ -1701,6 +1703,7 @@ describe('the spools in the slots (AP-33)', () => {
     expect(EXTERNAL_AMS_ID).toBe(BRIDGE_EXTERNAL_AMS_ID);
     expect(EXTERNAL_TRAY_ID).toBe(BRIDGE_EXTERNAL_TRAY_ID);
     expect(TRAY_READY).toBe(BRIDGE_TRAY_READY);
+    expect(TRAY_READY_UNSET).toBe(BRIDGE_TRAY_READY_UNSET);
     for (const lang of ['en', 'de'] as const) {
       const texts = TEXTS[lang];
       for (const reason of [...SLOT_RELEASE_REASONS, 'replaced']) {
@@ -1814,6 +1817,18 @@ describe('the spools in the slots (AP-33)', () => {
         enabled: false,
         reason,
       });
+    });
+
+    it('offers a slot read without a tag that has no filament set (state 9), and its feeder actions', () => {
+      const reported = { tray_type: null, bambu: false, tray_uuid: null, cali_idx: null };
+      const unset = slot({ state: 9, reported } as Partial<PanelSlot>);
+      expect(slotActions(unset, ready)).toMatchObject({ primary: 'assign', enabled: true, reason: null });
+      expect(slotFeederActions(unset, { ...ready, printing: false, extruderLoaded: false })).toMatchObject({
+        check: { enabled: true },
+        reread: { enabled: true },
+      });
+      const early = slot({ state: 9, reported: { ...reported, bambu: null } } as Partial<PanelSlot>);
+      expect(slotActions(early, ready)).toMatchObject({ enabled: false, reason: 'reading' });
     });
 
     it('refuses without the printer, the app access or the slot assignment, but still releases', () => {

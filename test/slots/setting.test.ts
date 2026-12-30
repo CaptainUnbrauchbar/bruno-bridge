@@ -94,6 +94,14 @@ describe('the rules of the watcher', () => {
     expect(releaseReason(manual, slot(0, 0, { bambu: null }))).toBeNull();
   });
 
+  it('releases a Bambu slot that was read without a tag and has no filament set (state 9)', () => {
+    const unset = { state: 9, tray_type: null, tray_info_idx: null };
+    expect(releaseReason(bambu, slot(0, 0, { ...unset, bambu: false }))).toBe('tray_changed');
+    // Not known to be read: nothing ends.
+    expect(releaseReason(bambu, slot(0, 0, { ...unset, bambu: null }))).toBeNull();
+    expect(releaseReason(manual, slot(0, 0, { ...unset, bambu: false }))).toBeNull();
+  });
+
   it('releases a Bambu slot that shows another spool ID or no Bambu spool', () => {
     expect(releaseReason(bambu, slot(0, 0, { bambu: true, tray_uuid: UUID }))).toBeNull();
     expect(releaseReason(bambu, slot(0, 0, { bambu: true, tray_uuid: null }))).toBeNull();

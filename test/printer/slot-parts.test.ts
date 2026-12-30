@@ -52,6 +52,7 @@ const full = (change: { trays?: JsonObject[]; bits?: string; snow?: number } = {
   ams: {
     tray_exist_bits: change.bits ?? '7',
     tray_reading_bits: '0',
+    tray_read_done_bits: '7',
     tray_hall_out_bits: '0',
     tray_now: '255',
     ams: [{ id: '0', tray: change.trays ?? [tray(0), tray(1), tray(2), emptyTray(3)] }],
@@ -64,6 +65,7 @@ const P2S_PARTS: SlotPart[] = [
   'units',
   'tray_exist_bits',
   'tray_reading_bits',
+  'tray_read_done_bits',
   'tray_hall_out_bits',
   'snow',
   'tray_now',
@@ -211,6 +213,7 @@ describe('the slot values of the current connection', () => {
     const steps: JsonObject[] = [
       { command: 'push_status', ams: { ams: [{ id: '0', tray: [tray(0)] }], tray_exist_bits: '1' } },
       { command: 'push_status', ams: { tray_reading_bits: '0', tray_hall_out_bits: '0', tray_now: '255' } },
+      { command: 'push_status', ams: { tray_read_done_bits: '1' } },
       {
         command: 'push_status',
         gcode_state: 'IDLE',
@@ -228,7 +231,7 @@ describe('the slot values of the current connection', () => {
       missing.push(slotPartsMissing(state).length);
     });
 
-    expect(missing).toEqual([10, 7, 1, 0]);
+    expect(missing).toEqual([11, 8, 7, 1, 0]);
   });
 
   it('need nothing the merged report does not hold: a printer without an AMS, the first report ever', () => {

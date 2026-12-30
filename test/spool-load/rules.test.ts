@@ -159,6 +159,27 @@ describe('when the AMS has read the slot', () => {
     ).toEqual(['wait', 'wait', 'wait', 'wait', 'wait', 'ready']);
   });
 
+  it('takes a slot read without a tag and without a filament setting (9) once it stayed so for 3 s', () => {
+    const unset = { state: 9, tray_type: null, bambu: false };
+    const reading = { state: 5, reading: true, ...unread };
+    expect(run([reading, unset, unset, unset, unset])).toEqual(['wait', 'wait', 'wait', 'wait', 'ready']);
+    // Without a read state seen the same.
+    expect(run([unset, unset, unset, unset])).toEqual(['wait', 'wait', 'wait', 'ready']);
+    // Its fields may come a report late: a Bambu spool then is measured first, as ever.
+    const bambu = { state: 11, bambu: true, tray_uuid: UUID };
+    expect(run([reading, unset, { ...bambu, remain: -1 }, { ...bambu, remain: 73 }])).toEqual([
+      'wait',
+      'wait',
+      'wait',
+      'ready',
+    ]);
+    // Not known to be read (its read-done bit is 0): never.
+    expect(run(Array.from({ length: 8 }, () => ({ ...unset, bambu: null })))).not.toContain('ready');
+    // Chosen by hand it is set up at once.
+    expect(readyAsItStands(slot(0, 1, unset))).toBe(true);
+    expect(manualChoice(slot(0, 1, unset), false, false)).toBe('set_up');
+  });
+
   it('waits until the AMS has measured a Bambu spool it has read: 27 and 11 with remain -1 are not it', () => {
     const bambu = { bambu: true, tray_uuid: UUID };
     expect(

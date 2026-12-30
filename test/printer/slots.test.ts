@@ -17,7 +17,7 @@ import {
   type SlotSetting,
 } from '../../src/services/printer/commands.ts';
 import { chooseKProfile, parseKProfiles, type KProfile } from '../../src/services/printer/kprofile.ts';
-import { decodeStatus, type Feed, type SlotDetail } from '../../src/services/printer/model.ts';
+import { decodeStatus, isTrayReady, type Feed, type SlotDetail } from '../../src/services/printer/model.ts';
 import { isObject, parseCommandReply } from '../../src/services/printer/report.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import { readRecording, recordingFile, replay, stepAt, type Step } from './recordings.ts';
@@ -166,6 +166,49 @@ describe('slot details on the recordings', () => {
       tray_color: 'FFFFFF',
       cali_idx: 2,
     });
+  });
+});
+
+describe('a slot the AMS has read without a tag, with no filament set (state 9)', () => {
+  /** AMS 0 as the P2S reported it on 2026-12-30: a third-party spool pushed in where a Bambu spool was pulled out. */
+  const decoded = (tray: Record<string, unknown> = {}, bits: Record<string, unknown> = {}) =>
+    slotOf(
+      decodeStatus({
+        gcode_state: 'FINISH',
+        device: { extruder: { info: [{ snow: 65535 }] } },
+        ams: {
+          tray_exist_bits: 'f',
+          tray_is_bbl_bits: 'd',
+          tray_now: '255',
+          tray_read_done_bits: 'f',
+          tray_reading_bits: '0',
+          tray_hall_out_bits: '0',
+          ...bits,
+          ams: [{ id: '0', tray: [{ id: '1', state: 9, ...tray }] }],
+        },
+      }).slots,
+      0,
+      1,
+    );
+
+  it('is present and holds no Bambu spool', () => {
+    const slot = decoded();
+    expect(slot).toMatchObject({ state: 9, present: true, bambu: false, tray_type: null, tray_uuid: null });
+    expect(slot && isTrayReady(slot)).toBe(true);
+  });
+
+  it('stays unknown while the read is not done, is under way, or the slot is empty', () => {
+    for (const bits of [{ tray_read_done_bits: 'd' }, { tray_reading_bits: '2' }, { tray_exist_bits: 'd' }]) {
+      const slot = decoded({}, bits);
+      expect(slot?.bambu, JSON.stringify(bits)).toBeNull();
+      expect(slot && isTrayReady(slot)).toBe(false);
+    }
+    // Any other state without tag fields says nothing, as before.
+    for (const state of [1, 3, 5, 11, 17, 21]) expect(decoded({ state })?.bambu, String(state)).toBeNull();
+  });
+
+  it('goes by the tag fields where the slot has them', () => {
+    expect(decoded({ tag_uid: '1122334455667788' })?.bambu).toBe(true);
   });
 });
 

@@ -16,8 +16,11 @@
 // so not detected: the slot is chosen by hand then.
 //
 // When the slot is read (`advanceRead`): `state` 11, no read bit, and its tag fields reported – until then it may
-// still turn out to hold an original Bambu spool. A slot that showed a read state since it was detected is ready at
-// once – unless the AMS read an original Bambu spool: then it goes on turning the spool to measure what is left
+// still turn out to hold an original Bambu spool. Or `state` 9 with its read done: no Bambu tag, and the printer
+// keeps no filament setting for the slot (it shows "?"); such a slot stays at 9 until it is written, so waiting for
+// 11 would wait for ever. It has no tag fields to go by – and at 11 they came a report late once (`slot-insert`
+// 23:45:42) – so it is ready only after it stayed so for `settleMs`, also after a read.
+// Any other slot that showed a read state since it was detected is ready at once – unless the AMS read an original Bambu spool: then it goes on turning the spool to measure what is left
 // (`state` 27 with the hall bit and the feed on that slot, about 18 s; recording `slot-insert` 23:51:05–23:51:25),
 // and the slot is ready only at `state` 11 with `remain` reported (as `rereadSlot` waits), or `levelTimeoutMs` after
 // the read, with the slot as last read. A slot that never showed a read state (during a print or with filament
@@ -42,7 +45,13 @@
 import type { NfcTag } from '../../shared/nfc.ts';
 import type { SpoolLoadMode, SpoolLoadNoWindowReason, SpoolLoadSlot } from '../../shared/spool-load.ts';
 import type { Spool } from '../../shared/spools.ts';
-import { EXTERNAL_AMS_ID, TRAY_READ_STATES, TRAY_READY, type SlotDetail } from '../printer/model.ts';
+import {
+  EXTERNAL_AMS_ID,
+  isTrayReady,
+  TRAY_READ_STATES,
+  TRAY_READY_UNSET,
+  type SlotDetail,
+} from '../printer/model.ts';
 
 /**
  * How long a window waits for an insertion. 120 s (owner, 2026-12-19, after testing at the printer; scope module 3
@@ -154,9 +163,9 @@ export function watchInsertion(
 export const isReading = (slot: SlotDetail): boolean =>
   slot.reading === true || (slot.state !== null && TRAY_READ_STATES.has(slot.state));
 
-/** Present, `state` 11, no read bit, tag fields reported. */
+/** Present, ready (`state` 11, or 9 without a filament setting), no read bit, known whether it is a Bambu spool. */
 const isReady = (slot: SlotDetail): boolean =>
-  slot.present !== false && slot.state === TRAY_READY && slot.reading !== true && slot.bambu !== null;
+  slot.present !== false && isTrayReady(slot) && slot.reading !== true && slot.bambu !== null;
 
 /** The AMS has measured what is left on an original Bambu spool: `remain` from 0 (-1 while it measures). */
 const isMeasured = (slot: SlotDetail): boolean => slot.remain !== null && slot.remain >= 0;
@@ -165,7 +174,10 @@ const isMeasured = (slot: SlotDetail): boolean => slot.remain !== null && slot.r
 export type ReadWatch = {
   /** A report showed a read state since the slot was set. */
   sawRead: boolean;
-  /** Since when (ms of the caller's clock) the slot has been ready without a read state before; `null` while not. */
+  /**
+   * Since when (ms of the caller's clock) the slot has been ready without a read state before, or without a filament
+   * setting (`state` 9); `null` while not.
+   */
   readySinceMs: number | null;
   /**
    * Since when (ms of the caller's clock) the AMS has read an original Bambu spool in the slot and still measures
@@ -206,10 +218,12 @@ export function advanceRead(
     };
   }
   if (!isReady(slot)) return { watch: { ...watch, readySinceMs: null, levelSinceMs: null }, outcome: 'wait' };
-  if (watch.sawRead) return { watch: READ_WATCH_AFTER_READ, outcome: 'ready' };
+  if (watch.sawRead && slot.state !== TRAY_READY_UNSET) {
+    return { watch: READ_WATCH_AFTER_READ, outcome: 'ready' };
+  }
   const since = watch.readySinceMs ?? nowMs;
   return {
-    watch: { sawRead: false, readySinceMs: since, levelSinceMs: null },
+    watch: { sawRead: watch.sawRead, readySinceMs: since, levelSinceMs: null },
     outcome: nowMs - since >= settleMs ? 'ready' : 'wait',
   };
 }
