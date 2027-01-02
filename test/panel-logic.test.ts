@@ -8,6 +8,7 @@ import {
   checkVersion,
   CLICK_AFTER_UP_MS,
   createTapGuard,
+  createTouchStandIns,
   cssColor,
   DEFAULT_IDLE_DIM_S,
   DEFAULT_IDLE_OFF_S,
@@ -116,6 +117,7 @@ import {
   slotActions,
   slotCode,
   slotDisplayLines,
+  STAND_IN_POINTER_ID,
   slotFeederActions,
   slotLabel,
   slotReasonText,
@@ -2797,5 +2799,52 @@ describe('the run-out prompt (to-do release-runout-prompt)', () => {
     expect(
       jobRetry({ kind: 'error', action: 'release', message: 'x', shownJob: shown, acknowledgeRunout: false }),
     ).toEqual({ action: 'release', shownJob: shown });
+  });
+});
+
+describe('createTouchStandIns (touches whose pointer events Chromium withholds)', () => {
+  const at = (timeStamp: number, clientX = 100, clientY = 200) => ({ clientX, clientY, timeStamp });
+
+  it('leaves a touch alone that came with its own pointerdown', () => {
+    const standIns = createTouchStandIns();
+    standIns.pointerDown({ pointerId: 7, ...at(1_000) });
+    expect(standIns.touchStart({ identifier: 0, ...at(1_000) })).toBeNull();
+    expect(standIns.pointerId(0)).toBeNull();
+    expect(standIns.touchEnd(0, 1_100)).toBeNull();
+    expect(standIns.clickPointerId(7, 1_101)).toBe(7);
+  });
+
+  it('gives a touch without a pointerdown a stand-in, a new one for each touch', () => {
+    const standIns = createTouchStandIns();
+    expect(standIns.touchStart({ identifier: 0, ...at(1_000) })).toBe(STAND_IN_POINTER_ID);
+    expect(standIns.pointerId(0)).toBe(STAND_IN_POINTER_ID);
+    expect(standIns.touchEnd(0, 2_200)).toBe(STAND_IN_POINTER_ID);
+    expect(standIns.pointerId(0)).toBeNull();
+    expect(standIns.touchStart({ identifier: 0, ...at(3_000) })).toBe(STAND_IN_POINTER_ID + 1);
+  });
+
+  it('does not take an earlier pointerdown, or one elsewhere, for the one of this touch', () => {
+    const standIns = createTouchStandIns();
+    standIns.pointerDown({ pointerId: 7, ...at(1_000) });
+    expect(standIns.touchStart({ identifier: 0, ...at(1_200) })).not.toBeNull();
+    standIns.pointerDown({ pointerId: 8, ...at(2_000, 500, 200) });
+    expect(standIns.touchStart({ identifier: 1, ...at(2_000) })).not.toBeNull();
+    // One pointerdown answers for one touch only.
+    expect(standIns.touchStart({ identifier: 2, ...at(2_000, 500, 200) })).toBeNull();
+    expect(standIns.touchStart({ identifier: 3, ...at(2_000, 500, 200) })).not.toBeNull();
+  });
+
+  it('hands the click after the lift to the stand-in, once and only right after it', () => {
+    const standIns = createTouchStandIns();
+    const first = standIns.touchStart({ identifier: 0, ...at(1_000) });
+    standIns.touchEnd(0, 1_100);
+    expect(standIns.clickPointerId(42, 1_110)).toBe(first);
+    expect(standIns.clickPointerId(42, 1_120)).toBe(42);
+    standIns.touchStart({ identifier: 0, ...at(2_000) });
+    standIns.touchEnd(0, 2_100);
+    expect(standIns.clickPointerId(42, 2_100 + CLICK_AFTER_UP_MS + 1)).toBe(42);
+    standIns.touchStart({ identifier: 0, ...at(3_000) });
+    standIns.touchEnd(0, 3_100, false);
+    expect(standIns.clickPointerId(42, 3_110)).toBe(42);
   });
 });

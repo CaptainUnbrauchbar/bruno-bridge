@@ -47,6 +47,7 @@ import {
   cardAction,
   checkVersion,
   createTapGuard,
+  createTouchStandIns,
   cssColor,
   derivePanelMode,
   describePrintWarning,
@@ -824,6 +825,73 @@ function noteLayout() {
   lastLayout = layout;
 }
 
+// Touches whose pointer events Chromium withholds (`createTouchStandIns`): the page sends them itself, to the element
+// the finger went down on, so every listener below – the shield, the tap guard, the holds – works as with its own.
+// Registered first: a stand-in's `pointerdown` goes out from the capture phase of its `touchstart`.
+const touchStandIns = createTouchStandIns();
+
+function sendStandIn(type, touch, pointerId, target) {
+  const down = type === 'pointerdown' || type === 'pointermove';
+  target.dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      pointerId,
+      pointerType: 'touch',
+      isPrimary: true,
+      button: type === 'pointermove' ? -1 : 0,
+      buttons: down ? 1 : 0,
+      clientX: touch.clientX,
+      clientY: touch.clientY,
+    }),
+  );
+}
+
+/** Follows one touch with a stand-in until it ends; on its own element, which gets its events even once removed. */
+function followStandIn(start, pointerId) {
+  const { identifier, target } = start;
+  const controller = new AbortController();
+  const listen = (type, pointerType) =>
+    target.addEventListener(
+      type,
+      (event) => {
+        const touch = [...event.changedTouches].find((changed) => changed.identifier === identifier);
+        if (!touch) return;
+        if (type !== 'touchmove') {
+          controller.abort();
+          touchStandIns.touchEnd(identifier, event.timeStamp, type === 'touchend');
+        }
+        // An element that left the page passes nothing on to the window, where the ends of holds are heard.
+        sendStandIn(pointerType, touch, pointerId, target.isConnected ? target : document.body);
+      },
+      { passive: true, signal: controller.signal },
+    );
+  listen('touchmove', 'pointermove');
+  listen('touchend', 'pointerup');
+  listen('touchcancel', 'pointercancel');
+  sendStandIn('pointerdown', start, pointerId, target);
+}
+
+window.addEventListener(
+  'pointerdown',
+  (event) => {
+    if (event.isTrusted && event.pointerType === 'touch') touchStandIns.pointerDown(event);
+  },
+  true,
+);
+window.addEventListener(
+  'touchstart',
+  (event) => {
+    for (const touch of event.changedTouches) {
+      const { identifier, clientX, clientY } = touch;
+      const id = touchStandIns.touchStart({ identifier, clientX, clientY, timeStamp: event.timeStamp });
+      if (id !== null) followStandIn(touch, id);
+    }
+  },
+  { capture: true, passive: true },
+);
+
 // A pointer the shield took stays swallowed until it has clicked: Chromium hit-tests a touch's click at the lift,
 // when the shield may be gone and a card's Start lies under the finger. Tracked by pointer id in the capture phase
 // (a click carries the `pointerId` of its touch); the same for a pointer that was down while the layout changed.
@@ -838,7 +906,8 @@ window.addEventListener('pointercancel', (event) => tapGuard.pointerCancel(event
 window.addEventListener(
   'click',
   (event) => {
-    if (!tapGuard.click(event.pointerId, performance.now())) return;
+    const pointerId = touchStandIns.clickPointerId(event.pointerId, event.timeStamp);
+    if (!tapGuard.click(pointerId, performance.now())) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   },

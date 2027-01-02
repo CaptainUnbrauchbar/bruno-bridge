@@ -2201,6 +2201,73 @@ export function createTapGuard() {
   };
 }
 
+/** How far apart the `pointerdown` and the `touchstart` of one touch may be: they are made of the same input event. */
+const SAME_TOUCH_MS = 50;
+const SAME_TOUCH_PX = 2;
+/** The ids of stand-in pointers start here, far above Chromium's own, which count up from 1. */
+export const STAND_IN_POINTER_ID = 1_000_000_000;
+
+/**
+ * Which touches came without their pointer events (found 2027-01-02). When Chromium misses the lift of a finger and
+ * the page is scrolled once, it withholds the pointer events of every later touch until the page is loaded again;
+ * `touchstart` and `click` still come. The panel's holds (plate, plug, stop) live on pointer events, so taps worked
+ * and no hold did. A touch without a `pointerdown` right before its `touchstart` gets a stand-in pointer here, and the
+ * page sends its pointer events itself. Times are the events' `timeStamp` in ms.
+ */
+export function createTouchStandIns() {
+  /** The last touches Chromium did send a `pointerdown` for. */
+  let native = [];
+  /** Touches under way with a stand-in: touch identifier → pointer id. */
+  const active = new Map();
+  let nextId = STAND_IN_POINTER_ID;
+  /** The stand-in that lifted last, until its click came: `{ id, upAt }`. */
+  let lifted = null;
+  return {
+    /** Chromium's own `pointerdown` of a touch. */
+    pointerDown({ pointerId, clientX, clientY, timeStamp }) {
+      native = native.filter((down) => timeStamp - down.timeStamp <= SAME_TOUCH_MS);
+      native.push({ pointerId, clientX, clientY, timeStamp });
+      lifted = null;
+    },
+    /** A touch began: the id of its stand-in pointer, or `null` when Chromium sent the `pointerdown` itself. */
+    touchStart({ identifier, clientX, clientY, timeStamp }) {
+      const own = native.findIndex(
+        (down) =>
+          Math.abs(timeStamp - down.timeStamp) <= SAME_TOUCH_MS &&
+          Math.abs(clientX - down.clientX) <= SAME_TOUCH_PX &&
+          Math.abs(clientY - down.clientY) <= SAME_TOUCH_PX,
+      );
+      if (own !== -1) {
+        native.splice(own, 1);
+        return null;
+      }
+      const id = nextId++;
+      active.set(identifier, id);
+      return id;
+    },
+    /** The stand-in pointer of a touch under way, or `null`. */
+    pointerId(identifier) {
+      return active.get(identifier) ?? null;
+    },
+    /** The touch lifted (`clicks`) or was cancelled: its stand-in's id, or `null`. */
+    touchEnd(identifier, timeStamp, clicks = true) {
+      const id = active.get(identifier) ?? null;
+      active.delete(identifier);
+      if (id !== null) lifted = clicks ? { id, upAt: timeStamp } : null;
+      return id;
+    },
+    /**
+     * The pointer a click belongs to: the stand-in that lifted right before it (Chromium's click carries an id the
+     * page never saw go down), otherwise the click's own `pointerId`.
+     */
+    clickPointerId(pointerId, timeStamp) {
+      const last = lifted;
+      lifted = null;
+      return last && timeStamp - last.upAt <= CLICK_AFTER_UP_MS ? last.id : pointerId;
+    },
+  };
+}
+
 /**
  * What decides the layout under the finger, as a key: the visible top of the queue column, the open sheets, the
  * job whose details are open and their view (`details`, `confirm-delete`, `error`), the slot details' view, and the

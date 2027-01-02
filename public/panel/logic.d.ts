@@ -174,6 +174,16 @@ export type TapGuard = {
   downCount(): number;
 };
 export function createTapGuard(): TapGuard;
+export const STAND_IN_POINTER_ID: number;
+type TouchPoint = { clientX: number; clientY: number; timeStamp: number };
+export type TouchStandIns = {
+  pointerDown(event: TouchPoint & { pointerId: number }): void;
+  touchStart(touch: TouchPoint & { identifier: number }): number | null;
+  pointerId(identifier: number): number | null;
+  touchEnd(identifier: number, timeStamp: number, clicks?: boolean): number | null;
+  clickPointerId(pointerId: number, timeStamp: number): number;
+};
+export function createTouchStandIns(): TouchStandIns;
 export function layoutKey(parts?: {
   top?: string | null;
   sheets?: string[];

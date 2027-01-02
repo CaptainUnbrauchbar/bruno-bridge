@@ -966,7 +966,11 @@ when they need it. Read the section of the area you change; keep it current in t
   up when a completed plate hold closed the gate (there the lift of the holding finger swallows taps as well). A
   pointer the shield took, or one that was down while the layout changed, stays swallowed until it has clicked, also
   after the window: Chromium hit-tests a touch's click at the lift, where the shield may be gone (`createTapGuard`,
-  by pointer id in the capture phase; `pointerup` passes, as only the ends of holds listen to it). The queue is read
+  by pointer id in the capture phase; `pointerup` passes, as only the ends of holds listen to it). **Touches without
+  pointer events** (found 2027-01-02): once Chromium misses the lift of a finger and the page is scrolled, it withholds
+  the pointer events of every later touch until the page is loaded again, while `touchstart` and `click` still come –
+  taps work, no hold does. The page then sends the pointer events itself (`createTouchStandIns`, `followStandIn`), so
+  the holds, the shield and the tap guard work on. The queue is read
   again when an input of the bridge's automatic re-check changes – plate type, nozzle, AMS trays (`recheckKey`; once
   more 1.5 s later, after the re-check), or a spool assigned to another slot (`spoolPlacesKey`, 1.5 s later) –, so a card shows the result and mapping its Start releases. Why the
   bridge put a job back on hold (`hold_reason`) is a line on the card and a sentence in the details
